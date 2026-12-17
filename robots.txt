@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://animstar.animstar.workers.dev/sitemap.xml
