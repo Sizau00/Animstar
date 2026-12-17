@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="ANIMSTAR — descubra os animes da temporada, os próximos lançamentos e organize sua lista.">
+  <meta name="description" content="ANIMSTAR — descubra animes, séries e filmes, acompanhe lançamentos e organize sua lista com progresso, notas e estatísticas.">
   <meta name="theme-color" content="#070b1f">
-  <title>ANIMSTAR — animes da temporada</title>
+  <title>ANIMSTAR — animes, séries e filmes</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%AD%90%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -40,27 +40,22 @@
 
   <main id="conteudo" tabindex="-1">
     <section class="hero" id="inicio">
-      <p class="hero__eyebrow">Sua constelação de animes</p>
+      <p class="hero__eyebrow" id="hero-eyebrow">Sua constelação de animes</p>
       <h1 class="hero__title">ANIM<em>STAR</em></h1>
-      <p class="hero__subtitle">
+      <p class="hero__subtitle" id="hero-subtitle">
         Descubra as novidades de cada temporada, acompanhe os próximos
         lançamentos e monte sua lista entre as estrelas.
       </p>
 
-      <!-- Tipos de mídia: hoje só Animes funciona; Séries e Filmes
-           já têm lugar garantido e avisam "em breve" ao tocar. -->
+      <!-- Tipos de mídia: animes (Kitsu), séries e filmes (TMDB). -->
       <div class="media-tabs" id="media-tabs" role="group" aria-label="Tipo de mídia">
         <button type="button" class="media-tab is-active" data-media-type="anime" aria-pressed="true">Animes</button>
-        <button type="button" class="media-tab" data-media-type="series" aria-pressed="false">
-          Séries <span class="media-tab__soon">em breve</span>
-        </button>
-        <button type="button" class="media-tab" data-media-type="movie" aria-pressed="false">
-          Filmes <span class="media-tab__soon">em breve</span>
-        </button>
+        <button type="button" class="media-tab" data-media-type="series" aria-pressed="false">Séries</button>
+        <button type="button" class="media-tab" data-media-type="movie" aria-pressed="false">Filmes</button>
       </div>
 
       <form class="search" id="search-form" role="search">
-        <label class="visually-hidden" for="search-input">Buscar anime pelo nome</label>
+        <label class="visually-hidden" for="search-input" id="search-label">Buscar anime pelo nome</label>
         <input
           id="search-input"
           type="search"
@@ -89,6 +84,12 @@
         <p class="section__season" id="minha-lista-count"></p>
         <button type="button" class="btn btn--ghost btn--small" id="minha-lista-estatisticas">📊 Estatísticas</button>
       </div>
+      <div class="list-filters" id="list-type-filters" role="group" aria-label="Filtrar por tipo">
+        <button type="button" class="list-filter is-active" data-type-filter="all" aria-pressed="true">Tudo</button>
+        <button type="button" class="list-filter" data-type-filter="anime" aria-pressed="false">Animes</button>
+        <button type="button" class="list-filter" data-type-filter="series" aria-pressed="false">Séries</button>
+        <button type="button" class="list-filter" data-type-filter="movie" aria-pressed="false">Filmes</button>
+      </div>
       <div class="list-filters" id="list-filters" role="group" aria-label="Filtrar por status">
         <button type="button" class="list-filter is-active" data-status-filter="all" aria-pressed="true">Todos</button>
         <button type="button" class="list-filter" data-status-filter="watching" aria-pressed="false">Assistindo</button>
@@ -101,7 +102,7 @@
       <button type="button" class="btn btn--ghost search__back" id="minha-lista-voltar">← Voltar para a página inicial</button>
     </section>
 
-    <!-- Detalhes do anime (preenchido pelo JS com dados da Kitsu) -->
+    <!-- Detalhes da obra (preenchido pelo JS: Kitsu p/ anime, TMDB p/ série e filme) -->
     <section class="section detail" id="anime-detalhes" hidden aria-labelledby="detalhes-title">
       <button type="button" class="btn btn--ghost detail__back" id="detalhes-voltar">← Voltar</button>
       <div class="state" id="detalhes-state"></div>
@@ -251,15 +252,66 @@
         <ul class="grid" id="proxima-grid"></ul>
       </section>
     </div>
+
+    <!-- Séries (TMDB): em alta na semana + populares -->
+    <div id="series-sections" hidden>
+      <section class="section" id="series-alta" aria-labelledby="series-alta-title">
+        <div class="section__head">
+          <h2 class="section__title" id="series-alta-title">Séries em alta nesta semana</h2>
+          <p class="section__season">o que o mundo está assistindo</p>
+        </div>
+        <div class="state" id="series-alta-state"></div>
+        <ul class="grid" id="series-alta-grid"></ul>
+      </section>
+      <section class="section" id="series-populares" aria-labelledby="series-populares-title">
+        <div class="section__head">
+          <h2 class="section__title" id="series-populares-title">Séries populares</h2>
+          <p class="section__season">as queridinhas do momento</p>
+        </div>
+        <div class="state" id="series-populares-state"></div>
+        <ul class="grid" id="series-populares-grid"></ul>
+      </section>
+    </div>
+
+    <!-- Filmes (TMDB): em alta na semana + nos cinemas -->
+    <div id="movie-sections" hidden>
+      <section class="section" id="filmes-alta" aria-labelledby="filmes-alta-title">
+        <div class="section__head">
+          <h2 class="section__title" id="filmes-alta-title">Filmes em alta nesta semana</h2>
+          <p class="section__season">o que o mundo está assistindo</p>
+        </div>
+        <div class="state" id="filmes-alta-state"></div>
+        <ul class="grid" id="filmes-alta-grid"></ul>
+      </section>
+      <section class="section" id="filmes-cinema" aria-labelledby="filmes-cinema-title">
+        <div class="section__head">
+          <h2 class="section__title" id="filmes-cinema-title">Nos cinemas agora</h2>
+          <p class="section__season">em cartaz no Brasil</p>
+        </div>
+        <div class="state" id="filmes-cinema-state"></div>
+        <ul class="grid" id="filmes-cinema-grid"></ul>
+      </section>
+    </div>
   </main>
 
   <footer class="footer">
     <p class="online-count" id="online-count" hidden></p>
-    <p><strong>ANIMSTAR</strong> — feito para fãs de anime, estrela por estrela. ✦</p>
+    <p><strong>ANIMSTAR</strong> — feito para fãs de animes, séries e filmes, estrela por estrela. ✦</p>
     <p class="footer__small">
       Dados e capas de animes: <a href="https://kitsu.io" target="_blank" rel="noopener noreferrer">Kitsu</a>.
-      Sinopses traduzidas automaticamente para português (MyMemory).
+      Sinopses de animes traduzidas automaticamente para português (MyMemory).
       Contas e listas pessoais guardadas com segurança no Supabase.
+    </p>
+    <p class="footer__tmdb">
+      <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"
+         aria-label="TMDB — The Movie Database">
+        <img class="footer__tmdb-logo" alt="TMDB"
+             src="https://www.themoviedb.org/assets/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg"
+             loading="lazy">
+      </a>
+      <span>Dados e capas de séries e filmes: TMDB. Este produto usa a API da TMDB,
+      mas não é endossado nem certificado pela TMDB.
+      <span lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</span></span>
     </p>
   </footer>
 
@@ -300,7 +352,7 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="status-title">
       <button type="button" class="modal__close" id="status-close" aria-label="Fechar">×</button>
       <p class="modal__eyebrow">✦ Adicionar à minha lista</p>
-      <h2 class="modal__title" id="status-title">Onde esse anime entra?</h2>
+      <h2 class="modal__title" id="status-title">Onde entra na sua lista?</h2>
       <p class="modal__anime" id="status-anime-name"></p>
       <div class="status-options">
         <button type="button" class="status-option" data-add-status="watching">▶ Assistindo</button>

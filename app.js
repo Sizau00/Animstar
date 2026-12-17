@@ -2,12 +2,13 @@
 
 /* ANIMSTAR — site estático, sem build.
    Animes: dados reais da API pública da Kitsu (sem chave).
+   Séries e filmes: TMDB (The Movie Database), em pt-BR, com a
+   chave do plano Free Developer do Sizau (uso pessoal e
+   não-comercial; atribuição no rodapé, como os termos pedem).
    Contas e listas pessoais: Supabase (Auth + banco com RLS),
    chamado direto por fetch (REST/Auth), sem biblioteca externa —
    assim funciona igual no site publicado e na prévia de arquivo
-   único, sem depender de CDN.
-   A estrutura já está pronta para expandir para séries e filmes
-   (fonte futura: TMDB) — veja MEDIA_TYPES abaixo. */
+   único, sem depender de CDN. Veja MEDIA_TYPES abaixo. */
 
 /* ---------- Configuração do Supabase ----------
    A URL e a chave "publishable" são PÚBLICAS por desenho:
@@ -21,6 +22,18 @@ const SUPABASE_CONFIG = {
 
 const KITSU_API = "https://kitsu.io/api/edge/anime";
 const PAGE_LIMIT = 12;
+
+/* TMDB (séries e filmes). A chave é do plano Free Developer
+   (grátis para uso pessoal/não-comercial) e fica no código do
+   site, como a chave publishable do Supabase: ela só lê o
+   catálogo público. Se um dia o ANIMSTAR gerar receita, o uso
+   vira comercial e exige licença da TMDB. */
+const TMDB_CONFIG = {
+  apiKey: "5857d7d5d91116cd8aa24042e06351ee",
+  api: "https://api.themoviedb.org/3",
+  image: "https://image.tmdb.org/t/p",
+  language: "pt-BR",
+};
 
 /* Status da lista pessoal (iguais aos do banco de dados). */
 const STATUS_LABELS = {
@@ -89,6 +102,9 @@ const MEDIA_TYPES = {
     synopsisLanguage: "en", // Kitsu publica a sinopse em inglês → traduzimos
     available: true,
     progress: { kind: "episode", label: "Episódio atual" },
+    statuses: ["watching", "want", "completed", "dropped"],
+    eyebrow: "Sua constelação de animes",
+    subtitle: "Descubra as novidades de cada temporada, acompanhe os próximos lançamentos e monte sua lista entre as estrelas.",
     searchPlaceholder: "Buscar anime… ex.: Monster, Frieren, PLUTO",
     buildSearchParams: (query) => ({ "filter[text]": query, "page[limit]": "18" }),
     fetchItems: (params) => fetchAnime(params),
@@ -124,14 +140,29 @@ const MEDIA_TYPES = {
     article: "uma",
     none: "Nenhuma",
     found: "encontrada",
-    source: "tmdb", // fonte futura — ainda não ligada, sem chave no código
+    source: "tmdb",
     synopsisLanguage: "pt-BR", // TMDB já entrega sinopse em português: sem tradução
-    available: false,
+    available: true,
     progress: { kind: "season-episode", label: "Temporada e episódio atuais" },
-    searchPlaceholder: "Buscar série…",
-    buildSearchParams: null, // TODO expansão: busca no TMDB (search/tv)
-    fetchItems: null,
-    homeSections: () => [], // TODO expansão: em alta / estreias de séries
+    searchPlaceholder: "Buscar série… ex.: Breaking Bad, Dark, The Office",
+    eyebrow: "Sua constelação de séries",
+    subtitle: "As séries em alta da semana, as populares do momento e a sua lista — temporada por temporada, episódio por episódio.",
+    tmdbPath: "tv",
+    statuses: ["watching", "want", "completed", "dropped"],
+    buildSearchParams: (query) => ({ endpoint: "search/tv", query }),
+    fetchItems: (params) => fetchTmdbItems(params),
+    homeSections: () => [
+      {
+        gridId: "series-alta-grid", stateId: "series-alta-state",
+        params: { endpoint: "trending/tv/week" },
+        emptyMessage: "Nenhuma série em alta por enquanto.",
+      },
+      {
+        gridId: "series-populares-grid", stateId: "series-populares-state",
+        params: { endpoint: "tv/popular" },
+        emptyMessage: "Nenhuma série popular por enquanto.",
+      },
+    ],
   },
   movie: {
     id: "movie",
@@ -140,14 +171,29 @@ const MEDIA_TYPES = {
     article: "um",
     none: "Nenhum",
     found: "encontrado",
-    source: "tmdb", // fonte futura — ainda não ligada, sem chave no código
+    source: "tmdb",
     synopsisLanguage: "pt-BR", // TMDB já entrega sinopse em português: sem tradução
-    available: false,
+    available: true,
     progress: { kind: "status-rating", label: "Quero ver / já vi + nota" },
-    searchPlaceholder: "Buscar filme…",
-    buildSearchParams: null, // TODO expansão: busca no TMDB (search/movie)
-    fetchItems: null,
-    homeSections: () => [], // TODO expansão: em alta / estreias de filmes
+    searchPlaceholder: "Buscar filme… ex.: Interestelar, Parasita, Duna",
+    eyebrow: "Sua constelação de filmes",
+    subtitle: "Os filmes em alta da semana, o que está nos cinemas e a sua lista — com nota e tempo assistido.",
+    tmdbPath: "movie",
+    statuses: ["want", "completed"], // filme não tem "assistindo episódio" nem "dropado"
+    buildSearchParams: (query) => ({ endpoint: "search/movie", query }),
+    fetchItems: (params) => fetchTmdbItems(params),
+    homeSections: () => [
+      {
+        gridId: "filmes-alta-grid", stateId: "filmes-alta-state",
+        params: { endpoint: "trending/movie/week" },
+        emptyMessage: "Nenhum filme em alta por enquanto.",
+      },
+      {
+        gridId: "filmes-cinema-grid", stateId: "filmes-cinema-state",
+        params: { endpoint: "movie/now_playing", region: "BR" },
+        emptyMessage: "Nenhum filme em cartaz por enquanto.",
+      },
+    ],
   },
 };
 
@@ -182,29 +228,58 @@ function showToast(message) {
   toastTimer = setTimeout(() => { toast.hidden = true; }, 4200);
 }
 
-/* Abas Animes / Séries / Filmes. Só o tipo disponível vira ativo;
-   os outros avisam "em breve" sem fingir que funcionam. */
+/* Abas Animes / Séries / Filmes: cada uma é uma página inicial
+   própria (rota no histórico), com busca dentro do tipo. */
 function setupMediaTabs() {
-  const tabs = document.querySelectorAll("[data-media-type]");
-  tabs.forEach((tab) => {
+  document.querySelectorAll("[data-media-type]").forEach((tab) => {
     tab.addEventListener("click", () => {
       const type = MEDIA_TYPES[tab.dataset.mediaType];
-      if (!type) return;
-      if (!type.available) {
-        showToast(
-          `✦ ${type.label} chega em breve! Por enquanto o ANIMSTAR é só de animes — mas já está pronto para expandir.`
-        );
+      if (!type || !type.available) return;
+      if (currentView === "home" && activeMediaType === type.id) {
+        document.getElementById("inicio").scrollIntoView({ behavior: "smooth" });
         return;
       }
-      activeMediaType = type.id;
-      tabs.forEach((other) => {
-        const isActive = other.dataset.mediaType === type.id;
-        other.classList.toggle("is-active", isActive);
-        other.setAttribute("aria-pressed", String(isActive));
-      });
-      const input = document.getElementById("search-input");
-      if (input) input.placeholder = type.searchPlaceholder;
+      navigateTo({ name: "home", mediaType: type.id });
     });
+  });
+}
+
+/* Deixa a aba, o hero e a busca combinando com o tipo ativo. */
+function syncMediaTypeUI() {
+  const type = activeMedia();
+  document.querySelectorAll("[data-media-type]").forEach((tab) => {
+    const isActive = tab.dataset.mediaType === type.id;
+    tab.classList.toggle("is-active", isActive);
+    tab.setAttribute("aria-pressed", String(isActive));
+  });
+  const input = document.getElementById("search-input");
+  if (input) input.placeholder = type.searchPlaceholder;
+  const label = document.getElementById("search-label");
+  if (label) label.textContent = `Buscar ${type.singular} pelo nome`;
+  const eyebrow = document.getElementById("hero-eyebrow");
+  if (eyebrow) eyebrow.textContent = type.eyebrow;
+  const subtitle = document.getElementById("hero-subtitle");
+  if (subtitle) subtitle.textContent = type.subtitle;
+}
+
+/* Seções da página inicial de cada tipo, carregadas uma vez
+   (a de anime carrega na abertura; séries/filmes, na 1ª visita
+   à aba — depois ficam na tela, como as temporadas). */
+const homeSectionsLoaded = new Set();
+function loadHomeSections(mediaType) {
+  if (homeSectionsLoaded.has(mediaType.id)) return;
+  homeSectionsLoaded.add(mediaType.id);
+  mediaType.homeSections().forEach((section) => {
+    if (section.seasonLabelId) {
+      const label = document.getElementById(section.seasonLabelId);
+      label.textContent = section.seasonLabel;
+      if (section.season) {
+        label.setAttribute("aria-label",
+          `Ver todos os animes de ${section.seasonLabel}`);
+        label.addEventListener("click", () => openSeasonArchive(section.season));
+      }
+    }
+    loadSection({ ...section, mediaType });
   });
 }
 
@@ -234,6 +309,47 @@ async function fetchAnime(params) {
   const { items } = await fetchAnimePage(params);
   return items;
 }
+
+/* ---------- Chamadas à TMDB (séries e filmes) ----------
+   Conferido em 17/12/2026 com a chave do Sizau: CORS liberado
+   (Access-Control-Allow-Origin: *), busca e detalhes em pt-BR
+   com sinopse em português, temporadas com nº de episódios e
+   duração por episódio. Capas em image.tmdb.org (w342 nos
+   cards, w500 nos detalhes). */
+async function tmdbFetch(path, params = {}) {
+  const search = new URLSearchParams({
+    api_key: TMDB_CONFIG.apiKey,
+    language: TMDB_CONFIG.language,
+    ...params,
+  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(`${TMDB_CONFIG.api}/${path}?${search}`, {
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`TMDB respondeu ${response.status}`);
+    return await response.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/* Lista da TMDB (em alta, populares, busca): só os primeiros
+   resultados, como nas seções de anime. */
+async function fetchTmdbItems({ endpoint, query = null, region = null, limit = 18 }) {
+  const params = {};
+  if (query) params.query = query;
+  if (region) params.region = region;
+  if (query) params.include_adult = "false";
+  const json = await tmdbFetch(endpoint, params);
+  const results = Array.isArray(json.results) ? json.results : [];
+  return results.slice(0, limit);
+}
+
+const tmdbPosterUrl = (posterPath, size = "w342") =>
+  posterPath ? `${TMDB_CONFIG.image}/${size}${posterPath}` : null;
 
 function seasonParams(season) {
   return {
@@ -269,23 +385,49 @@ function formatDate(startDate) {
 }
 
 /* ---------- Tempo assistido (estimativa) ----------
-   Episódios vistos × duração média do episódio (episodeLength
-   da Kitsu). A duração fica guardada no item da lista quando a
-   coluna episode_duration_minutes existe (SQL v2); antes disso,
-   buscamos na Kitsu e guardamos em cache no navegador, para o
-   tempo já aparecer sem esperar o SQL. */
+   Unidades vistas × duração de cada unidade:
+   - anime: episódios × duração média (episodeLength da Kitsu);
+   - série: episódios (somando as temporadas) × duração média
+     do episódio (TMDB; estimativa — ver fetchTmdbDetail);
+   - filme: 1 × duração do filme (runtime da TMDB).
+   A duração fica guardada no item da lista na coluna
+   episode_duration_minutes (SQL v2) e, para séries, os
+   episódios de cada temporada em season_counts (SQL v5).
+   Antes dos SQLs, buscamos na fonte e guardamos em cache no
+   navegador, para tudo funcionar sem esperar. */
 const DURATION_CACHE_KEY = "animstar.durations.v1";
-const durationCache = new Map(); // kitsu id → minutos | null
+const SEASON_COUNTS_CACHE_KEY = "animstar.seasonCounts.v1";
+const durationCache = new Map(); // "fonte:id" → minutos | null
+const seasonCountsCache = new Map(); // "tmdb:id" → [eps T1, eps T2, ...]
 let durationColumnAvailable = null; // null = ainda não sabemos
+let seasonCountsColumnAvailable = null; // idem (SQL v5)
+
+const durationCacheKey = (source, externalId) => `${source}:${externalId}`;
 
 function loadDurationCache() {
   try {
     const raw = JSON.parse(localStorage.getItem(DURATION_CACHE_KEY) || "{}");
     const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
     Object.entries(raw).forEach(([id, entry]) => {
-      if (entry && entry.at > cutoff) durationCache.set(id, entry.minutes ?? null);
+      if (!entry || entry.at <= cutoff) return;
+      // Cache antigo era só de anime, com a chave = id da Kitsu.
+      durationCache.set(id.includes(":") ? id : `kitsu:${id}`, entry.minutes ?? null);
+    });
+    const rawCounts = JSON.parse(localStorage.getItem(SEASON_COUNTS_CACHE_KEY) || "{}");
+    Object.entries(rawCounts).forEach(([id, entry]) => {
+      if (entry && entry.at > cutoff && Array.isArray(entry.counts)) {
+        seasonCountsCache.set(id, entry.counts);
+      }
     });
   } catch { /* cache é só um atalho; sem ele, busca de novo */ }
+}
+
+function saveSeasonCountsCache() {
+  try {
+    const raw = {};
+    seasonCountsCache.forEach((counts, id) => { raw[id] = { counts, at: Date.now() }; });
+    localStorage.setItem(SEASON_COUNTS_CACHE_KEY, JSON.stringify(raw));
+  } catch { /* idem */ }
 }
 
 function saveDurationCache() {
@@ -314,7 +456,83 @@ function formatWatchTime(totalMinutes) {
   return `${dayText} e ${restHours} ${restHours === 1 ? "hora" : "horas"}`;
 }
 
+/* Episódios de cada temporada de uma série: [T1, T2, ...]
+   (especiais/temporada 0 ficam fora do progresso). Vem da
+   coluna season_counts (SQL v5) ou do cache do aparelho. */
+function itemSeasonCounts(item) {
+  const saved = item?.season_counts;
+  if (Array.isArray(saved) && saved.length && saved.every((n) => Number(n) >= 0)) {
+    return saved.map(Number);
+  }
+  return seasonCountsCache.get(durationCacheKey(item.source, item.external_id)) || null;
+}
+
+// PROGRESS_PURE_START
+/* Quantos episódios a pessoa viu numa série, a partir de
+   temporada + episódio dentro da temporada. Sem os tamanhos
+   das temporadas, conta só o episódio da temporada atual
+   (subconta até a TMDB responder — o site busca e corrige). */
+function seriesWatchedEpisodes({ currentSeason, currentEpisode, seasonCounts, totalEpisodes, status }) {
+  if (status === "completed" && totalEpisodes) return totalEpisodes;
+  const season = Math.max(1, Number(currentSeason) || 1);
+  const episode = Math.max(0, Number(currentEpisode) || 0);
+  if (!Array.isArray(seasonCounts) || !seasonCounts.length) return episode;
+  let watched = 0;
+  for (let s = 1; s < season; s += 1) watched += Number(seasonCounts[s - 1]) || 0;
+  const cap = Number(seasonCounts[season - 1]);
+  watched += Number.isFinite(cap) && cap > 0 ? Math.min(episode, cap) : episode;
+  return totalEpisodes ? Math.min(watched, totalEpisodes) : watched;
+}
+
+/* Mantém temporada/episódio dentro dos limites reais. */
+function normalizeSeriesProgress(season, episode, seasonCounts, totalSeasons) {
+  const maxSeason = Math.max(1, Number(totalSeasons) || (seasonCounts?.length || 1));
+  const nextSeason = Math.min(Math.max(1, Math.trunc(Number(season) || 1)), maxSeason);
+  let nextEpisode = Math.max(0, Math.trunc(Number(episode) || 0));
+  const cap = Array.isArray(seasonCounts) ? Number(seasonCounts[nextSeason - 1]) : NaN;
+  if (Number.isFinite(cap) && cap >= 0) nextEpisode = Math.min(nextEpisode, cap);
+  return { season: nextSeason, episode: nextEpisode };
+}
+
+/* Um episódio a mais/menos, atravessando a fronteira da
+   temporada (fim da T1 → T2 E1; T2 E0 − 1 → T1 penúltimo). */
+function stepSeriesProgress(season, episode, delta, seasonCounts, totalSeasons) {
+  const maxSeason = Math.max(1, Number(totalSeasons) || (seasonCounts?.length || 1));
+  let s = Math.min(Math.max(1, Number(season) || 1), maxSeason);
+  let e = Math.max(0, Number(episode) || 0);
+  const capOf = (n) => {
+    const cap = Array.isArray(seasonCounts) ? Number(seasonCounts[n - 1]) : NaN;
+    return Number.isFinite(cap) && cap >= 0 ? cap : null;
+  };
+  if (delta > 0) {
+    const cap = capOf(s);
+    if (cap !== null && e >= cap && s < maxSeason) { s += 1; e = 1; }
+    else e += 1;
+  } else if (delta < 0) {
+    if (e > 0) e -= 1;
+    else if (s > 1) {
+      s -= 1;
+      const cap = capOf(s);
+      e = cap !== null ? Math.max(0, cap - 1) : 0;
+    }
+  }
+  return normalizeSeriesProgress(s, e, seasonCounts, totalSeasons);
+}
+// PROGRESS_PURE_END
+
+/* Unidades assistidas do item: episódios (anime/série) ou
+   1 filme assistido. É a base do tempo e da atividade. */
 function episodesWatched(item) {
+  if (item.media_type === "movie") return item.status === "completed" ? 1 : 0;
+  if (item.media_type === "series") {
+    return seriesWatchedEpisodes({
+      currentSeason: item.current_season,
+      currentEpisode: item.current_episode,
+      seasonCounts: itemSeasonCounts(item),
+      totalEpisodes: item.total_episodes,
+      status: item.status,
+    });
+  }
   const current = item.current_episode || 0;
   if (item.status === "completed" && item.total_episodes && current < item.total_episodes) {
     return item.total_episodes;
@@ -325,13 +543,12 @@ function episodesWatched(item) {
 function itemDurationMinutes(item) {
   const saved = Number(item.episode_duration_minutes);
   if (Number.isFinite(saved) && saved > 0) return saved;
-  const cached = durationCache.get(String(item.external_id));
+  const cached = durationCache.get(durationCacheKey(item.source, item.external_id));
   return cached && cached > 0 ? cached : null;
 }
 
 /* Minutos estimados neste item, ou null se a duração é desconhecida. */
 function itemWatchMinutes(item) {
-  if (item.media_type === "movie") return null;
   const watched = episodesWatched(item);
   if (!watched) return 0;
   const duration = itemDurationMinutes(item);
@@ -341,7 +558,7 @@ function itemWatchMinutes(item) {
 function isMissingColumnError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST204" || error?.code === "42703" ||
-    /episode_duration_minutes/.test(message) && /column|schema cache/i.test(message);
+    /episode_duration_minutes|season_counts/.test(message) && /column|schema cache/i.test(message);
 }
 
 function isMissingTableError(error) {
@@ -350,16 +567,34 @@ function isMissingTableError(error) {
     (error?.status === 404 && /comments|watch_activity|relation|table|schema cache/i.test(message));
 }
 
-/* Garante a duração dos itens (banco → cache → Kitsu em lote) e,
-   se a coluna já existir, grava de volta para não buscar de novo. */
+/* Garante duração (e, p/ série, episódios por temporada) dos
+   itens: banco → cache do aparelho → fonte (Kitsu em lote p/
+   anime; detalhe da TMDB p/ série/filme). Se as colunas já
+   existirem, grava de volta para não buscar de novo. */
+const itemMetaTried = new Set();
 async function ensureItemDurations(items) {
-  const missing = (items || []).filter((item) =>
-    item.media_type === "anime" && item.source === "kitsu" &&
-    episodesWatched(item) > 0 && !itemDurationMinutes(item) &&
-    !durationCache.has(String(item.external_id))
+  const list = items || [];
+  const needsMeta = (item) => {
+    if (item.media_type === "series") {
+      return !itemSeasonCounts(item) || !itemDurationMinutes(item);
+    }
+    return episodesWatched(item) > 0 && !itemDurationMinutes(item);
+  };
+  const missing = list.filter((item) =>
+    needsMeta(item) &&
+    // Série sem os tamanhos das temporadas busca mesmo se a
+    // duração já estiver em cache (ex.: SQL v5 ainda não rodou
+    // e o cache do aparelho foi limpo).
+    (!durationCache.has(durationCacheKey(item.source, item.external_id))
+      || (item.media_type === "series" && !itemSeasonCounts(item))) &&
+    !itemMetaTried.has(itemKey(item.media_type, item.source, item.external_id))
   );
-  for (let start = 0; start < missing.length; start += 20) {
-    const chunk = missing.slice(start, start + 20);
+  missing.forEach((item) =>
+    itemMetaTried.add(itemKey(item.media_type, item.source, item.external_id)));
+
+  const missingAnime = missing.filter((item) => item.source === "kitsu");
+  for (let start = 0; start < missingAnime.length; start += 20) {
+    const chunk = missingAnime.slice(start, start + 20);
     const ids = chunk.map((item) => String(item.external_id)).join(",");
     try {
       const { items: entries } = await fetchAnimePage({
@@ -371,38 +606,95 @@ async function ensureItemDurations(items) {
       chunk.forEach((item) => {
         const attrs = found.get(String(item.external_id));
         const minutes = Number(attrs?.episodeLength);
-        durationCache.set(String(item.external_id),
+        durationCache.set(durationCacheKey(item.source, item.external_id),
           Number.isFinite(minutes) && minutes > 0 ? minutes : null);
       });
     } catch {
-      chunk.forEach((item) => durationCache.set(String(item.external_id), null));
+      chunk.forEach((item) =>
+        durationCache.set(durationCacheKey(item.source, item.external_id), null));
     }
   }
-  if (missing.length) saveDurationCache();
 
-  // Backfill silencioso no banco (só se a coluna do SQL v2 existir).
-  if (currentUser() && durationColumnAvailable !== false) {
-    const toSave = (items || []).filter((item) =>
-      item.id && !item.episode_duration_minutes && itemDurationMinutes(item)
-    );
-    for (const item of toSave) {
-      const minutes = itemDurationMinutes(item);
+  const missingTmdb = missing.filter((item) => item.source === "tmdb");
+  for (const item of missingTmdb) {
+    try {
+      const detail = await fetchTmdbDetail(MEDIA_TYPES[item.media_type], item.external_id);
+      applyTmdbMetaToItem(item, detail);
+    } catch {
+      durationCache.set(durationCacheKey(item.source, item.external_id), null);
+    }
+  }
+  if (missing.length) { saveDurationCache(); saveSeasonCountsCache(); }
+
+  // Backfill silencioso no banco (só colunas que já existem).
+  if (currentUser() && (durationColumnAvailable !== false || seasonCountsColumnAvailable !== false)) {
+    for (const item of list) {
+      if (!item.id) continue;
+      const patch = {};
+      if (!item.episode_duration_minutes && itemDurationMinutes(item)
+          && durationColumnAvailable !== false) {
+        patch.episode_duration_minutes = itemDurationMinutes(item);
+      }
+      if (item.media_type === "series" && !item.season_counts && itemSeasonCounts(item)
+          && seasonCountsColumnAvailable !== false) {
+        patch.season_counts = itemSeasonCounts(item);
+      }
+      if (item.media_type !== "anime") {
+        if (!item.total_episodes && item._metaTotalEpisodes) patch.total_episodes = item._metaTotalEpisodes;
+        if (!item.total_seasons && item._metaTotalSeasons) patch.total_seasons = item._metaTotalSeasons;
+      }
+      if (!Object.keys(patch).length) continue;
       try {
         await restFetch(`/rest/v1/user_list_items?id=eq.${item.id}`, {
           method: "PATCH",
-          body: { episode_duration_minutes: minutes },
+          body: patch,
         });
-        item.episode_duration_minutes = minutes;
-        durationColumnAvailable = true;
+        Object.assign(item, patch);
+        if ("episode_duration_minutes" in patch) durationColumnAvailable = true;
+        if ("season_counts" in patch) seasonCountsColumnAvailable = true;
       } catch (error) {
         if (isMissingColumnError(error)) {
-          durationColumnAvailable = false;
-          break; // SQL v2 ainda não rodou: o cache segura o tempo
+          // SQL v2/v5 ainda não rodou: o cache segura tudo.
+          if (/season_counts/.test(String(error?.message || ""))) seasonCountsColumnAvailable = false;
+          else durationColumnAvailable = false;
+          // Tenta de novo sem a coluna que falta, uma vez.
+          const retry = { ...patch };
+          delete retry.season_counts;
+          delete retry.episode_duration_minutes;
+          if (Object.keys(retry).length) {
+            try {
+              await restFetch(`/rest/v1/user_list_items?id=eq.${item.id}`, {
+                method: "PATCH", body: retry,
+              });
+              Object.assign(item, retry);
+            } catch { /* tenta numa próxima visita */ }
+          }
+          continue;
         }
         break; // rede etc.: tenta de novo numa próxima visita
       }
     }
   }
+}
+
+/* Copia os metadados da TMDB para um item/snapshot: duração
+   (média do episódio ou do filme), totais e temporadas. */
+function applyTmdbMetaToItem(item, detail) {
+  if (!detail) return;
+  if (detail.episodeDurationMinutes) {
+    durationCache.set(durationCacheKey(item.source, item.external_id),
+      detail.episodeDurationMinutes);
+  } else if (!durationCache.has(durationCacheKey(item.source, item.external_id))) {
+    durationCache.set(durationCacheKey(item.source, item.external_id), null);
+  }
+  if (detail.seasonCounts?.length) {
+    seasonCountsCache.set(durationCacheKey(item.source, item.external_id), detail.seasonCounts);
+    if (!item.season_counts) item.season_counts = detail.seasonCounts;
+  }
+  if (detail.totalEpisodes) item._metaTotalEpisodes = detail.totalEpisodes;
+  if (detail.totalSeasons) item._metaTotalSeasons = detail.totalSeasons;
+  saveDurationCache();
+  saveSeasonCountsCache();
 }
 
 /* ---------- Capas: cadeia de fallback ----------
@@ -498,6 +790,7 @@ let myProfile = null; // linha de public.profiles do usuário logado
 let myItems = new Map(); // chave: media_type:source:external_id → item do banco
 let myItemsLoaded = false;
 let listFilter = "all";
+let listTypeFilter = "all"; // all | anime | series | movie
 let pendingAdd = null; // { snapshot, mediaType } aguardando login
 let pendingOpenList = false;
 let pendingOpenStats = false;
@@ -767,12 +1060,15 @@ function renderProfile() {
   document.getElementById("perfil-foto-remover").hidden = !previewUrl;
 
   const all = [...myItems.values()];
+  const byType = Object.values(MEDIA_TYPES).map(
+    (type) => `${type.label}: ${all.filter((i) => i.media_type === type.id).length}`
+  );
   const counts = Object.keys(STATUS_LABELS).map(
     (status) => `${STATUS_LABELS[status]}: ${all.filter((i) => i.status === status).length}`
   );
   document.getElementById("perfil-stats").textContent = all.length
-    ? `✦ ${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação · ${counts.join(" · ")}`
-    : "✦ Sua constelação ainda está vazia — adicione um anime para estrear.";
+    ? `✦ ${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação · ${byType.join(" · ")} · ${counts.join(" · ")}`
+    : "✦ Sua constelação ainda está vazia — adicione um anime, série ou filme para estrear.";
   updateOnlineUI();
 }
 
@@ -791,7 +1087,7 @@ async function renderWatchTime(box) {
     title.textContent = "⏱ Tempo assistido";
     const note = document.createElement("p");
     note.className = "watch-time__note";
-    note.textContent = "Marque episódios como vistos na sua lista e o tempo total aparece aqui.";
+    note.textContent = "Marque episódios ou filmes como vistos na sua lista e o tempo total aparece aqui.";
     box.append(title, note);
     return;
   }
@@ -804,7 +1100,10 @@ async function renderWatchTime(box) {
   const known = rows.filter((row) => row.minutes !== null);
   const unknown = rows.length - known.length;
   const totalMinutes = known.reduce((sum, row) => sum + row.minutes, 0);
-  const totalEpisodes = known.reduce((sum, row) => sum + episodesWatched(row.item), 0);
+  const totalEpisodes = known
+    .filter((row) => row.item.media_type !== "movie")
+    .reduce((sum, row) => sum + episodesWatched(row.item), 0);
+  const totalMovies = known.filter((row) => row.item.media_type === "movie").length;
 
   box.replaceChildren();
   const title = document.createElement("h3");
@@ -817,8 +1116,10 @@ async function renderWatchTime(box) {
   note.className = "watch-time__note";
   note.textContent =
     `Estimativa: ${totalEpisodes.toLocaleString("pt-BR")} ` +
-    `${totalEpisodes === 1 ? "episódio visto" : "episódios vistos"} × duração média de cada anime.` +
-    (unknown ? ` ${unknown} ${unknown === 1 ? "anime ficou" : "animes ficaram"} de fora por a fonte não informar a duração.` : "");
+    `${totalEpisodes === 1 ? "episódio visto" : "episódios vistos"} de animes e séries` +
+    (totalMovies ? ` + ${totalMovies} ${totalMovies === 1 ? "filme assistido" : "filmes assistidos"}` : "") +
+    `, pela duração média de cada título.` +
+    (unknown ? ` ${unknown} ${unknown === 1 ? "título ficou" : "títulos ficaram"} de fora por a fonte não informar a duração.` : "");
   box.append(title, total, note);
 
   const list = document.createElement("ul");
@@ -833,9 +1134,12 @@ async function renderWatchTime(box) {
     const detail = document.createElement("span");
     detail.className = "watch-time__detail";
     const duration = itemDurationMinutes(item);
-    detail.textContent = duration
-      ? `${episodesWatched(item).toLocaleString("pt-BR")} ep. × ~${duration} min`
-      : `${episodesWatched(item).toLocaleString("pt-BR")} ep. · duração não informada`;
+    const typeLabel = (MEDIA_TYPES[item.media_type] || MEDIA_TYPES.anime).singular;
+    detail.textContent = item.media_type === "movie"
+      ? (duration ? `filme · ${formatWatchTime(duration)}` : "filme · duração não informada")
+      : duration
+        ? `${typeLabel} · ${episodesWatched(item).toLocaleString("pt-BR")} ep. × ~${duration} min`
+        : `${typeLabel} · ${episodesWatched(item).toLocaleString("pt-BR")} ep. · duração não informada`;
     left.append(name, detail);
     const value = document.createElement("span");
     value.className = "watch-time__value";
@@ -1275,6 +1579,9 @@ async function loadMyItems() {
     if ((rows || []).some((row) => "episode_duration_minutes" in row)) {
       durationColumnAvailable = true;
     }
+    if ((rows || []).some((row) => "season_counts" in row)) {
+      seasonCountsColumnAvailable = true;
+    }
     ensureItemDurations([...myItems.values()])
       .then(() => {
         if (currentView === "list") renderMyList();
@@ -1318,7 +1625,12 @@ let pickerTarget = null; // { snapshot, mediaType }
 
 function openStatusPicker(snapshot, mediaType) {
   pickerTarget = { snapshot, mediaType };
+  document.getElementById("status-title").textContent =
+    `Onde ${mediaType.article === "uma" ? "essa" : "esse"} ${mediaType.singular} entra?`;
   document.getElementById("status-anime-name").textContent = snapshot.title;
+  document.querySelectorAll("[data-add-status]").forEach((button) => {
+    button.hidden = !mediaType.statuses.includes(button.dataset.addStatus);
+  });
   const message = document.getElementById("status-message");
   message.hidden = true;
   message.textContent = "";
@@ -1345,8 +1657,22 @@ function requestAddToList(snapshot, mediaType) {
   openStatusPicker(snapshot, mediaType);
 }
 
-/* Grava um título na lista (usado pelo modal e pela página de detalhes). */
+/* Grava um título na lista (usado pelo modal e pela página de detalhes).
+   Série/filme vindo de um card ainda não tem duração/totais:
+   buscamos o detalhe na TMDB antes de gravar, para o progresso
+   e o tempo já nascerem certos. */
 async function addSnapshotToList(snapshot, mediaType, status) {
+  if (mediaType.source === "tmdb" && !snapshot.metaLoaded) {
+    try {
+      const detail = await fetchTmdbDetail(mediaType, snapshot.externalId);
+      enrichSnapshotFromTmdb(snapshot, detail);
+    } catch {
+      /* sem detalhe agora: grava o básico e completa depois */
+    }
+  }
+  const lastSeasonEpisodes = snapshot.seasonCounts?.length
+    ? snapshot.seasonCounts[snapshot.seasonCounts.length - 1]
+    : null;
   const payload = {
     user_id: currentUser().id,
     media_type: mediaType.id,
@@ -1357,40 +1683,67 @@ async function addSnapshotToList(snapshot, mediaType, status) {
     poster_url: isStableImageUrl(snapshot.poster) ? snapshot.poster : null,
     status,
     current_episode:
-      status === "completed" && snapshot.totalEpisodes ? snapshot.totalEpisodes : 0,
+      mediaType.id === "movie" ? 0
+      : status === "completed" && mediaType.id === "series" && lastSeasonEpisodes
+        ? lastSeasonEpisodes
+      : status === "completed" && snapshot.totalEpisodes ? snapshot.totalEpisodes
+      : 0,
+    current_season:
+      mediaType.id === "series"
+        ? (status === "completed" && snapshot.totalSeasons ? snapshot.totalSeasons : 1)
+        : null,
     total_episodes: snapshot.totalEpisodes || null,
+    total_seasons: snapshot.totalSeasons || null,
   };
   if (snapshot.episodeDurationMinutes) {
     payload.episode_duration_minutes = snapshot.episodeDurationMinutes;
-    durationCache.set(String(snapshot.externalId), snapshot.episodeDurationMinutes);
+    durationCache.set(durationCacheKey(mediaType.source, snapshot.externalId),
+      snapshot.episodeDurationMinutes);
     saveDurationCache();
   }
+  if (snapshot.seasonCounts?.length) {
+    payload.season_counts = snapshot.seasonCounts;
+    seasonCountsCache.set(durationCacheKey(mediaType.source, snapshot.externalId),
+      snapshot.seasonCounts);
+    saveSeasonCountsCache();
+  }
   let rows;
-  try {
-    rows = await restFetch("/rest/v1/user_list_items", {
-      method: "POST",
-      body: payload,
-      prefer: "return=representation",
-    });
-    if ("episode_duration_minutes" in payload) durationColumnAvailable = true;
-  } catch (error) {
-    // SQL v2 ainda não rodou: salva sem a duração (o cache segura).
-    if (!isMissingColumnError(error) || !("episode_duration_minutes" in payload)) throw error;
-    durationColumnAvailable = false;
-    delete payload.episode_duration_minutes;
-    rows = await restFetch("/rest/v1/user_list_items", {
-      method: "POST",
-      body: payload,
-      prefer: "return=representation",
-    });
+  // Colunas novas (SQL v2/v5) podem ainda não existir: tira a
+  // que falta e tenta de novo — o cache do aparelho segura.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      rows = await restFetch("/rest/v1/user_list_items", {
+        method: "POST",
+        body: payload,
+        prefer: "return=representation",
+      });
+      if ("episode_duration_minutes" in payload) durationColumnAvailable = true;
+      if ("season_counts" in payload) seasonCountsColumnAvailable = true;
+      break;
+    } catch (error) {
+      if (!isMissingColumnError(error)) throw error;
+      if (/season_counts/.test(String(error?.message || "")) && "season_counts" in payload) {
+        seasonCountsColumnAvailable = false;
+        delete payload.season_counts;
+      } else if ("episode_duration_minutes" in payload) {
+        durationColumnAvailable = false;
+        delete payload.episode_duration_minutes;
+      } else {
+        throw error;
+      }
+    }
   }
   const saved = Array.isArray(rows) ? rows[0] : payload;
+  if (!saved.season_counts && snapshot.seasonCounts?.length) {
+    saved.season_counts = snapshot.seasonCounts;
+  }
   myItems.set(itemKey(mediaType.id, mediaType.source, snapshot.externalId), saved);
   myItemsLoaded = true;
   refreshCardButtons();
   if (detailState) renderDetailListArea();
-  // Adicionar já como "Já assisti" conta os episódios de uma
-  // vez: 4+ vira registro em bloco (não conta como hoje).
+  // Adicionar já como "Já assisti" conta as unidades de uma
+  // vez: salto grande vira bloco; filme conta no dia (ou nas
+  // datas informadas depois).
   const watched = episodesWatched(saved);
   if (watched > 0) {
     recordEpisodeDelta(saved, watched).catch(() => {});
@@ -1439,6 +1792,8 @@ function setupStatusPicker() {
 function hideAllViews() {
   document.getElementById("inicio").hidden = true;
   document.getElementById("home-sections").hidden = true;
+  document.getElementById("series-sections").hidden = true;
+  document.getElementById("movie-sections").hidden = true;
   document.getElementById("resultados").hidden = true;
   document.getElementById("resultados-voltar").hidden = true;
   document.getElementById("minha-lista").hidden = true;
@@ -1449,12 +1804,17 @@ function hideAllViews() {
 }
 
 /* ---------- Minha lista: tela, filtros e edição ---------- */
-function showHomeView(scroll = true) {
+function showHomeView(scroll = true, mediaTypeId = activeMediaType) {
+  const mediaType = MEDIA_TYPES[mediaTypeId] || MEDIA_TYPES.anime;
+  activeMediaType = mediaType.id;
   hideAllViews();
   currentView = "home";
   detailState = null;
   document.getElementById("inicio").hidden = false;
-  document.getElementById("home-sections").hidden = false;
+  const sectionsId = { anime: "home-sections", series: "series-sections", movie: "movie-sections" }[mediaType.id];
+  document.getElementById(sectionsId).hidden = false;
+  syncMediaTypeUI();
+  loadHomeSections(mediaType);
   updateHelpButton();
   if (scroll) document.getElementById("inicio").scrollIntoView({ behavior: "smooth" });
 }
@@ -1463,6 +1823,7 @@ function showSearchView() {
   hideAllViews();
   currentView = "search";
   detailState = null;
+  syncMediaTypeUI();
   document.getElementById("inicio").hidden = false;
   document.getElementById("resultados").hidden = false;
   document.getElementById("resultados-voltar").hidden = false;
@@ -1528,7 +1889,9 @@ function renderMyList() {
   const state = document.getElementById("minha-lista-state");
   const count = document.getElementById("minha-lista-count");
   const all = [...myItems.values()];
-  const visible = listFilter === "all" ? all : all.filter((item) => item.status === listFilter);
+  const visible = all.filter((item) =>
+    (listTypeFilter === "all" || item.media_type === listTypeFilter) &&
+    (listFilter === "all" || item.status === listFilter));
   count.textContent = all.length
     ? `${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação`
     : "";
@@ -1539,15 +1902,16 @@ function renderMyList() {
     const box = document.createElement("div");
     box.className = "state__box";
     const text = document.createElement("p");
+    const typeLabel = listTypeFilter === "all" ? "" : `${MEDIA_TYPES[listTypeFilter].label.toLowerCase()} `;
     text.textContent = all.length
-      ? `Nada em “${STATUS_LABELS[listFilter]}” por enquanto.`
-      : "Sua lista ainda está vazia — que tal estrear com um anime da temporada? ✦";
+      ? `Nada ${typeLabel ? `em ${typeLabel}` : ""}${listFilter === "all" ? "" : `em “${STATUS_LABELS[listFilter]}” `}por enquanto.`.replace("  ", " ")
+      : "Sua lista ainda está vazia — que tal estrear com um anime, série ou filme? ✦";
     box.appendChild(text);
     if (!all.length) {
       const search = document.createElement("button");
       search.type = "button";
       search.className = "btn btn--cyan";
-      search.textContent = "Descobrir animes";
+      search.textContent = "Descobrir títulos";
       search.addEventListener("click", () => {
         navigateTo({ name: "home" });
         setTimeout(() => document.getElementById("search-input").focus(), 350);
@@ -1580,14 +1944,33 @@ async function updateListItem(item, patch) {
   refreshCardButtons();
   if (detailState) renderDetailListArea();
   try {
-    const rows = await restFetch(`/rest/v1/user_list_items?id=eq.${item.id}`, {
-      method: "PATCH",
-      body: patch,
-      prefer: "return=representation",
-    });
+    let rows;
+    const patchToSend = { ...patch };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        rows = await restFetch(`/rest/v1/user_list_items?id=eq.${item.id}`, {
+          method: "PATCH",
+          body: patchToSend,
+          prefer: "return=representation",
+        });
+        break;
+      } catch (error) {
+        if (!isMissingColumnError(error)) throw error;
+        if (/season_counts/.test(String(error?.message || "")) && "season_counts" in patchToSend) {
+          seasonCountsColumnAvailable = false;
+          delete patchToSend.season_counts;
+        } else if ("episode_duration_minutes" in patchToSend) {
+          durationColumnAvailable = false;
+          delete patchToSend.episode_duration_minutes;
+        } else {
+          throw error;
+        }
+      }
+    }
     let saved = item;
     if (Array.isArray(rows) && rows[0]) {
       saved = rows[0];
+      if (!saved.season_counts && item.season_counts) saved.season_counts = item.season_counts;
       myItems.set(key, saved);
       renderMyList();
       refreshCardButtons();
@@ -1642,12 +2025,27 @@ function snapshotFromListItem(item) {
     poster: item.poster_url || null,
     posterCandidates: item.poster_url ? [item.poster_url] : [],
     totalEpisodes: item.total_episodes || null,
+    totalSeasons: item.total_seasons || null,
+    seasonCounts: itemSeasonCounts(item),
     episodeDurationMinutes: itemDurationMinutes(item),
+    metaLoaded: Boolean(item.total_episodes || item.total_seasons || itemDurationMinutes(item)),
   };
 }
 
 function progressText(item) {
-  if (item.media_type === "movie") return null;
+  if (item.media_type === "movie") {
+    const duration = itemDurationMinutes(item);
+    return duration ? `Filme · ${formatWatchTime(duration)}` : "Filme";
+  }
+  if (item.media_type === "series") {
+    const season = item.current_season || 1;
+    const episode = item.current_episode || 0;
+    const counts = itemSeasonCounts(item);
+    const cap = counts?.[season - 1];
+    return cap
+      ? `T${season} · Ep. ${episode} / ${cap}`
+      : `T${season} · Ep. ${episode}`;
+  }
   const current = item.current_episode || 0;
   return item.total_episodes
     ? `Episódio ${current} / ${item.total_episodes}`
@@ -1671,16 +2069,23 @@ function createListControls(item) {
   const statusSelect = document.createElement("select");
   statusSelect.className = "list-select";
   statusSelect.setAttribute("aria-label", `Pasta de ${item.title_snapshot}`);
-  Object.entries(STATUS_LABELS).forEach(([value, label]) => {
+  const mediaType = MEDIA_TYPES[item.media_type] || MEDIA_TYPES.anime;
+  mediaType.statuses.forEach((value) => {
     const option = document.createElement("option");
     option.value = value;
-    option.textContent = label;
+    option.textContent = STATUS_LABELS[value];
     option.selected = value === item.status;
     statusSelect.appendChild(option);
   });
   statusSelect.addEventListener("change", () => {
     const patch = { status: statusSelect.value };
-    if (patch.status === "completed" && item.total_episodes) {
+    if (patch.status === "completed" && item.media_type === "series") {
+      const counts = itemSeasonCounts(item);
+      if (item.total_seasons) patch.current_season = item.total_seasons;
+      if (counts?.length) patch.current_episode = counts[counts.length - 1];
+      else if (item.total_episodes) patch.current_episode = item.total_episodes;
+    } else if (patch.status === "completed" && item.total_episodes
+        && item.media_type === "anime") {
       patch.current_episode = item.total_episodes;
     }
     updateListItem(item, patch);
@@ -1689,8 +2094,11 @@ function createListControls(item) {
   statusRow.appendChild(statusLabel);
   controls.appendChild(statusRow);
 
-  // Progresso de episódios (anime/série; filme não tem)
-  if (item.media_type !== "movie") {
+  // Progresso de série: temporada + episódio dentro dela,
+  // com limites reais por temporada (TMDB).
+  if (item.media_type === "series") {
+    controls.appendChild(createSeriesProgressControls(item));
+  } else if (item.media_type === "anime") {
     const epRow = document.createElement("div");
     epRow.className = "list-card__row ep-row";
     const epLabel = document.createElement("label");
@@ -1812,8 +2220,9 @@ function createListControls(item) {
   );
   const dateHint = document.createElement("p");
   dateHint.className = "date-hint";
-  dateHint.textContent =
-    "Marcou muitos episódios de uma vez? Informe as datas para o tempo cair nos períodos certos das Estatísticas.";
+  dateHint.textContent = item.media_type === "movie"
+    ? "Assistiu em outra data? Informe quando começou/terminou para o tempo do filme cair no período certo das Estatísticas (sem datas, conta no dia em que você marcar)."
+    : "Marcou muitos episódios de uma vez? Informe as datas para o tempo cair nos períodos certos das Estatísticas.";
   dateRow.appendChild(dateHint);
   controls.appendChild(dateRow);
 
@@ -1855,6 +2264,129 @@ function createListControls(item) {
   return controls;
 }
 
+/* Controles de progresso de série: temporada e episódio
+   digitáveis, com o total da temporada ao lado e +/− que
+   atravessam a fronteira entre temporadas. Se os tamanhos das
+   temporadas ainda não são conhecidos, busca na TMDB e
+   redesenha com os limites. */
+function createSeriesProgressControls(item) {
+  const counts = itemSeasonCounts(item);
+  const totalSeasons = item.total_seasons || counts?.length || null;
+  const season = item.current_season || 1;
+  const episode = item.current_episode || 0;
+  const cap = counts?.[season - 1] || null;
+
+  if (!counts && !itemMetaTried.has(itemKey(item.media_type, item.source, item.external_id))) {
+    ensureItemDurations([item]).then(() => {
+      if (currentView === "list") renderMyList();
+      if (detailState) renderDetailListArea();
+    }).catch(() => {});
+  }
+
+  const row = document.createElement("div");
+  row.className = "list-card__row ep-row season-ep-row";
+
+  const minus = document.createElement("button");
+  minus.type = "button";
+  minus.className = "ep-btn";
+  minus.textContent = "−";
+  minus.disabled = season <= 1 && episode <= 0;
+  minus.setAttribute("aria-label", `Voltar um episódio de ${item.title_snapshot}`);
+  const plus = document.createElement("button");
+  plus.type = "button";
+  plus.className = "ep-btn";
+  plus.textContent = "+";
+  plus.disabled = Boolean(totalSeasons && cap && season >= totalSeasons && episode >= cap);
+  plus.setAttribute("aria-label", `Avançar um episódio de ${item.title_snapshot}`);
+
+  const seasonLabel = document.createElement("label");
+  seasonLabel.className = "list-card__label";
+  seasonLabel.textContent = "Temporada";
+  const seasonInput = document.createElement("input");
+  seasonInput.type = "number";
+  seasonInput.className = "ep-input season-input";
+  seasonInput.inputMode = "numeric";
+  seasonInput.min = "1";
+  if (totalSeasons) seasonInput.max = String(totalSeasons);
+  seasonInput.step = "1";
+  seasonInput.value = String(season);
+  seasonInput.setAttribute("aria-label",
+    `Temporada atual de ${item.title_snapshot}${totalSeasons ? `, de 1 a ${totalSeasons}` : ""}. Digite e confirme com Enter.`);
+  seasonLabel.appendChild(seasonInput);
+
+  const epLabel = document.createElement("label");
+  epLabel.className = "list-card__label";
+  epLabel.textContent = "Episódio";
+  const epInput = document.createElement("input");
+  epInput.type = "number";
+  epInput.className = "ep-input";
+  epInput.inputMode = "numeric";
+  epInput.min = "0";
+  if (cap) epInput.max = String(cap);
+  epInput.step = "1";
+  epInput.value = String(episode);
+  epInput.setAttribute("aria-label",
+    `Episódio atual de ${item.title_snapshot} nesta temporada. Digite e confirme com Enter.`);
+  epLabel.appendChild(epInput);
+
+  const total = document.createElement("span");
+  total.className = "ep-total";
+  total.textContent = cap ? `/ ${cap}` : "/ ?";
+  total.title = cap
+    ? `A temporada ${season} tem ${cap} episódios`
+    : "Total da temporada ainda não informado pela TMDB";
+
+  function commit(nextSeason, nextEpisode) {
+    const normalized = normalizeSeriesProgress(nextSeason, nextEpisode, counts, totalSeasons);
+    if (normalized.season === season && normalized.episode === episode) {
+      seasonInput.value = String(season);
+      epInput.value = String(episode);
+      return;
+    }
+    if (normalized.episode !== nextEpisode || normalized.season !== nextSeason) {
+      showToast("Ajustei para dentro dos limites da série (temporadas e episódios que existem).");
+    }
+    const patch = {
+      current_season: normalized.season,
+      current_episode: normalized.episode,
+    };
+    if (counts?.length && !item.season_counts) patch.season_counts = counts;
+    updateListItem(item, patch);
+  }
+  function commitFromInputs() {
+    const nextSeason = Number(seasonInput.value);
+    const nextEpisode = Number(epInput.value);
+    if (!Number.isInteger(nextSeason) || nextSeason < 1
+        || !Number.isInteger(nextEpisode) || nextEpisode < 0) {
+      seasonInput.value = String(season);
+      epInput.value = String(episode);
+      showToast("Digite temporada e episódio válidos (temporada a partir de 1, episódio a partir de 0).");
+      return;
+    }
+    commit(nextSeason, nextEpisode);
+  }
+  [seasonInput, epInput].forEach((input) => {
+    input.addEventListener("change", commitFromInputs);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        input.blur();
+      }
+    });
+  });
+  minus.addEventListener("click", () => {
+    const next = stepSeriesProgress(season, episode, -1, counts, totalSeasons);
+    commit(next.season, next.episode);
+  });
+  plus.addEventListener("click", () => {
+    const next = stepSeriesProgress(season, episode, 1, counts, totalSeasons);
+    commit(next.season, next.episode);
+  });
+
+  row.append(minus, seasonLabel, epLabel, total, plus);
+  return row;
+}
+
 /* Se a capa salva falta ou é uma URL assinada expirada, busca uma
    capa fresca na Kitsu pelo id e atualiza a tela (e o banco, se a
    nova URL for estável). Uma tentativa por item e por visita. */
@@ -1863,13 +2395,20 @@ async function refreshListPoster(item, wrapButton) {
   if (posterRefreshTried.has(key)) return;
   posterRefreshTried.add(key);
   try {
-    const response = await fetch(
-      `${KITSU_API}/${encodeURIComponent(item.external_id)}?fields[anime]=posterImage,coverImage`,
-      { headers: { Accept: "application/vnd.api+json" } }
-    );
-    if (!response.ok) return;
-    const json = await response.json();
-    const candidates = posterCandidatesFromAttrs(json.data?.attributes || {});
+    let candidates = [];
+    if (item.source === "tmdb") {
+      const detail = await fetchTmdbDetail(MEDIA_TYPES[item.media_type], item.external_id);
+      candidates = detail.posterCandidates || [];
+      applyTmdbMetaToItem(item, detail);
+    } else {
+      const response = await fetch(
+        `${KITSU_API}/${encodeURIComponent(item.external_id)}?fields[anime]=posterImage,coverImage`,
+        { headers: { Accept: "application/vnd.api+json" } }
+      );
+      if (!response.ok) return;
+      const json = await response.json();
+      candidates = posterCandidatesFromAttrs(json.data?.attributes || {});
+    }
     if (!candidates.length || !wrapButton.isConnected) return;
     const fresh = createPosterWrap({
       title: item.title_snapshot,
@@ -1928,6 +2467,10 @@ function createListCard(item) {
   badge.className = "status-badge";
   badge.textContent = STATUS_LABELS[item.status] || item.status;
   badgeRow.appendChild(badge);
+  const typeBadge = document.createElement("span");
+  typeBadge.className = "card__type-badge";
+  typeBadge.textContent = mediaType.singular.charAt(0).toUpperCase() + mediaType.singular.slice(1);
+  badgeRow.appendChild(typeBadge);
   if (item.rating !== null && item.rating !== undefined) {
     const rating = document.createElement("span");
     rating.className = "card__rating";
@@ -1946,7 +2489,7 @@ function createListCard(item) {
     const timeEl = document.createElement("span");
     timeEl.className = "card__watch-time";
     timeEl.textContent = `⏱ ${formatWatchTime(watchMinutes)}`;
-    timeEl.title = "Tempo estimado assistido neste anime (episódios × duração média)";
+    timeEl.title = "Tempo estimado assistido neste título";
     badgeRow.appendChild(timeEl);
   }
   body.appendChild(badgeRow);
@@ -1970,7 +2513,7 @@ function createListCard(item) {
     const detailButton = document.createElement("button");
     detailButton.type = "button";
     detailButton.className = "card__detail-link";
-    detailButton.textContent = "Ver página do anime →";
+    detailButton.textContent = `Ver página d${mediaType.article === "uma" ? "a" : "o"} ${mediaType.singular} →`;
     detailButton.addEventListener("click", () => openDetail(snapshot, mediaType));
     body.appendChild(detailButton);
   }
@@ -1983,6 +2526,17 @@ function setupMyList() {
   document.getElementById("my-list-top").addEventListener("click", openMyList);
   document.getElementById("minha-lista-voltar").addEventListener("click", () => goBackOrHome());
   document.getElementById("minha-lista-estatisticas").addEventListener("click", openStats);
+  document.querySelectorAll("[data-type-filter]").forEach((button) => {
+    button.addEventListener("click", () => {
+      listTypeFilter = button.dataset.typeFilter;
+      document.querySelectorAll("[data-type-filter]").forEach((other) => {
+        const isActive = other === button;
+        other.classList.toggle("is-active", isActive);
+        other.setAttribute("aria-pressed", String(isActive));
+      });
+      renderMyList();
+    });
+  });
   document.querySelectorAll("[data-status-filter]").forEach((button) => {
     button.addEventListener("click", () => {
       listFilter = button.dataset.statusFilter;
@@ -2086,6 +2640,157 @@ async function fetchAnimeDetail(externalId) {
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/* ---------- Detalhes de série/filme (TMDB) ----------
+   Sinopse em pt-BR direto da fonte; se a TMDB não tiver
+   sinopse em português daquele título (acontece em títulos
+   obscuros), buscamos a em inglês e ela passa pela mesma
+   tradução automática dos animes, com aviso honesto.
+   Duração média do episódio de série: a TMDB nem sempre traz
+   episode_run_time (Breaking Bad, por exemplo, vem vazio —
+   conferido em 17/12/2026); nesse caso, calculamos a média
+   das durações reais dos episódios da 1ª temporada. É uma
+   estimativa, e a tela diz isso. */
+const tmdbDetailCache = new Map(); // "series:1396" → detalhe normalizado
+const TV_STATUS_PT = {
+  "Returning Series": "Em exibição",
+  Ended: "Finalizada",
+  Canceled: "Cancelada",
+  "In Production": "Em produção",
+  Planned: "Planejada",
+  Pilot: "Piloto",
+};
+const MOVIE_STATUS_PT = {
+  Released: "Lançado",
+  "Post Production": "Pós-produção",
+  "In Production": "Em produção",
+  Planned: "Planejado",
+  Rumored: "Rumor",
+  Canceled: "Cancelado",
+};
+
+async function fetchTmdbDetail(mediaType, externalId) {
+  const cacheKey = `${mediaType.id}:${externalId}`;
+  if (tmdbDetailCache.has(cacheKey)) return tmdbDetailCache.get(cacheKey);
+  const path = `${mediaType.tmdbPath}/${encodeURIComponent(externalId)}`;
+  const data = await tmdbFetch(path, { append_to_response: "credits" });
+
+  let overview = (data.overview || "").trim();
+  let overviewLanguage = overview ? "pt-BR" : null;
+  if (!overview) {
+    try {
+      const fallback = await tmdbFetch(path, { language: "en-US" });
+      overview = (fallback.overview || "").trim();
+      if (overview) overviewLanguage = "en";
+    } catch { /* fica sem sinopse, com aviso na tela */ }
+  }
+
+  const cast = (data.credits?.cast || []).slice(0, 8).map((person) => ({
+    name: person.name,
+    character: person.character || null,
+  }));
+  const crew = data.credits?.crew || [];
+  const posterCandidates = [
+    tmdbPosterUrl(data.poster_path, "w500"),
+    tmdbPosterUrl(data.poster_path, "w342"),
+    tmdbPosterUrl(data.backdrop_path, "w780"),
+  ].filter(Boolean);
+
+  const detail = {
+    kind: "tmdb",
+    title: data.name || data.title || "Sem título",
+    originalTitle: data.original_name || data.original_title || null,
+    overview,
+    overviewLanguage,
+    posterCandidates,
+    poster: tmdbPosterUrl(data.poster_path, "w342"),
+    genres: (data.genres || []).map((genre) => genre.name).filter(Boolean),
+    vote: Number(data.vote_average) > 0 ? Number(data.vote_average) : null,
+    voteCount: Number(data.vote_count) || 0,
+    companies: (data.production_companies || []).map((c) => c.name).filter(Boolean),
+    cast,
+    tagline: (data.tagline || "").trim() || null,
+  };
+
+  if (mediaType.id === "series") {
+    const regularSeasons = (data.seasons || [])
+      .filter((season) => season.season_number >= 1)
+      .sort((a, b) => a.season_number - b.season_number);
+    detail.seasons = regularSeasons.map((season) => ({
+      number: season.season_number,
+      name: season.name || `Temporada ${season.season_number}`,
+      episodeCount: season.episode_count || 0,
+      airDate: season.air_date || null,
+    }));
+    detail.seasonCounts = detail.seasons.map((season) => season.episodeCount);
+    detail.totalSeasons = data.number_of_seasons || detail.seasons.length || null;
+    detail.totalEpisodes = data.number_of_episodes
+      || detail.seasonCounts.reduce((sum, n) => sum + n, 0) || null;
+    detail.firstAirDate = data.first_air_date || null;
+    detail.lastAirDate = data.last_air_date || null;
+    detail.statusLabel = TV_STATUS_PT[data.status] || data.status || null;
+    detail.creators = (data.created_by || []).map((c) => c.name).filter(Boolean);
+    detail.networks = (data.networks || []).map((n) => n.name).filter(Boolean);
+    detail.hasSpecials = (data.seasons || []).some((season) => season.season_number === 0);
+
+    const runTimes = (data.episode_run_time || []).filter((n) => Number(n) > 0);
+    if (runTimes.length) {
+      detail.episodeDurationMinutes = Math.round(
+        runTimes.reduce((sum, n) => sum + Number(n), 0) / runTimes.length);
+      detail.durationIsEstimate = false;
+    } else {
+      // Média das durações reais dos episódios da 1ª temporada
+      // (tenta as próximas se a 1ª não tiver durações).
+      detail.episodeDurationMinutes = null;
+      detail.durationIsEstimate = true;
+      for (const season of detail.seasons.slice(0, 3)) {
+        if (!season.episodeCount) continue;
+        try {
+          const seasonData = await tmdbFetch(
+            `tv/${encodeURIComponent(externalId)}/season/${season.number}`);
+          const runtimes = (seasonData.episodes || [])
+            .map((episode) => Number(episode.runtime))
+            .filter((n) => Number.isFinite(n) && n > 0);
+          if (runtimes.length) {
+            detail.episodeDurationMinutes = Math.round(
+              runtimes.reduce((sum, n) => sum + n, 0) / runtimes.length);
+            break;
+          }
+        } catch { /* tenta a próxima temporada */ }
+      }
+    }
+  } else {
+    detail.releaseDate = data.release_date || null;
+    detail.runtime = Number(data.runtime) > 0 ? Number(data.runtime) : null;
+    detail.episodeDurationMinutes = detail.runtime;
+    detail.durationIsEstimate = false;
+    detail.statusLabel = MOVIE_STATUS_PT[data.status] || data.status || null;
+    detail.directors = crew.filter((person) => person.job === "Director")
+      .map((person) => person.name).filter(Boolean);
+    detail.budget = Number(data.budget) > 0 ? Number(data.budget) : null;
+    detail.revenue = Number(data.revenue) > 0 ? Number(data.revenue) : null;
+    detail.totalEpisodes = null;
+    detail.totalSeasons = null;
+    detail.seasonCounts = null;
+  }
+
+  tmdbDetailCache.set(cacheKey, detail);
+  return detail;
+}
+
+/* Snapshot de card/lista ganha os metadados do detalhe TMDB. */
+function enrichSnapshotFromTmdb(snapshot, detail) {
+  if (!detail) return snapshot;
+  snapshot.title = detail.title || snapshot.title;
+  if (detail.poster) snapshot.poster = detail.poster;
+  if (detail.posterCandidates?.length) snapshot.posterCandidates = detail.posterCandidates;
+  snapshot.totalEpisodes = detail.totalEpisodes || null;
+  snapshot.totalSeasons = detail.totalSeasons || null;
+  snapshot.seasonCounts = detail.seasonCounts?.length ? detail.seasonCounts : null;
+  snapshot.episodeDurationMinutes = detail.episodeDurationMinutes || null;
+  snapshot.metaLoaded = true;
+  return snapshot;
 }
 
 /* ---------- Temporada anterior / próxima e relacionados ----------
@@ -2288,8 +2993,8 @@ function renderDetailRelations() {
 const detailSnapshots = new Map();
 
 function openDetail(snapshot, mediaType = MEDIA_TYPES.anime) {
-  detailSnapshots.set(String(snapshot.externalId), { snapshot, mediaType });
-  navigateTo({ name: "detail", animeId: String(snapshot.externalId) });
+  detailSnapshots.set(`${mediaType.id}:${snapshot.externalId}`, { snapshot, mediaType });
+  navigateTo({ name: "detail", mediaType: mediaType.id, externalId: String(snapshot.externalId) });
 }
 
 function showDetailView(snapshot, mediaType = MEDIA_TYPES.anime, { scroll = true } = {}) {
@@ -2297,7 +3002,10 @@ function showDetailView(snapshot, mediaType = MEDIA_TYPES.anime, { scroll = true
     snapshot,
     mediaType,
     // undefined = buscando · objeto = achou · null = falhou
-    relations: relationsCache.get(String(snapshot.externalId)),
+    // (relações de franquia só existem para anime/Kitsu)
+    relations: mediaType.id === "anime"
+      ? relationsCache.get(String(snapshot.externalId))
+      : { previous: null, next: null, related: [] },
   };
   hideAllViews();
   currentView = "detail";
@@ -2305,21 +3013,26 @@ function showDetailView(snapshot, mediaType = MEDIA_TYPES.anime, { scroll = true
   updateHelpButton();
   if (scroll) window.scrollTo({ top: 0, behavior: "smooth" });
   renderDetail(null);
-  fetchAnimeDetail(snapshot.externalId)
+  const fetchDetail = mediaType.source === "tmdb"
+    ? fetchTmdbDetail(mediaType, snapshot.externalId)
+    : fetchAnimeDetail(snapshot.externalId);
+  fetchDetail
     .then((detail) => {
-      if (currentView === "detail" && detailState?.snapshot.externalId === snapshot.externalId) {
+      if (currentView === "detail" && detailState?.snapshot.externalId === snapshot.externalId
+          && detailState?.mediaType.id === mediaType.id) {
         renderDetail(detail);
       }
     })
     .catch((error) => {
       console.error("ANIMSTAR: falha ao carregar detalhes", error);
-      if (currentView === "detail" && detailState?.snapshot.externalId === snapshot.externalId) {
+      if (currentView === "detail" && detailState?.snapshot.externalId === snapshot.externalId
+          && detailState?.mediaType.id === mediaType.id) {
         renderDetail(null, true);
       }
     });
   // Temporada anterior/próxima em paralelo: se falhar, a página
   // continua completa, só sem os botões de navegação.
-  if (detailState.relations === undefined) {
+  if (mediaType.id === "anime" && detailState.relations === undefined) {
     fetchAnimeRelations(snapshot.externalId)
       .then((relations) => {
         if (currentView === "detail" &&
@@ -2371,7 +3084,9 @@ function renderDetailListArea() {
   if (!currentUser()) {
     const text = document.createElement("p");
     text.className = "detail__list-text";
-    text.textContent = "Entre na sua conta para salvar este anime, marcar a pasta, o episódio e sua nota.";
+    text.textContent = mediaType.id === "movie"
+      ? "Entre na sua conta para salvar este filme, marcar se já assistiu e dar sua nota."
+      : `Entre na sua conta para salvar ${mediaType.article === "uma" ? "esta" : "este"} ${mediaType.singular}, marcar a pasta, o episódio e sua nota.`;
     const login = document.createElement("button");
     login.type = "button";
     login.className = "btn btn--amber btn--small";
@@ -2386,11 +3101,12 @@ function renderDetailListArea() {
   if (!saved) {
     const text = document.createElement("p");
     text.className = "detail__list-text";
-    text.textContent = "Este anime ainda não está na sua lista. Escolha a pasta:";
+    text.textContent = `${mediaType.article === "uma" ? "Esta" : "Este"} ${mediaType.singular} ainda não está na sua lista. Escolha a pasta:`;
     area.appendChild(text);
     const options = document.createElement("div");
     options.className = "detail__status-options";
-    Object.entries(STATUS_LABELS).forEach(([status, label]) => {
+    mediaType.statuses.forEach((status) => {
+      const label = STATUS_LABELS[status];
       const button = document.createElement("button");
       button.type = "button";
       button.className = "status-option";
@@ -2716,8 +3432,9 @@ async function resolveSynopsisTranslation(mediaType, externalId, original, onPro
    padrão, botão para o original em inglês (e voltar), estado de
    carregamento e, se a tradução falhar, original com aviso e
    botão de tentar de novo. Título nunca é traduzido. */
-function buildSynopsisSection(info, attrs, snapshot, mediaType) {
-  const original = attrs.synopsis?.trim() || "";
+function buildSynopsisSection(info, synopsis, snapshot, mediaType, sourceName = "Kitsu") {
+  const original = synopsis?.text?.trim() || "";
+  const originalLanguage = synopsis?.language || mediaType.synopsisLanguage;
   const head = document.createElement("div");
   head.className = "detail__synopsis-head";
   const title = document.createElement("h3");
@@ -2732,14 +3449,14 @@ function buildSynopsisSection(info, attrs, snapshot, mediaType) {
   note.className = "detail__source-note";
 
   if (!original) {
-    body.textContent = "Sinopse não informada pela fonte.";
+    body.textContent = `Sinopse não informada pela ${sourceName}.`;
     info.append(head, body);
     return;
   }
-  if (mediaType.synopsisLanguage === SYNOPSIS_TARGET_LANGUAGE
+  if (originalLanguage === SYNOPSIS_TARGET_LANGUAGE
       || looksPortuguese(original)) {
     body.textContent = original;
-    note.textContent = "Sinopse em português, como publicada na fonte.";
+    note.textContent = `Sinopse em português, como publicada na ${sourceName}.`;
     info.append(head, body, note);
     return;
   }
@@ -2771,19 +3488,19 @@ function buildSynopsisSection(info, attrs, snapshot, mediaType) {
       toggle.textContent = "Ver original (inglês)";
       toggle.hidden = false;
       note.textContent = "Tradução automática (MyMemory) da sinopse em inglês "
-        + "da Kitsu. Nomes e termos podem variar um pouco.";
+        + `da ${sourceName}. Nomes e termos podem variar um pouco.`;
     } else if (mode === "en") {
       body.classList.remove("detail__synopsis--loading");
       body.textContent = original;
       toggle.textContent = "Ver tradução (português)";
       toggle.hidden = !translated;
-      note.textContent = "Sinopse original em inglês, como publicada na Kitsu.";
+      note.textContent = `Sinopse original em inglês, como publicada na ${sourceName}.`;
     } else if (mode === "error") {
       body.classList.remove("detail__synopsis--loading");
       body.textContent = original;
       toggle.hidden = true;
       note.textContent = note.dataset.message
-        || "Não consegui traduzir agora. Sinopse original em inglês, da Kitsu.";
+        || `Não consegui traduzir agora. Sinopse original em inglês, da ${sourceName}.`;
     }
   };
 
@@ -2814,7 +3531,7 @@ function buildSynopsisSection(info, attrs, snapshot, mediaType) {
         ? "O limite gratuito de traduções de hoje acabou por aqui. "
           + "Sinopse original em inglês — tente de novo amanhã."
         : "Não consegui traduzir agora (conexão ou serviço de tradução). "
-          + "Sinopse original em inglês, da Kitsu.";
+          + `Sinopse original em inglês, da ${sourceName}.`;
       paint();
     }
   };
@@ -2829,8 +3546,203 @@ function buildSynopsisSection(info, attrs, snapshot, mediaType) {
   load();
 }
 
+/* Página de detalhes de série/filme (dados da TMDB). */
+function renderTmdbDetail(detail, failed = false) {
+  const { snapshot, mediaType } = detailState;
+  const state = document.getElementById("detalhes-state");
+  const content = document.getElementById("detalhes-conteudo");
+  state.replaceChildren();
+  content.replaceChildren();
+
+  if (detail) enrichSnapshotFromTmdb(snapshot, detail);
+  const title = detail?.title || snapshot.title;
+  const candidates = detail?.posterCandidates?.length
+    ? detail.posterCandidates
+    : snapshot.posterCandidates || (snapshot.poster ? [snapshot.poster] : []);
+
+  const layout = document.createElement("div");
+  layout.className = "detail__layout";
+  layout.appendChild(createPosterWrap({ title, candidates, large: true }));
+
+  const info = document.createElement("div");
+  info.className = "detail__info";
+  const heading = document.createElement("h2");
+  heading.className = "detail__title";
+  heading.id = "detalhes-title";
+  heading.textContent = title;
+  info.appendChild(heading);
+
+  if (detail?.originalTitle && detail.originalTitle !== title) {
+    const alt = document.createElement("p");
+    alt.className = "detail__alt-titles";
+    alt.textContent = detail.originalTitle;
+    info.appendChild(alt);
+  }
+  if (detail?.tagline) {
+    const tagline = document.createElement("p");
+    tagline.className = "detail__alt-titles";
+    tagline.textContent = `“${detail.tagline}”`;
+    info.appendChild(tagline);
+  }
+
+  if (!detail && !failed) {
+    const loading = document.createElement("p");
+    loading.className = "detail__loading";
+    loading.textContent = "Buscando informações entre as estrelas…";
+    info.appendChild(loading);
+  }
+  if (failed) {
+    const errorBox = document.createElement("div");
+    errorBox.className = "state__box state__box--error";
+    const text = document.createElement("p");
+    text.textContent = `Não consegui carregar as informações ${mediaType.article === "uma" ? "desta" : "deste"} ${mediaType.singular} agora. Verifique sua internet e tente de novo.`;
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn btn--ghost";
+    retry.textContent = "Tentar de novo";
+    retry.addEventListener("click", () => openDetail(snapshot, mediaType));
+    errorBox.append(text, retry);
+    info.appendChild(errorBox);
+  }
+
+  if (detail) {
+    const facts = document.createElement("dl");
+    facts.className = "detail__facts";
+    const ratingText = detail.vote
+      ? `★ ${detail.vote.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} de 10`
+        + (detail.voteCount ? ` (${detail.voteCount.toLocaleString("pt-BR")} votos)` : "")
+      : null;
+    if (mediaType.id === "series") {
+      const start = formatDate(detail.firstAirDate);
+      const year = detail.firstAirDate ? detail.firstAirDate.slice(0, 4) : null;
+      facts.append(
+        detailFact("Estreia", start ? `${start}${year ? ` (${year})` : ""}` : null),
+        detailFact("Status", detail.statusLabel),
+        detailFact("Temporadas e episódios",
+          detail.totalSeasons || detail.totalEpisodes
+            ? `${detail.totalSeasons || "?"} ${detail.totalSeasons === 1 ? "temporada" : "temporadas"} · ${detail.totalEpisodes || "?"} episódios`
+            : null),
+        detailFact("Duração média do episódio",
+          detail.episodeDurationMinutes
+            ? `~${detail.episodeDurationMinutes} min${detail.durationIsEstimate ? " (estimativa pela 1ª temporada)" : ""}`
+            : null),
+        detailFact("Nota na TMDB", ratingText),
+        detailFact("Criação", detail.creators.join(", ") || null),
+        detailFact("Onde passa / passou", detail.networks.join(", ") || null),
+        detailFact("Produtoras", detail.companies.join(", ") || null),
+      );
+      if (detail.lastAirDate && detail.lastAirDate !== detail.firstAirDate) {
+        facts.appendChild(detailFact("Último episódio", formatDate(detail.lastAirDate)));
+      }
+    } else {
+      const release = formatDate(detail.releaseDate);
+      const year = detail.releaseDate ? detail.releaseDate.slice(0, 4) : null;
+      const money = (value) => value
+        ? value.toLocaleString("pt-BR", { style: "currency", currency: "USD", maximumFractionDigits: 0 })
+        : null;
+      facts.append(
+        detailFact("Lançamento", release ? `${release}${year ? ` (${year})` : ""}` : null),
+        detailFact("Status", detail.statusLabel),
+        detailFact("Duração", detail.runtime ? formatWatchTime(detail.runtime) : null),
+        detailFact("Nota na TMDB", ratingText),
+        detailFact("Direção", detail.directors.join(", ") || null),
+        detailFact("Produtoras", detail.companies.join(", ") || null),
+      );
+      if (detail.budget) facts.appendChild(detailFact("Orçamento", money(detail.budget)));
+      if (detail.revenue) facts.appendChild(detailFact("Bilheteria", money(detail.revenue)));
+    }
+    info.appendChild(facts);
+
+    if (detail.genres.length) {
+      const genresTitle = document.createElement("h3");
+      genresTitle.className = "detail__subtitle";
+      genresTitle.textContent = "Gêneros";
+      const chips = document.createElement("p");
+      chips.className = "detail__genres";
+      detail.genres.forEach((genre) => {
+        const chip = document.createElement("span");
+        chip.className = "genre-chip";
+        chip.textContent = genre;
+        chips.appendChild(chip);
+      });
+      info.append(genresTitle, chips);
+    }
+
+    buildSynopsisSection(
+      info,
+      { text: detail.overview, language: detail.overviewLanguage },
+      snapshot, mediaType, "TMDB"
+    );
+    if (detail.overview && detail.overviewLanguage === "en") {
+      const note = document.createElement("p");
+      note.className = "detail__source-note";
+      note.textContent = "A TMDB ainda não tem a sinopse em português deste título — por isso ela veio em inglês e foi traduzida automaticamente.";
+      info.appendChild(note);
+    }
+
+    if (mediaType.id === "series" && detail.seasons?.length) {
+      const seasonsTitle = document.createElement("h3");
+      seasonsTitle.className = "detail__subtitle";
+      seasonsTitle.textContent = "Temporadas";
+      const list = document.createElement("ul");
+      list.className = "detail__seasons-list";
+      detail.seasons.forEach((season) => {
+        const li = document.createElement("li");
+        const name = document.createElement("span");
+        name.textContent = season.name
+          + (season.airDate ? ` · ${season.airDate.slice(0, 4)}` : "");
+        const eps = document.createElement("span");
+        eps.className = "detail__season-eps";
+        eps.textContent = `${season.episodeCount} ${season.episodeCount === 1 ? "episódio" : "episódios"}`;
+        li.append(name, eps);
+        list.appendChild(li);
+      });
+      info.append(seasonsTitle, list);
+      if (detail.hasSpecials) {
+        const note = document.createElement("p");
+        note.className = "detail__source-note";
+        note.textContent = "Episódios especiais não entram no progresso nem no tempo assistido.";
+        info.appendChild(note);
+      }
+    }
+
+    if (detail.cast.length) {
+      const castTitle = document.createElement("h3");
+      castTitle.className = "detail__subtitle";
+      castTitle.textContent = "Elenco principal";
+      const castText = document.createElement("p");
+      castText.className = "detail__synopsis";
+      castText.textContent = detail.cast
+        .map((person) => person.character ? `${person.name} (${person.character})` : person.name)
+        .join(" · ");
+      info.append(castTitle, castText);
+    }
+  }
+
+  const listArea = document.createElement("div");
+  listArea.className = "detail__list-area";
+  listArea.id = "detalhes-lista";
+  info.appendChild(listArea);
+
+  layout.appendChild(info);
+  content.appendChild(layout);
+
+  const commentsArea = document.createElement("div");
+  commentsArea.className = "comments";
+  commentsArea.id = "detalhes-comentarios";
+  content.appendChild(commentsArea);
+
+  renderDetailListArea();
+  renderComments();
+  if (detail) applyPendingScroll();
+}
+
 function renderDetail(detail, failed = false) {
   if (!detailState) return;
+  if (detailState.mediaType.source === "tmdb") {
+    renderTmdbDetail(detail, failed);
+    return;
+  }
   const { snapshot } = detailState;
   const state = document.getElementById("detalhes-state");
   const content = document.getElementById("detalhes-conteudo");
@@ -2848,7 +3760,7 @@ function renderDetail(detail, failed = false) {
     if (attrs.episodeCount) snapshot.totalEpisodes = attrs.episodeCount;
     if (attrs.episodeLength) {
       snapshot.episodeDurationMinutes = attrs.episodeLength;
-      durationCache.set(String(snapshot.externalId), attrs.episodeLength);
+      durationCache.set(durationCacheKey("kitsu", snapshot.externalId), attrs.episodeLength);
       saveDurationCache();
     }
     const stable = candidates.find(isStableImageUrl);
@@ -2939,7 +3851,7 @@ function renderDetail(detail, failed = false) {
       info.append(genresTitle, chips);
     }
 
-    buildSynopsisSection(info, attrs, snapshot, detailState.mediaType);
+    buildSynopsisSection(info, { text: attrs.synopsis, language: "en" }, snapshot, detailState.mediaType, "Kitsu");
   }
 
   const relationsArea = document.createElement("div");
@@ -3177,7 +4089,7 @@ async function renderComments() {
   } else {
     const note = document.createElement("p");
     note.className = "comments__note";
-    note.textContent = "Entre na sua conta para comentar e elogiar este anime.";
+    note.textContent = `Entre na sua conta para comentar e elogiar ${mediaType.article === "uma" ? "esta" : "este"} ${mediaType.singular}.`;
     const login = document.createElement("button");
     login.type = "button";
     login.className = "btn btn--amber btn--small";
@@ -3210,7 +4122,7 @@ async function renderComments() {
     if (!comments?.length) {
       const empty = document.createElement("p");
       empty.className = "comments__empty";
-      empty.textContent = "Nenhum comentário ainda — seja a primeira estrela a falar deste anime. ✦";
+      empty.textContent = `Nenhum comentário ainda — seja a primeira estrela a falar ${mediaType.article === "uma" ? "desta" : "deste"} ${mediaType.singular}. ✦`;
       listWrap.appendChild(empty);
       return;
     }
@@ -3227,13 +4139,31 @@ async function renderComments() {
     note.className = "comments__note";
     note.textContent = isMissingTableError(error)
       ? "✦ Os comentários estão quase lá! Falta só rodar a atualização do banco (arquivo supabase-schema-v2.sql) no Supabase — depois disso, a conversa aparece aqui."
-      : "Não consegui carregar os comentários agora. Verifique sua internet e abra o anime de novo.";
+      : "Não consegui carregar os comentários agora. Verifique sua internet e abra a página de novo.";
     listWrap.appendChild(note);
   }
 }
 
 /* ---------- Cards do catálogo (DOM seguro, sem innerHTML) ---------- */
 function entrySnapshot(entry, mediaType) {
+  if (mediaType.source === "tmdb") {
+    const poster = tmdbPosterUrl(entry.poster_path, "w342");
+    return {
+      externalId: String(entry.id),
+      title: entry.name || entry.title || `${mediaType.singular} sem título`,
+      poster,
+      posterCandidates: [
+        poster,
+        tmdbPosterUrl(entry.poster_path, "w500"),
+        tmdbPosterUrl(entry.backdrop_path, "w780"),
+      ].filter(Boolean),
+      totalEpisodes: null,
+      totalSeasons: null,
+      seasonCounts: null,
+      episodeDurationMinutes: null,
+      metaLoaded: false,
+    };
+  }
   const attrs = entry.attributes || {};
   const candidates = posterCandidatesFromAttrs(attrs);
   return {
@@ -3291,7 +4221,13 @@ function createCard(entry, mediaType = activeMedia(), { showFormat = false } = {
     format.textContent = FORMAT_LABELS[attrs.subtype] || attrs.subtype;
     meta.appendChild(format);
   }
-  const rating = formatRating(attrs.averageRating);
+  const isTmdb = mediaType.source === "tmdb";
+  const rating = isTmdb
+    ? (Number(entry.vote_average) > 0
+        ? Number(entry.vote_average).toLocaleString("pt-BR",
+            { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+        : null)
+    : formatRating(attrs.averageRating);
   if (rating) {
     const ratingEl = document.createElement("span");
     ratingEl.className = "card__rating";
@@ -3299,12 +4235,14 @@ function createCard(entry, mediaType = activeMedia(), { showFormat = false } = {
     ratingEl.setAttribute("aria-label", `Nota ${rating} de 10`);
     meta.appendChild(ratingEl);
   }
-  if (attrs.episodeCount) {
+  if (!isTmdb && attrs.episodeCount) {
     const eps = document.createElement("span");
     eps.textContent = `${attrs.episodeCount} ep.`;
     meta.appendChild(eps);
   }
-  const date = formatDate(attrs.startDate);
+  const date = formatDate(isTmdb
+    ? (entry.first_air_date || entry.release_date)
+    : attrs.startDate);
   if (date) {
     const dateEl = document.createElement("span");
     dateEl.textContent = date;
@@ -3519,6 +4457,8 @@ function openSeasonArchive(season, { keepFilters = false, replace = false } = {}
 }
 
 function showSeasonView(season, { format = "all", sort = "popularidade", scroll = true } = {}) {
+  activeMediaType = "anime";
+  syncMediaTypeUI();
   const grid = document.getElementById("temporada-completa-grid");
   const sameArchive = seasonArchive &&
     seasonArchive.season.key === season.key &&
@@ -3606,12 +4546,13 @@ function setupSeasonArchive() {
 /* ---------- Busca ---------- */
 /* Desenha a tela de resultados de um termo (link direto,
    voltar do navegador ou busca nova passam por aqui). */
-let lastSearchQuery = null;
-function showSearchResults(query, { scroll = true } = {}) {
+let lastSearchKey = null;
+function showSearchResults(query, { scroll = true, mediaTypeId = activeMediaType } = {}) {
   const input = document.getElementById("search-input");
   const term = document.getElementById("resultados-termo");
   const back = document.getElementById("resultados-voltar");
-  const mediaType = activeMedia();
+  const mediaType = MEDIA_TYPES[mediaTypeId] || MEDIA_TYPES.anime;
+  activeMediaType = mediaType.id;
   input.value = query;
   term.textContent = `“${query}”`;
   showSearchView();
@@ -3619,8 +4560,9 @@ function showSearchResults(query, { scroll = true } = {}) {
   // Voltando pelo histórico para a mesma busca, reaproveita os
   // resultados já na tela (preserva contexto e rolagem).
   const grid = document.getElementById("resultados-grid");
-  if (!scroll && lastSearchQuery === query && grid.children.length) return;
-  lastSearchQuery = query;
+  const searchKey = `${mediaType.id}:${query}`;
+  if (!scroll && lastSearchKey === searchKey && grid.children.length) return;
+  lastSearchKey = searchKey;
   loadSection({
     gridId: "resultados-grid",
     stateId: "resultados-state",
@@ -3647,7 +4589,7 @@ function setupSearch() {
       document.getElementById("inicio").scrollIntoView({ behavior: "smooth" });
       return;
     }
-    navigateTo({ name: "home" });
+    navigateTo({ name: "home", mediaType: activeMediaType });
   }
   document.getElementById("logo-home").addEventListener("click", goHome);
   document.getElementById("nav-home").addEventListener("click", goHome);
@@ -3669,7 +4611,7 @@ function setupSearch() {
       input.focus();
       return;
     }
-    navigateTo({ name: "search", query });
+    navigateTo({ name: "search", query, mediaType: mediaType.id });
   });
 }
 
@@ -3699,19 +4641,30 @@ const SEASON_SLUG_BY_KEY = {
 function parseRoute(hash) {
   const raw = String(hash || "").replace(/^#/, "");
   if (!raw || raw === "/" || raw === "inicio" || raw === "conteudo") {
-    return { name: "home" };
+    return { name: "home", mediaType: "anime" };
   }
   const [path, queryString = ""] = raw.split("?");
   const query = new URLSearchParams(queryString);
   const parts = path.replace(/^\//, "").split("/").filter(Boolean)
     .map((part) => decodeURIComponent(part));
-  if (!parts.length) return { name: "home" };
+  if (!parts.length) return { name: "home", mediaType: "anime" };
   const [head, arg] = parts;
-  if (head === "busca") return { name: "search", query: query.get("q") || "" };
+  if (head === "series") return { name: "home", mediaType: "series" };
+  if (head === "filmes") return { name: "home", mediaType: "movie" };
+  if (head === "busca") {
+    const tipo = query.get("tipo");
+    return {
+      name: "search",
+      query: query.get("q") || "",
+      mediaType: MEDIA_TYPES[tipo] ? tipo : "anime",
+    };
+  }
   if (head === "minha-lista") return { name: "list" };
   if (head === "perfil") return { name: "profile" };
   if (head === "estatisticas") return { name: "stats" };
-  if (head === "anime" && arg) return { name: "detail", animeId: arg };
+  if (head === "anime" && arg) return { name: "detail", mediaType: "anime", externalId: arg };
+  if (head === "serie" && arg) return { name: "detail", mediaType: "series", externalId: arg };
+  if (head === "filme" && arg) return { name: "detail", mediaType: "movie", externalId: arg };
   if (head === "temporada") {
     if (!arg) {
       const current = currentSeason();
@@ -3729,21 +4682,26 @@ function parseRoute(hash) {
       };
     }
   }
-  return { name: "home" };
+  return { name: "home", mediaType: "anime" };
 }
 
 function routeHash(route) {
   switch (route.name) {
-    case "search":
-      return `#/busca?q=${encodeURIComponent(route.query || "")}`;
+    case "search": {
+      const tipo = route.mediaType && route.mediaType !== "anime"
+        ? `&tipo=${route.mediaType}` : "";
+      return `#/busca?q=${encodeURIComponent(route.query || "")}${tipo}`;
+    }
     case "list":
       return "#/minha-lista";
     case "profile":
       return "#/perfil";
     case "stats":
       return "#/estatisticas";
-    case "detail":
-      return `#/anime/${encodeURIComponent(route.animeId)}`;
+    case "detail": {
+      const prefix = { anime: "anime", series: "serie", movie: "filme" }[route.mediaType] || "anime";
+      return `#/${prefix}/${encodeURIComponent(route.externalId)}`;
+    }
     case "season": {
       const slug = `${SEASON_SLUG_BY_KEY[route.seasonKey] || "inverno"}-${route.seasonYear}`;
       const params = new URLSearchParams();
@@ -3753,6 +4711,8 @@ function routeHash(route) {
       return `#/temporada/${slug}${qs ? `?${qs}` : ""}`;
     }
     default:
+      if (route.mediaType === "series") return "#/series";
+      if (route.mediaType === "movie") return "#/filmes";
       return "#/";
   }
 }
@@ -3818,7 +4778,7 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
     );
     lastRouteHash = "#/";
     setNavActive("home");
-    showHomeView(false);
+    showHomeView(false, activeMediaType);
     if (route.name === "list") pendingOpenList = true;
     if (route.name === "profile") pendingOpenProfile = true;
     if (route.name === "stats") pendingOpenStats = true;
@@ -3828,8 +4788,11 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
 
   switch (route.name) {
     case "search":
-      if (route.query) showSearchResults(route.query, { scroll });
-      else showHomeView(scroll);
+      if (route.query) {
+        showSearchResults(route.query, { scroll, mediaTypeId: route.mediaType || "anime" });
+      } else {
+        showHomeView(scroll, route.mediaType || "anime");
+      }
       break;
     case "list":
       showMyListView({ scroll });
@@ -3841,21 +4804,27 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
       showStatsView({ scroll });
       break;
     case "detail": {
-      const known = detailSnapshots.get(String(route.animeId));
+      const mediaType = MEDIA_TYPES[route.mediaType] || MEDIA_TYPES.anime;
+      activeMediaType = mediaType.id;
+      const known = detailSnapshots.get(`${mediaType.id}:${route.externalId}`);
       const saved = [...myItems.values()].find(
-        (item) => String(item.external_id) === String(route.animeId)
+        (item) => item.media_type === mediaType.id
+          && String(item.external_id) === String(route.externalId)
       );
       const snapshot = known?.snapshot || (saved
         ? snapshotFromListItem(saved)
         : {
-            externalId: String(route.animeId),
-            title: "Carregando anime…",
+            externalId: String(route.externalId),
+            title: `Carregando ${mediaType.singular}…`,
             poster: null,
             posterCandidates: [],
             totalEpisodes: null,
+            totalSeasons: null,
+            seasonCounts: null,
             episodeDurationMinutes: null,
+            metaLoaded: false,
           });
-      showDetailView(snapshot, known?.mediaType || MEDIA_TYPES.anime, { scroll });
+      showDetailView(snapshot, known?.mediaType || mediaType, { scroll });
       break;
     }
     case "season":
@@ -3866,7 +4835,7 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
       });
       break;
     default:
-      showHomeView(scroll);
+      showHomeView(scroll, route.mediaType || "anime");
   }
   updateHelpButton();
   if (restoreScrollY !== null) applyPendingScroll();
@@ -3926,7 +4895,7 @@ function handleAuthRouteWithoutUser() {
     );
     lastRouteHash = "#/";
     setNavActive("home");
-    showHomeView(false);
+    showHomeView(false, activeMediaType);
     if (route.name === "list") pendingOpenList = true;
     if (route.name === "profile") pendingOpenProfile = true;
     if (route.name === "stats") pendingOpenStats = true;
@@ -3985,7 +4954,7 @@ function setupRouter() {
       captureSessionFromHash();
       lastRouteHash = "#/";
       setNavActive("home");
-      showHomeView(false);
+      showHomeView(false, activeMediaType);
       restoreSession().catch(() => {});
       return;
     }
@@ -4061,6 +5030,19 @@ function closeModal(name) {
 
 /* ---------- Ajuda contextual "?" ---------- */
 const HELP_CONTENT = {
+  home: {
+    title: "Como funciona o ANIMSTAR",
+    items: [
+      ["Três abas, uma lista só",
+        "Animes, Séries e Filmes têm páginas iniciais próprias, mas a sua lista é uma só: na Minha lista você filtra por Tudo, Animes, Séries ou Filmes."],
+      ["Busca dentro da aba",
+        "A busca procura no tipo da aba aberta: na aba Séries, ela acha séries; na de Filmes, filmes; na de Animes, animes."],
+      ["De onde vêm os dados",
+        "Animes vêm da Kitsu; séries e filmes, da TMDB, já com sinopse em português. Toque numa capa para ver detalhes, adicionar à lista e comentar."],
+      ["Voltar do celular",
+        "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
+    ],
+  },
   stats: {
     title: "Como funcionam as Estatísticas",
     items: [
@@ -4070,10 +5052,14 @@ const HELP_CONTENT = {
         "Porque o sistema registra quando você marca. Se você marcar 12 episódios de uma vez, não dá para saber em quais dias assistiu — então esse tempo entra como registro “em bloco” e, sem datas, aparece só no Total geral, como “sem data”."],
       ["Como fazer o bloco cair nos dias certos",
         "Na Minha lista (em “+ mais informações”) ou na página do anime, informe “Comecei em” e “Terminei em”. O tempo do bloco é dividido igualmente entre esses dias e passa a contar nos períodos certos."],
-      ["Animes antigos, de antes desta função",
+      ["Tudo junto e separado por tipo",
+        "Os cartões grandes somam animes, séries e filmes. Logo abaixo, a tabela “Tempo por tipo” mostra cada um separado — Hoje, Semana, Mês, Ano e Total."],
+      ["Filmes e séries",
+        "Filme marcado como “Já assisti” conta a duração dele no dia em que você marcou (ou nas datas que você informar). Série conta episódios × duração média do episódio, com a mesma regra do salto grande."],
+      ["Títulos antigos, de antes desta função",
         "Eles entram no Total geral pelo progresso atual, como tempo “sem data registrada”. O ANIMSTAR nunca inventa datas para eles — mas você pode informar o início e o fim para distribuir."],
       ["O tempo é uma estimativa",
-        "Episódios vistos × duração média de cada episódio, como no MyAnimeList. Anime sem duração informada pela fonte fica fora da soma, com aviso na tela."],
+        "Episódios vistos × duração média de cada episódio, como no MyAnimeList. Título sem duração informada pela fonte fica fora da soma, com aviso na tela."],
     ],
   },
   list: {
@@ -4083,23 +5069,27 @@ const HELP_CONTENT = {
         "Toque em “+ mais informações” para mudar de pasta, episódio, nota, datas e remover. Toque de novo para recolher."],
       ["Episódio digitável",
         "Você pode escrever o número do episódio direto (ótimo para animes longos, tipo One Piece) e confirmar com Enter. Os botões − e + são atalhos de um em um. Ao lado aparece o total, quando a fonte informa."],
+      ["Séries: temporada + episódio",
+        "Na série, você marca a temporada e o episódio dentro dela (ex.: T2, episódio 5 de 13). O + atravessa para a próxima temporada sozinho quando a atual acaba."],
+      ["Filmes: quero ver ou já assisti",
+        "Filme não tem episódio: é “Quero ver” ou “Já assisti”, com sua nota. Marcou como assistido, o tempo do filme entra nas Estatísticas."],
       ["Pastas e filtros",
-        "Assistindo, Quero ver, Já assisti e Dropado. Os botões no topo filtram a lista por pasta. Marcar como “Já assisti” completa os episódios automaticamente."],
+        "Assistindo, Quero ver, Já assisti e Dropado. Os botões no topo filtram por tipo (Tudo, Animes, Séries, Filmes) e por pasta. Marcar como “Já assisti” completa os episódios automaticamente."],
       ["Datas de início e fim",
-        "Em “+ mais informações” dá para informar quando você começou e terminou cada anime. Isso ajuda as Estatísticas a colocarem o tempo nos períodos certos, principalmente quando você marca muitos episódios de uma vez."],
+        "Em “+ mais informações” dá para informar quando você começou e terminou cada título. Isso ajuda as Estatísticas a colocarem o tempo nos períodos certos, principalmente quando você marca muitos episódios de uma vez."],
       ["Voltar do celular",
         "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
     ],
   },
   detail: {
-    title: "Como funciona a página do anime",
+    title: "Como funciona a página do título",
     items: [
-      ["Informações do anime",
-        "Lançamento, episódios, nota, criador, estúdio, gêneros e sinopse vêm da Kitsu. Dado que a fonte não tem aparece como “Não informado”."],
+      ["Informações da obra",
+        "Anime: lançamento, episódios, nota, criador, estúdio e gêneros vêm da Kitsu. Série e filme: ano, duração, nota, criação/direção, elenco e gêneros vêm da TMDB. Dado que a fonte não tem aparece como “Não informado”."],
       ["Sinopse em português",
-        "A Kitsu publica a sinopse em inglês, então o ANIMSTAR traduz automaticamente para português (serviço gratuito MyMemory) e guarda a tradução para as próximas pessoas não precisarem traduzir de novo. Toque em “Ver original (inglês)” para comparar. É tradução automática: nomes e termos podem variar um pouco. Se o limite gratuito do dia acabar, a sinopse aparece em inglês com um botão para tentar de novo depois."],
+        "Série e filme já têm sinopse em português na TMDB. Anime vem em inglês da Kitsu, então o ANIMSTAR traduz automaticamente (serviço gratuito MyMemory) e guarda a tradução para as próximas pessoas. Toque em “Ver original (inglês)” para comparar. Se a TMDB não tiver a sinopse em português de algum título, acontece o mesmo: traduzimos a versão em inglês e avisamos na tela."],
       ["Na minha lista",
-        "Aqui você adiciona o anime e muda pasta, episódio (dá para digitar o número), nota e datas de início/fim — tudo sincronizado com a Minha lista."],
+        "Aqui você adiciona o título e muda pasta, progresso (episódio do anime; temporada + episódio da série; já assisti do filme), nota e datas de início/fim — tudo sincronizado com a Minha lista."],
       ["Temporada anterior e próxima",
         "Se o anime tiver outras temporadas, os botões “Temporada anterior” e “Próxima temporada” levam direto para a página delas, sem precisar pesquisar. Cada temporada é um item próprio na sua lista. Filmes, OVAs e histórias paralelas aparecem em “Relacionados”."],
       ["Comentários e spoiler",
@@ -4534,19 +5524,21 @@ function distributeBulkMinutes(minutes, startKey, endKey) {
 }
 
 /* Calcula as estatísticas a partir de itens normalizados
-   { key, watched, durationMinutes, status, rating } e
-   registros { key, episodes_delta, minutes, kind,
-   activity_date, period_start, period_end }. */
+   { key, mediaType, watched, episodes, durationMinutes,
+   status, rating } e registros { key, mediaType,
+   episodes_delta, minutes, kind, activity_date,
+   period_start, period_end }. Devolve o tempo TUDO JUNTO
+   (animes + séries + filmes) e também SEPARADO por tipo em
+   byType — pedido do Sizau ao abrir séries e filmes. */
 function computeWatchStats(items, activities, now = new Date()) {
   const ranges = periodRanges(now);
-  const byDate = {};
-  let undated = 0;
-  let total = 0;
-  let unknownDurationItems = 0;
-  let totalEpisodes = 0;
-  let ratedCount = 0;
-  let ratingSum = 0;
-  const byStatus = {};
+  const newBucket = () => ({
+    byDate: {}, undated: 0, total: 0, unknownDurationItems: 0,
+    totalEpisodes: 0, moviesWatched: 0, items: 0,
+    ratedCount: 0, ratingSum: 0, byStatus: {},
+  });
+  const combined = newBucket();
+  const byType = { anime: newBucket(), series: newBucket(), movie: newBucket() };
 
   const activitiesByKey = new Map();
   (activities || []).forEach((row) => {
@@ -4555,12 +5547,17 @@ function computeWatchStats(items, activities, now = new Date()) {
   });
 
   (items || []).forEach((item) => {
-    byStatus[item.status] = (byStatus[item.status] || 0) + 1;
-    totalEpisodes += item.watched || 0;
-    if (item.rating !== null && item.rating !== undefined) {
-      ratedCount += 1;
-      ratingSum += Number(item.rating);
-    }
+    const bucket = byType[item.mediaType] || byType.anime;
+    [combined, bucket].forEach((target) => {
+      target.items += 1;
+      target.byStatus[item.status] = (target.byStatus[item.status] || 0) + 1;
+      target.totalEpisodes += item.episodes || 0;
+      if (item.mediaType === "movie" && (item.watched || 0) > 0) target.moviesWatched += 1;
+      if (item.rating !== null && item.rating !== undefined) {
+        target.ratedCount += 1;
+        target.ratingSum += Number(item.rating);
+      }
+    });
     const rows = activitiesByKey.get(item.key) || [];
     const rowMinutes = (row) => {
       if (row.minutes !== null && row.minutes !== undefined) return Number(row.minutes) || 0;
@@ -4570,12 +5567,16 @@ function computeWatchStats(items, activities, now = new Date()) {
     const itemTotal = item.durationMinutes
       ? (item.watched || 0) * item.durationMinutes
       : null;
-    if (itemTotal === null && (item.watched || 0) > 0) unknownDurationItems += 1;
+    if (itemTotal === null && (item.watched || 0) > 0) {
+      combined.unknownDurationItems += 1;
+      bucket.unknownDurationItems += 1;
+    }
 
     // Total geral: progresso atual × duração. Se a duração é
     // desconhecida mas há registros com minutos, eles contam.
     const contribution = itemTotal === null ? activityMinutes : itemTotal;
-    total += contribution;
+    combined.total += contribution;
+    bucket.total += contribution;
 
     // Se os registros somam mais que o progresso atual (ex.:
     // duração média mudou), escala proporcionalmente para os
@@ -4584,41 +5585,59 @@ function computeWatchStats(items, activities, now = new Date()) {
       ? contribution / activityMinutes
       : 1;
     let datedOrUndatedFromRows = 0;
+    const addDated = (date, minutes) => {
+      combined.byDate[date] = (combined.byDate[date] || 0) + minutes;
+      bucket.byDate[date] = (bucket.byDate[date] || 0) + minutes;
+    };
+    const addUndated = (minutes) => {
+      combined.undated += minutes;
+      bucket.undated += minutes;
+    };
     rows.forEach((row) => {
       const minutes = rowMinutes(row) * scale;
       datedOrUndatedFromRows += minutes;
       if (row.kind === "bulk") {
         const spread = distributeBulkMinutes(minutes, row.period_start, row.period_end);
-        Object.entries(spread.byDate).forEach(([date, value]) => {
-          byDate[date] = (byDate[date] || 0) + value;
-        });
-        undated += spread.undated;
+        Object.entries(spread.byDate).forEach(([date, value]) => addDated(date, value));
+        addUndated(spread.undated);
       } else if (row.activity_date) {
-        byDate[row.activity_date] = (byDate[row.activity_date] || 0) + minutes;
+        addDated(row.activity_date, minutes);
       } else {
-        undated += minutes;
+        addUndated(minutes);
       }
     });
     // Diferença sem registro (item antigo): só Total, sem data.
-    undated += Math.max(0, contribution - datedOrUndatedFromRows);
+    addUndated(Math.max(0, contribution - datedOrUndatedFromRows));
   });
 
-  const sumRange = ({ start, end }) => Object.entries(byDate)
-    .filter(([date]) => date >= start && date <= end)
-    .reduce((sum, [, value]) => sum + value, 0);
+  const finish = (bucket) => {
+    const sumRange = ({ start, end }) => Object.entries(bucket.byDate)
+      .filter(([date]) => date >= start && date <= end)
+      .reduce((sum, [, value]) => sum + value, 0);
+    return {
+      today: Math.max(0, sumRange(ranges.today)),
+      week: Math.max(0, sumRange(ranges.week)),
+      month: Math.max(0, sumRange(ranges.month)),
+      year: Math.max(0, sumRange(ranges.year)),
+      total: bucket.total,
+      undated: bucket.undated,
+      unknownDurationItems: bucket.unknownDurationItems,
+      totalEpisodes: bucket.totalEpisodes,
+      moviesWatched: bucket.moviesWatched,
+      items: bucket.items,
+      ratedCount: bucket.ratedCount,
+      averageRating: bucket.ratedCount ? bucket.ratingSum / bucket.ratedCount : null,
+      byStatus: bucket.byStatus,
+    };
+  };
 
   return {
-    today: Math.max(0, sumRange(ranges.today)),
-    week: Math.max(0, sumRange(ranges.week)),
-    month: Math.max(0, sumRange(ranges.month)),
-    year: Math.max(0, sumRange(ranges.year)),
-    total,
-    undated,
-    unknownDurationItems,
-    totalEpisodes,
-    ratedCount,
-    averageRating: ratedCount ? ratingSum / ratedCount : null,
-    byStatus,
+    ...finish(combined),
+    byType: {
+      anime: finish(byType.anime),
+      series: finish(byType.series),
+      movie: finish(byType.movie),
+    },
     ranges,
   };
 }
@@ -4694,7 +5713,11 @@ async function recordEpisodeDelta(item, delta) {
     return;
   }
   await ensureItemDurations([item]).catch(() => {});
-  const kind = classifyEpisodeDelta(delta);
+  // Filme assistido conta no dia marcado; se a pessoa já
+  // informou as datas, conta nelas (registro em bloco).
+  const kind = item.media_type === "movie" && item.started_at && item.finished_at
+    ? "bulk"
+    : classifyEpisodeDelta(delta);
   try {
     const rows = await restFetch("/rest/v1/watch_activity", {
       method: "POST",
@@ -4717,6 +5740,7 @@ function maybeBulkToast(item, delta) {
   expandedItems.add(key);
   if (currentView === "list") renderMyList();
   if (detailState) renderDetailListArea();
+  if (item.media_type === "movie") return; // filme não é salto
   if (item.started_at && item.finished_at) {
     showToast(
       `✦ ${delta} episódios registrados em bloco, distribuídos entre as datas que você informou. Veja em Estatísticas.`
@@ -4861,13 +5885,16 @@ async function renderStats() {
   const stats = computeWatchStats(
     all.map((item) => ({
       key: item.id,
+      mediaType: item.media_type,
       watched: episodesWatched(item),
+      episodes: item.media_type === "movie" ? 0 : episodesWatched(item),
       durationMinutes: itemDurationMinutes(item),
       status: item.status,
       rating: item.rating,
     })),
     activities.map((row) => ({
       key: row.list_item_id,
+      mediaType: row.media_type,
       episodes_delta: row.episodes_delta,
       minutes: row.minutes,
       kind: row.kind,
@@ -4889,7 +5916,8 @@ async function renderStats() {
     ["Mês", periodValue(stats.month), `${monthName} de ${now.getFullYear()}`],
     ["Ano", periodValue(stats.year), String(now.getFullYear())],
     ["Total geral", formatWatchTime(stats.total),
-      `${stats.totalEpisodes.toLocaleString("pt-BR")} ${stats.totalEpisodes === 1 ? "episódio visto" : "episódios vistos"}`],
+      `animes + séries + filmes · ${stats.totalEpisodes.toLocaleString("pt-BR")} ${stats.totalEpisodes === 1 ? "episódio" : "episódios"}` +
+      (stats.moviesWatched ? ` · ${stats.moviesWatched} ${stats.moviesWatched === 1 ? "filme" : "filmes"}` : "")],
   ];
   const cardsBox = document.createElement("div");
   cardsBox.className = "stats-cards";
@@ -4910,6 +5938,54 @@ async function renderStats() {
   });
   content.appendChild(cardsBox);
 
+  // Tempo separado por tipo (animes / séries / filmes), nos
+  // mesmos períodos dos cartões — tudo junto acima, separado aqui.
+  const byTypeBox = document.createElement("div");
+  byTypeBox.className = "stats-box stats-by-type";
+  const byTypeTitle = document.createElement("h3");
+  byTypeTitle.className = "stats-box__title";
+  byTypeTitle.textContent = "Tempo por tipo";
+  byTypeBox.appendChild(byTypeTitle);
+  const scroll = document.createElement("div");
+  scroll.className = "stats-by-type__scroll";
+  const table = document.createElement("table");
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  ["", "Hoje", "Semana", "Mês", "Ano", "Total"].forEach((label) => {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = label;
+    headRow.appendChild(th);
+  });
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  const periodCell = (minutes) => (tableMissing ? "—" : formatWatchTime(minutes));
+  [
+    ["Animes", stats.byType.anime, false],
+    ["Séries", stats.byType.series, false],
+    ["Filmes", stats.byType.movie, false],
+    ["Tudo junto", stats, true],
+  ].forEach(([label, values, isTotal]) => {
+    const row = document.createElement("tr");
+    if (isTotal) row.className = "is-total";
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.textContent = label;
+    row.appendChild(th);
+    [periodCell(values.today), periodCell(values.week), periodCell(values.month),
+     periodCell(values.year), formatWatchTime(values.total)].forEach((value) => {
+      const td = document.createElement("td");
+      td.textContent = value;
+      row.appendChild(td);
+    });
+    tbody.appendChild(row);
+  });
+  table.appendChild(tbody);
+  scroll.appendChild(table);
+  byTypeBox.appendChild(scroll);
+  content.appendChild(byTypeBox);
+
   const notes = [];
   if (tableMissing) {
     notes.push(
@@ -4922,16 +5998,16 @@ async function renderStats() {
   } else if (stats.undated >= 0.5) {
     notes.push(
       `Sem data registrada: ${formatWatchTime(stats.undated)} — esse tempo entra só no Total geral. ` +
-      "Para distribuir, informe “Comecei em” e “Terminei em” no anime (em “+ mais informações”). Toque no “?” para entender."
+      "Para distribuir, informe “Comecei em” e “Terminei em” no título (em “+ mais informações”). Toque no “?” para entender."
     );
   }
   if (stats.unknownDurationItems > 0) {
     notes.push(
-      `${stats.unknownDurationItems} ${stats.unknownDurationItems === 1 ? "anime ficou" : "animes ficaram"} fora da soma de tempo porque a fonte não informa a duração do episódio.`
+      `${stats.unknownDurationItems} ${stats.unknownDurationItems === 1 ? "título ficou" : "títulos ficaram"} fora da soma de tempo porque a fonte não informa a duração do episódio.`
     );
   }
   if (!all.length) {
-    notes.push("Sua lista ainda está vazia — adicione um anime e marque episódios para as estatísticas ganharem vida. ✦");
+    notes.push("Sua lista ainda está vazia — adicione um anime, série ou filme e marque o progresso para as estatísticas ganharem vida. ✦");
   }
   notes.forEach((text) => {
     const note = document.createElement("p");
@@ -4947,7 +6023,7 @@ async function renderStats() {
   byStatusBox.className = "stats-box";
   const byStatusTitle = document.createElement("h3");
   byStatusTitle.className = "stats-box__title";
-  byStatusTitle.textContent = "Animes por pasta";
+  byStatusTitle.textContent = "Títulos por pasta";
   byStatusBox.appendChild(byStatusTitle);
   Object.entries(STATUS_LABELS).forEach(([status, label]) => {
     const line = document.createElement("p");
@@ -4964,11 +6040,12 @@ async function renderStats() {
   summaryTitle.textContent = "Resumo da constelação";
   summaryBox.appendChild(summaryTitle);
   const summaryLines = [
-    ["Animes na lista", String(all.length)],
+    ["Na lista", `${all.length} (${stats.byType.anime.items} animes · ${stats.byType.series.items} séries · ${stats.byType.movie.items} filmes)`],
     ["Episódios vistos", stats.totalEpisodes.toLocaleString("pt-BR")],
+    ["Filmes assistidos", String(stats.moviesWatched)],
     ["Nota média", stats.averageRating === null
       ? "sem notas ainda"
-      : `★ ${stats.averageRating.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} (${stats.ratedCount} ${stats.ratedCount === 1 ? "anime avaliado" : "animes avaliados"})`],
+      : `★ ${stats.averageRating.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} (${stats.ratedCount} ${stats.ratedCount === 1 ? "título avaliado" : "títulos avaliados"})`],
   ];
   summaryLines.forEach(([label, value]) => {
     const line = document.createElement("p");
@@ -5017,23 +6094,9 @@ function init() {
   if (!session) session = loadStoredSession();
   updateAuthUI();
 
-  // Seções da página inicial do tipo ativo (hoje: temporadas de anime).
-  const mediaType = activeMedia();
-  mediaType.homeSections().forEach((section) => {
-    if (section.seasonLabelId) {
-      const label = document.getElementById(section.seasonLabelId);
-      label.textContent = section.seasonLabel;
-      if (section.season) {
-        label.setAttribute("aria-label",
-          `Ver todos os animes de ${section.seasonLabel}`);
-        label.addEventListener("click", () => openSeasonArchive(section.season));
-      }
-    }
-    loadSection({ ...section, mediaType });
-  });
-
   // Primeira tela conforme o endereço (link direto funciona:
-  // detalhes, temporada, busca, lista, perfil, estatísticas).
+  // abas, detalhes, temporada, busca, lista, perfil, estatísticas).
+  // As seções da página inicial carregam ao abrir cada aba.
   initRoute();
 
   // Se a restauração da sessão demorar, o contador online

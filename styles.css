@@ -945,3 +945,39 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 1rem 3rem; }
 }
 /* Toast acima do botão de ajuda, sem cobrir um ao outro. */
 .toast { bottom: 5.6rem; }
+
+/* v11 — Séries e filmes (TMDB) */
+#list-type-filters { margin-bottom: 0.45rem; }
+.card__type-badge {
+  background: rgba(139, 92, 246, 0.22); color: #c4b5fd;
+  border: 1px solid rgba(139, 92, 246, 0.55);
+  border-radius: 999px; padding: 0.08rem 0.55rem;
+  font-size: 0.76rem; font-weight: 850; white-space: nowrap;
+}
+.footer__tmdb {
+  display: flex; align-items: center; justify-content: center;
+  gap: 0.7rem; flex-wrap: wrap; font-size: 0.82rem; color: var(--muted);
+  max-width: 46rem; margin: 0.6rem auto 0;
+}
+.footer__tmdb-logo { height: 0.95rem; width: auto; display: block; }
+.detail__seasons-list { display: grid; gap: 0.35rem; margin: 0; padding: 0; list-style: none; max-width: 46rem; }
+.detail__seasons-list li {
+  display: flex; justify-content: space-between; gap: 1rem;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; padding: 0.45rem 0.8rem; font-weight: 700;
+}
+.detail__seasons-list .detail__season-eps { color: var(--muted); white-space: nowrap; }
+.season-ep-row { gap: 0.5rem; flex-wrap: wrap; }
+.season-input { width: 4.6rem; }
+.stats-by-type { margin-bottom: 1.1rem; max-width: 46rem; }
+.stats-by-type__scroll { overflow-x: auto; }
+.stats-by-type table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+.stats-by-type th, .stats-by-type td {
+  padding: 0.45rem 0.5rem; text-align: right; white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+}
+.stats-by-type th:first-child, .stats-by-type td:first-child { text-align: left; }
+.stats-by-type thead th { color: var(--cyan-soft); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; }
+.stats-by-type tbody th { font-weight: 850; }
+.stats-by-type td { color: var(--muted); font-weight: 700; }
+.stats-by-type tr.is-total td, .stats-by-type tr.is-total th { color: var(--amber); }
