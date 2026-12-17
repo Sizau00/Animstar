@@ -613,6 +613,85 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 1rem 3rem; }
 .detail__list-text { margin: 0 0 0.8rem; color: var(--muted); font-weight: 650; }
 .detail__status-options { display: grid; gap: 0.5rem; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
 
+/* Temporada anterior / próxima + relacionados (melhoria 14) */
+.detail__relations { margin-top: 1.6rem; max-width: 46rem; }
+.detail__relations:empty { margin-top: 0; }
+.detail__relations-note { margin: 0; color: var(--muted); font-size: 0.9rem; font-weight: 600; }
+.detail__season-nav {
+  display: grid; gap: 0.7rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.detail__season-btn {
+  appearance: none; cursor: pointer; font: inherit; text-align: left;
+  display: flex; gap: 0.75rem; align-items: center; min-width: 0;
+  padding: 0.65rem 0.8rem; border-radius: var(--radius);
+  background: var(--surface); color: var(--text);
+  border: 1px solid rgba(103, 232, 249, 0.4);
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.detail__season-btn:hover {
+  border-color: rgba(103, 232, 249, 0.85);
+  box-shadow: 0 0 18px rgba(34, 211, 238, 0.25);
+  transform: translateY(-2px);
+}
+.detail__season-btn:active { transform: scale(0.98); }
+.detail__season-btn--next { text-align: right; justify-content: flex-end; }
+.detail__season-thumb {
+  flex: none; width: 46px; aspect-ratio: 5 / 7;
+  border-radius: 8px; overflow: hidden;
+  border: 1px solid var(--border); display: block;
+}
+.detail__season-thumb .card__poster-wrap { width: 100%; height: 100%; font-size: 1rem; }
+.detail__season-thumb .generated-cover,
+.detail__related-thumb .generated-cover { padding: 0.35rem; gap: 0.25rem; }
+.detail__season-thumb .generated-cover__star { font-size: 1rem; }
+.detail__season-thumb .generated-cover__title { font-size: 0.55rem; }
+.detail__related-thumb .generated-cover__star { font-size: 1.3rem; }
+.detail__related-thumb .generated-cover__title { font-size: 0.72rem; }
+.detail__season-text { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.detail__season-label {
+  color: var(--cyan-soft); font-size: 0.78rem; font-weight: 850;
+  text-transform: uppercase; letter-spacing: 0.06em;
+}
+.detail__season-title {
+  font-weight: 800; line-height: 1.25; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.detail__season-meta { color: var(--muted); font-size: 0.85rem; font-weight: 650; }
+.detail__related-row {
+  display: flex; gap: 0.7rem; overflow-x: auto;
+  padding-bottom: 0.4rem; scrollbar-width: thin;
+}
+.detail__related-card {
+  appearance: none; cursor: pointer; font: inherit; text-align: left;
+  flex: 0 0 118px; display: flex; flex-direction: column; gap: 0.3rem;
+  padding: 0.55rem; border-radius: var(--radius);
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border);
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+.detail__related-card:hover {
+  border-color: rgba(167, 139, 250, 0.75);
+  transform: translateY(-2px);
+}
+.detail__related-thumb {
+  width: 100%; aspect-ratio: 5 / 7; display: block;
+  border-radius: 10px; overflow: hidden; border: 1px solid var(--border);
+}
+.detail__related-thumb .card__poster-wrap { width: 100%; height: 100%; font-size: 1.2rem; }
+.detail__related-role {
+  color: var(--violet-soft); font-size: 0.72rem; font-weight: 850;
+  text-transform: uppercase; letter-spacing: 0.06em;
+}
+.detail__related-title {
+  font-size: 0.88rem; font-weight: 750; line-height: 1.3;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+@media (max-width: 560px) {
+  .detail__season-nav { grid-template-columns: minmax(0, 1fr); }
+  .detail__season-btn--next { text-align: right; }
+}
+
 @media (max-width: 640px) {
   .detail__layout { grid-template-columns: minmax(0, 1fr); }
   .detail__poster-wrap { max-width: 240px; }
@@ -749,3 +828,109 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 1rem 3rem; }
 }
 .comment__delete:hover { background: rgba(253, 164, 175, 0.14); }
 .avatar--small { width: 2.1rem; height: 2.1rem; font-size: 0.95rem; }
+
+/* ---------- Melhorias v8: online, estatísticas, ajuda, datas ---------- */
+
+/* Contador de pessoas online (rodapé + perfil): discreto,
+   some sozinho se o tempo real falhar. */
+.online-count {
+  color: var(--cyan-soft); font-weight: 750; font-size: 0.92rem;
+}
+.online-count::before {
+  content: ""; display: inline-block;
+  width: 0.55rem; height: 0.55rem; border-radius: 50%;
+  background: #34d399; margin-right: 0.45rem;
+  box-shadow: 0 0 10px rgba(52, 211, 153, 0.9);
+  vertical-align: baseline;
+}
+.online-count[hidden] { display: none; }
+.online-count--profile { margin: 0 0 0.9rem; }
+.profile-stats-btn { margin: 0 0 1.2rem; }
+
+/* Estatísticas */
+.stats-cards {
+  display: grid; gap: 0.9rem;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  margin-bottom: 1.1rem;
+}
+.stats-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 1rem;
+  box-shadow: var(--shadow);
+}
+.stats-card--total {
+  border-color: rgba(251, 191, 36, 0.6);
+  background: linear-gradient(160deg, rgba(251, 191, 36, 0.14), var(--surface));
+}
+.stats-card__label {
+  margin: 0; color: var(--cyan-soft); font-size: 0.78rem;
+  font-weight: 850; text-transform: uppercase; letter-spacing: 0.09em;
+}
+.stats-card__value {
+  margin: 0.3rem 0 0; font-size: 1.5rem; font-weight: 900;
+  color: var(--text); line-height: 1.15; overflow-wrap: anywhere;
+}
+.stats-card--total .stats-card__value { color: var(--amber); }
+.stats-card__hint { margin: 0.35rem 0 0; color: var(--muted); font-size: 0.84rem; }
+.stats-note { color: var(--muted); font-weight: 600; margin: 0 0 1rem; max-width: 46rem; }
+.stats-note strong { color: var(--amber); }
+.stats-extras {
+  display: grid; gap: 0.9rem; margin-bottom: 1.1rem;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+.stats-box {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 1rem; box-shadow: var(--shadow);
+}
+.stats-box__title { margin: 0 0 0.6rem; font-size: 1rem; font-weight: 850; }
+.stats-box__line { margin: 0.3rem 0; color: var(--muted); font-weight: 650; }
+.stats-box__line strong { color: var(--text); }
+.stats-watch { max-width: 46rem; }
+
+/* Campos de data (início/fim da obra) nos controles da lista */
+.date-row { align-items: end; }
+.date-field { display: grid; gap: 0.25rem; }
+.date-field > span { color: var(--muted); font-size: 0.82rem; font-weight: 700; }
+.date-input {
+  font: inherit; font-weight: 700; font-size: 0.9rem; color: var(--text);
+  color-scheme: dark;
+  background: rgba(7, 11, 31, 0.65); border: 1px solid var(--border);
+  border-radius: 10px; padding: 0.45rem 0.55rem; max-width: 100%;
+}
+.date-input:focus { outline: none; border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.3); }
+.date-hint { color: var(--muted); font-size: 0.8rem; margin: 0; flex-basis: 100%; }
+
+/* Botão de ajuda "?" flutuante + painel */
+.help-fab {
+  position: fixed; z-index: 45;
+  right: max(1rem, env(safe-area-inset-right));
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  width: 3.3rem; height: 3.3rem; border-radius: 50%;
+  appearance: none; cursor: pointer;
+  font: inherit; font-size: 1.5rem; font-weight: 900; color: #231600;
+  background: linear-gradient(145deg, var(--amber), var(--amber-strong));
+  border: 2px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 0 10px 28px rgba(2, 4, 18, 0.6), 0 0 22px rgba(251, 191, 36, 0.45);
+}
+.help-fab:hover { transform: translateY(-2px); }
+.help-fab[hidden] { display: none; }
+.modal--help { width: min(100%, 30rem); }
+.help-content { display: grid; gap: 0.9rem; margin-bottom: 1.2rem; }
+.help-content h3 { margin: 0 0 0.25rem; font-size: 1rem; font-weight: 850; color: var(--cyan-soft); }
+.help-content p { margin: 0; color: var(--muted); font-weight: 600; }
+.help-content p strong { color: var(--text); }
+
+@media (max-width: 560px) {
+  .stats-card__value { font-size: 1.3rem; }
+  .help-fab { width: 3rem; height: 3rem; font-size: 1.35rem; }
+}
+
+/* Barra superior com 3 links de menu: em telas médias o menu
+   some (Estatísticas continua acessível pelo perfil e pela
+   Minha lista) para nada ficar apertado ou cortado. */
+@media (max-width: 860px) {
+  .nav { display: none; }
+  .auth-area { margin-left: auto; }
+}
+/* Toast acima do botão de ajuda, sem cobrir um ao outro. */
+.toast { bottom: 5.6rem; }

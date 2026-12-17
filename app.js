@@ -344,7 +344,7 @@ function isMissingColumnError(error) {
 function isMissingTableError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST205" || error?.code === "42P01" ||
-    (error?.status === 404 && /comments|relation|table|schema cache/i.test(message));
+    (error?.status === 404 && /comments|watch_activity|relation|table|schema cache/i.test(message));
 }
 
 /* Garante a duração dos itens (banco → cache → Kitsu em lote) e,
@@ -497,9 +497,14 @@ let myItemsLoaded = false;
 let listFilter = "all";
 let pendingAdd = null; // { snapshot, mediaType } aguardando login
 let pendingOpenList = false;
+let pendingOpenStats = false;
+let pendingOpenProfile = false;
+let authHashCaptured = false; // voltou do link de confirmação de e-mail
+let myActivities = null; // registros de watch_activity (null = não carregado)
+let activityTableAvailable = null; // null = ainda não sabemos (SQL v3)
 const cardButtons = []; // { button, snapshot, mediaType } p/ atualizar "na lista"
 const expandedItems = new Set(); // itens da lista com "+ mais informações" aberto
-let currentView = "home"; // home | search | list | detail | profile
+let currentView = "home"; // home | search | list | detail | profile | season | stats
 let detailState = null; // { snapshot, mediaType, returnView, returnScroll }
 const detailCache = new Map(); // kitsu id → detalhes já buscados
 const posterRefreshTried = new Set(); // itens cuja capa já tentamos atualizar
@@ -765,14 +770,14 @@ function renderProfile() {
   document.getElementById("perfil-stats").textContent = all.length
     ? `✦ ${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação · ${counts.join(" · ")}`
     : "✦ Sua constelação ainda está vazia — adicione um anime para estrear.";
-  renderWatchTime();
+  updateOnlineUI();
 }
 
-/* Tempo assistido no perfil: total + tempo em cada anime,
-   do maior para o menor. Estimativa pela duração média. */
+/* Tempo assistido por anime (total + cada anime, do maior
+   para o menor). Morava no perfil; na v8 vive nas Estatísticas.
+   Estimativa pela duração média do episódio. */
 let watchTimeToken = 0;
-async function renderWatchTime() {
-  const box = document.getElementById("perfil-tempo");
+async function renderWatchTime(box) {
   if (!box || !currentUser()) return;
   const token = ++watchTimeToken;
   const all = [...myItems.values()].filter((item) => episodesWatched(item) > 0);
@@ -788,7 +793,7 @@ async function renderWatchTime() {
     return;
   }
   await ensureItemDurations(all).catch(() => {});
-  if (token !== watchTimeToken || currentView !== "profile") return;
+  if (token !== watchTimeToken || currentView !== "stats" || !box.isConnected) return;
 
   const rows = all
     .map((item) => ({ item, minutes: itemWatchMinutes(item) }))
@@ -838,16 +843,22 @@ async function renderWatchTime() {
   box.appendChild(list);
 }
 
-async function openProfile() {
+function openProfile() {
   if (!currentUser()) {
+    pendingOpenProfile = true;
     openAuthModal("login", "Entre ou crie sua conta grátis para ver seu perfil.");
     return;
   }
+  navigateTo({ name: "profile" });
+}
+
+async function showProfileView({ scroll = true } = {}) {
   hideAllViews();
   currentView = "profile";
   detailState = null;
   document.getElementById("perfil").hidden = false;
-  document.getElementById("perfil").scrollIntoView({ behavior: "smooth" });
+  updateHelpButton();
+  if (scroll) document.getElementById("perfil").scrollIntoView({ behavior: "smooth" });
   pendingAvatarDataUrl = undefined;
   setProfileMessage(null);
   renderProfile();
@@ -962,7 +973,8 @@ async function handleProfileSubmit(event) {
 
 function setupProfile() {
   document.getElementById("user-chip").addEventListener("click", openProfile);
-  document.getElementById("perfil-voltar").addEventListener("click", () => showHomeView());
+  document.getElementById("perfil-voltar").addEventListener("click", () => goBackOrHome());
+  document.getElementById("perfil-estatisticas").addEventListener("click", openStats);
   document.getElementById("perfil-form").addEventListener("submit", handleProfileSubmit);
   document.getElementById("perfil-foto-input").addEventListener("change", async (event) => {
     const file = event.target.files?.[0];
@@ -1020,23 +1032,29 @@ function setAuthMode(mode) {
 
 function openAuthModal(mode = "login", message = null) {
   setAuthMode(mode);
-  document.getElementById("auth-modal").hidden = false;
   if (message) setAuthMessage(message, true);
+  openModal("auth");
   setTimeout(() => document.getElementById("auth-email").focus(), 50);
 }
 
-function closeAuthModal() {
+/* keepHistoryEntry: usado quando outro modal vai ocupar o
+   mesmo passo do histórico logo em seguida (login → status). */
+function closeAuthModal({ keepHistoryEntry = false } = {}) {
   document.getElementById("auth-modal").hidden = true;
   setAuthMessage(null);
+  if (!keepHistoryEntry) closeModal("auth");
 }
 
 /* Depois de entrar/criar conta com sessão ativa. */
 async function onSignedIn(welcomeMessage) {
   updateAuthUI();
-  closeAuthModal();
+  // Se vai abrir o modal de status, ele herda o passo do
+  // histórico do modal de login (sem duplicar nem pular).
+  closeAuthModal({ keepHistoryEntry: Boolean(pendingAdd) });
   showToast(welcomeMessage);
+  restartPresence(); // agora conta como usuário logado
   await loadMyProfile().catch(() => {});
-  await loadMyItems();
+  await loadMyItems().catch(() => {});
   refreshCardButtons();
   if (detailState) {
     renderDetailListArea();
@@ -1046,9 +1064,17 @@ async function onSignedIn(welcomeMessage) {
     const { snapshot, mediaType } = pendingAdd;
     pendingAdd = null;
     openStatusPicker(snapshot, mediaType);
+  } else if (pendingOpenStats) {
+    pendingOpenStats = false;
+    openStats();
+  } else if (pendingOpenProfile) {
+    pendingOpenProfile = false;
+    openProfile();
   } else if (pendingOpenList) {
     pendingOpenList = false;
     openMyList();
+  } else if (currentView === "stats") {
+    showStatsView({ scroll: false });
   }
 }
 
@@ -1118,12 +1144,23 @@ async function signOut() {
   myProfile = null;
   myItems = new Map();
   myItemsLoaded = false;
+  myActivities = null;
   expandedItems.clear();
   pendingAdd = null;
   pendingOpenList = false;
+  pendingOpenStats = false;
+  pendingOpenProfile = false;
   updateAuthUI();
   refreshCardButtons();
-  showHomeView();
+  restartPresence(); // volta a contar como visitante
+  if (["list", "profile", "stats"].includes(currentView)) {
+    // Tela privada sem login não faz sentido: troca o passo
+    // atual do histórico pela home (voltar não cai nela de novo).
+    navigateTo({ name: "home" }, { replace: true });
+  } else if (detailState) {
+    renderDetailListArea();
+    renderComments();
+  }
   showToast("Você saiu. Até logo! ✦");
 }
 
@@ -1140,10 +1177,10 @@ function setupAuth() {
   document.getElementById("auth-tab-signup").addEventListener("click", () => setAuthMode("signup"));
   document.getElementById("auth-form").addEventListener("submit", handleAuthSubmit);
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      closeAuthModal();
-      closeStatusPicker();
-    }
+    if (event.key !== "Escape") return;
+    if (activeModal === "auth") closeAuthModal();
+    else if (activeModal === "status") closeStatusPicker();
+    else if (activeModal === "help") closeHelp();
   });
 }
 
@@ -1160,21 +1197,31 @@ function captureSessionFromHash() {
     expires_at: Math.floor(Date.now() / 1000) + Number(params.get("expires_in") || 3600),
     user: null, // preenchido logo abaixo, buscando /auth/v1/user
   });
-  history.replaceState(null, "", window.location.pathname + window.location.search);
+  // Limpa o token do endereço e cai na home já como rota
+  // válida (#/), sem quebrar o histórico.
+  history.replaceState(
+    { animstar: true, depth: 0, scrollY: 0 },
+    "",
+    `${window.location.pathname}${window.location.search}#/`
+  );
+  authHashCaptured = true;
   return true;
 }
 
 async function restoreSession() {
-  const fromHash = captureSessionFromHash();
+  const fromHash = authHashCaptured;
   if (!session) session = loadStoredSession();
   if (!session) {
     updateAuthUI();
+    startPresence();
     return;
   }
   const fresh = await ensureFreshSession();
   if (!fresh && session.expires_at && session.expires_at < Math.floor(Date.now() / 1000)) {
     saveSession(null);
     updateAuthUI();
+    startPresence();
+    handleAuthRouteWithoutUser();
     return;
   }
   if (!session.user) {
@@ -1185,14 +1232,29 @@ async function restoreSession() {
     } catch {
       saveSession(null);
       updateAuthUI();
+      startPresence();
+      handleAuthRouteWithoutUser();
       return;
     }
   }
   updateAuthUI();
+  startPresence(); // identidade já conhecida: logado ou visitante
   if (fromHash) showToast("✦ E-mail confirmado! Você já está dentro do ANIMSTAR.");
   await loadMyProfile().catch(() => {});
-  await loadMyItems();
+  await loadMyItems().catch(() => {});
   refreshCardButtons();
+  // Se a pessoa abriu um link direto (detalhes/lista/perfil/
+  // estatísticas), atualiza a tela agora que a conta carregou.
+  if (currentView === "detail" && detailState) {
+    renderDetailListArea();
+    renderComments();
+  } else if (currentView === "list") {
+    renderMyList();
+  } else if (currentView === "profile") {
+    renderProfile();
+  } else if (currentView === "stats") {
+    showStatsView({ scroll: false });
+  }
 }
 
 /* ---------- Lista pessoal: carregar e desenhar ---------- */
@@ -1213,7 +1275,7 @@ async function loadMyItems() {
     ensureItemDurations([...myItems.values()])
       .then(() => {
         if (currentView === "list") renderMyList();
-        if (currentView === "profile") renderWatchTime();
+        if (currentView === "stats") showStatsView({ scroll: false });
         if (detailState) renderDetailListArea();
       })
       .catch(() => {});
@@ -1257,12 +1319,13 @@ function openStatusPicker(snapshot, mediaType) {
   const message = document.getElementById("status-message");
   message.hidden = true;
   message.textContent = "";
-  document.getElementById("status-modal").hidden = false;
+  openModal("status");
 }
 
 function closeStatusPicker() {
   document.getElementById("status-modal").hidden = true;
   pickerTarget = null;
+  closeModal("status");
 }
 
 function requestAddToList(snapshot, mediaType) {
@@ -1323,6 +1386,12 @@ async function addSnapshotToList(snapshot, mediaType, status) {
   myItemsLoaded = true;
   refreshCardButtons();
   if (detailState) renderDetailListArea();
+  // Adicionar já como "Já assisti" conta os episódios de uma
+  // vez: 4+ vira registro em bloco (não conta como hoje).
+  const watched = episodesWatched(saved);
+  if (watched > 0) {
+    recordEpisodeDelta(saved, watched).catch(() => {});
+  }
   return saved;
 }
 
@@ -1372,6 +1441,7 @@ function hideAllViews() {
   document.getElementById("minha-lista").hidden = true;
   document.getElementById("anime-detalhes").hidden = true;
   document.getElementById("perfil").hidden = true;
+  document.getElementById("estatisticas").hidden = true;
   document.getElementById("temporada-completa").hidden = true;
 }
 
@@ -1382,29 +1452,37 @@ function showHomeView(scroll = true) {
   detailState = null;
   document.getElementById("inicio").hidden = false;
   document.getElementById("home-sections").hidden = false;
+  updateHelpButton();
   if (scroll) document.getElementById("inicio").scrollIntoView({ behavior: "smooth" });
 }
 
 function showSearchView() {
   hideAllViews();
   currentView = "search";
+  detailState = null;
   document.getElementById("inicio").hidden = false;
   document.getElementById("resultados").hidden = false;
   document.getElementById("resultados-voltar").hidden = false;
+  updateHelpButton();
 }
 
-async function openMyList() {
+function openMyList() {
   if (!currentUser()) {
     pendingOpenList = true;
     openAuthModal("login", "Entre ou crie sua conta grátis para ver e montar sua lista.");
     return;
   }
+  navigateTo({ name: "list" });
+}
+
+async function showMyListView({ scroll = true } = {}) {
   hideAllViews();
   currentView = "list";
   detailState = null;
   const section = document.getElementById("minha-lista");
   section.hidden = false;
-  section.scrollIntoView({ behavior: "smooth" });
+  updateHelpButton();
+  if (scroll) section.scrollIntoView({ behavior: "smooth" });
 
   const state = document.getElementById("minha-lista-state");
   const grid = document.getElementById("minha-lista-grid");
@@ -1433,7 +1511,7 @@ async function openMyList() {
       retry.type = "button";
       retry.className = "btn btn--ghost";
       retry.textContent = "Tentar de novo";
-      retry.addEventListener("click", openMyList);
+      retry.addEventListener("click", () => showMyListView());
       errorBox.append(errorText, retry);
       state.appendChild(errorBox);
       return;
@@ -1468,7 +1546,7 @@ function renderMyList() {
       search.className = "btn btn--cyan";
       search.textContent = "Descobrir animes";
       search.addEventListener("click", () => {
-        showHomeView();
+        navigateTo({ name: "home" });
         setTimeout(() => document.getElementById("search-input").focus(), 350);
       });
       box.appendChild(search);
@@ -1482,11 +1560,18 @@ function renderMyList() {
   grid.appendChild(fragment);
 }
 
-/* Salva uma mudança no item; se falhar, volta ao que estava e avisa. */
+/* Salva uma mudança no item; se falhar, volta ao que estava e avisa.
+   Depois de salvar, registra a atividade p/ Estatísticas:
+   avanço de 1–3 episódios conta no dia; salto de 4+ vira bloco;
+   corrigir para baixo reduz os registros mais recentes.
+   O registro é "best-effort": se a tabela ainda não existir
+   (SQL v3 não rodado), o item salva normalmente mesmo assim. */
 async function updateListItem(item, patch) {
   const key = itemKey(item.media_type, item.source, item.external_id);
   const before = { ...item };
+  const watchedBefore = episodesWatched(before);
   Object.assign(item, patch);
+  const watchedAfter = episodesWatched(item);
   myItems.set(key, item);
   renderMyList();
   refreshCardButtons();
@@ -1497,12 +1582,23 @@ async function updateListItem(item, patch) {
       body: patch,
       prefer: "return=representation",
     });
+    let saved = item;
     if (Array.isArray(rows) && rows[0]) {
-      myItems.set(key, rows[0]);
+      saved = rows[0];
+      myItems.set(key, saved);
       renderMyList();
       refreshCardButtons();
       if (detailState) renderDetailListArea();
     }
+    const delta = watchedAfter - watchedBefore;
+    if (delta !== 0) {
+      await recordEpisodeDelta(saved, delta).catch(() => {});
+    }
+    if ("started_at" in patch || "finished_at" in patch) {
+      await syncBulkDates(saved).catch(() => {});
+      if (currentView === "stats") showStatsView({ scroll: false });
+    }
+    return true;
   } catch (error) {
     console.error("ANIMSTAR: falha ao salvar item da lista", error);
     myItems.set(key, before);
@@ -1510,6 +1606,7 @@ async function updateListItem(item, patch) {
     refreshCardButtons();
     if (detailState) renderDetailListArea();
     showToast("Não consegui salvar essa mudança. Verifique sua internet e tente de novo.");
+    return false;
   }
 }
 
@@ -1520,6 +1617,9 @@ async function removeListItem(item) {
   try {
     await restFetch(`/rest/v1/user_list_items?id=eq.${item.id}`, { method: "DELETE" });
     myItems.delete(key);
+    if (myActivities) {
+      myActivities = myActivities.filter((row) => row.list_item_id !== item.id);
+    }
     expandedItems.delete(key);
     renderMyList();
     refreshCardButtons();
@@ -1662,6 +1762,57 @@ function createListControls(item) {
     epRow.replaceChildren(minus, epLabel, total, plus);
     controls.appendChild(epRow);
   }
+
+  // Datas da obra: quando começou e quando terminou de assistir.
+  // Servem para distribuir nas Estatísticas o tempo de um salto
+  // grande de episódios (4+ de uma vez) entre esses dias.
+  const dateRow = document.createElement("div");
+  dateRow.className = "list-card__row date-row";
+  const todayKey = localDateKey(new Date());
+  function makeDateField(labelText, field, value) {
+    const wrap = document.createElement("label");
+    wrap.className = "date-field";
+    const label = document.createElement("span");
+    label.textContent = labelText;
+    const input = document.createElement("input");
+    input.type = "date";
+    input.className = "date-input";
+    input.max = todayKey;
+    input.value = value || "";
+    input.setAttribute("aria-label", `${labelText} de ${item.title_snapshot}`);
+    input.addEventListener("change", () => {
+      const next = input.value || null;
+      const started = field === "started_at" ? next : (item.started_at || null);
+      const finished = field === "finished_at" ? next : (item.finished_at || null);
+      if (next && next > todayKey) {
+        input.value = value || "";
+        showToast("Essa data ainda não chegou. Escolha um dia até hoje.");
+        return;
+      }
+      if (started && finished && started > finished) {
+        input.value = value || "";
+        showToast("O início não pode ser depois do fim. Confira as datas.");
+        return;
+      }
+      updateListItem(item, { [field]: next }).then((ok) => {
+        if (ok && started && finished) {
+          showToast("✦ Datas salvas! O tempo em bloco agora se distribui entre esses dias nas Estatísticas.");
+        }
+      });
+    });
+    wrap.append(label, input);
+    return wrap;
+  }
+  dateRow.append(
+    makeDateField("Comecei em", "started_at", item.started_at),
+    makeDateField("Terminei em", "finished_at", item.finished_at)
+  );
+  const dateHint = document.createElement("p");
+  dateHint.className = "date-hint";
+  dateHint.textContent =
+    "Marcou muitos episódios de uma vez? Informe as datas para o tempo cair nos períodos certos das Estatísticas.";
+  dateRow.appendChild(dateHint);
+  controls.appendChild(dateRow);
 
   // Nota + remover
   const bottomRow = document.createElement("div");
@@ -1827,7 +1978,8 @@ function createListCard(item) {
 
 function setupMyList() {
   document.getElementById("my-list-top").addEventListener("click", openMyList);
-  document.getElementById("minha-lista-voltar").addEventListener("click", () => showHomeView());
+  document.getElementById("minha-lista-voltar").addEventListener("click", () => goBackOrHome());
+  document.getElementById("minha-lista-estatisticas").addEventListener("click", openStats);
   document.querySelectorAll("[data-status-filter]").forEach((button) => {
     button.addEventListener("click", () => {
       listFilter = button.dataset.statusFilter;
@@ -1932,22 +2084,222 @@ async function fetchAnimeDetail(externalId) {
   }
 }
 
-function openDetail(snapshot, mediaType = MEDIA_TYPES.anime) {
-  if (currentView !== "detail") {
-    detailState = {
-      snapshot,
-      mediaType,
-      returnView: currentView,
-      returnScroll: window.scrollY,
-    };
-  } else if (detailState) {
-    detailState.snapshot = snapshot;
-    detailState.mediaType = mediaType;
+/* ---------- Temporada anterior / próxima e relacionados ----------
+   A Kitsu liga as temporadas de uma franquia em
+   /anime/{id}/media-relationships, com papéis prequel (anterior)
+   e sequel (próxima) — confirmado em 17/12/2026 com Kusuriya no
+   Hitorigoto: a 3rd Season (50021) aponta prequel → 2nd Season
+   (48649) e sequel → 3rd Season Part 2 (50896), e os sentidos
+   inversos batem. Outros papéis (side_story, spinoff etc.) viram
+   a fileira discreta de "Relacionados". Adaptação (mangá/novel)
+   e música ficam de fora. Franquia que a Kitsu não ligou
+   simplesmente não mostra botões — nada de ligação inventada. */
+const RELATION_ROLE_PT = {
+  prequel: "Temporada anterior",
+  sequel: "Próxima temporada",
+  side_story: "História paralela",
+  spinoff: "Spin-off",
+  alternative_version: "Versão alternativa",
+  summary: "Resumo",
+  full_story: "História completa",
+  parent_story: "História principal",
+  other: "Relacionado",
+};
+const relationsCache = new Map(); // kitsu id → { previous, next, related }
+
+async function fetchAnimeRelations(externalId) {
+  const cacheKey = String(externalId);
+  if (relationsCache.has(cacheKey)) return relationsCache.get(cacheKey);
+  const params = new URLSearchParams({
+    include: "destination",
+    "page[limit]": "20",
+    "fields[mediaRelationships]": "role,destination",
+    "fields[anime]":
+      "canonicalTitle,subtype,startDate,episodeCount,episodeLength,posterImage,coverImage",
+  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(
+      `${KITSU_API}/${encodeURIComponent(externalId)}/media-relationships?${params}`,
+      { headers: { Accept: "application/vnd.api+json" }, signal: controller.signal }
+    );
+    if (!response.ok) throw new Error(`Kitsu respondeu ${response.status}`);
+    const json = await response.json();
+    const included = new Map(
+      (json.included || []).filter((i) => i.type === "anime").map((i) => [String(i.id), i])
+    );
+    const entries = [];
+    (json.data || []).forEach((rel) => {
+      const role = rel.attributes?.role;
+      const dest = rel.relationships?.destination?.data;
+      if (!role || !dest || dest.type !== "anime") return;
+      const entry = included.get(String(dest.id));
+      if (!entry) return;
+      const attrs = entry.attributes || {};
+      if (attrs.subtype === "music") return; // abertura/encerramento não é temporada
+      entries.push({
+        role,
+        startDate: attrs.startDate || "",
+        snapshot: entrySnapshot(entry, MEDIA_TYPES.anime),
+      });
+    });
+    const byDate = (a, b) => a.startDate.localeCompare(b.startDate);
+    const prequels = entries.filter((e) => e.role === "prequel").sort(byDate);
+    const sequels = entries.filter((e) => e.role === "sequel").sort(byDate);
+    // Anterior = prequel mais recente; próxima = sequel mais cedo.
+    const previous = prequels.length ? prequels[prequels.length - 1] : null;
+    const next = sequels.length ? sequels[0] : null;
+    const chosen = new Set([previous, next].filter(Boolean).map((e) => e.snapshot.externalId));
+    const related = entries
+      .filter((e) => RELATION_ROLE_PT[e.role] && !chosen.has(e.snapshot.externalId))
+      .sort(byDate)
+      .slice(0, 8);
+    const relations = { previous, next, related };
+    relationsCache.set(cacheKey, relations);
+    return relations;
+  } finally {
+    clearTimeout(timeout);
   }
+}
+
+function seasonNavButton(entry, direction) {
+  const { snapshot } = entry;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `detail__season-btn detail__season-btn--${direction}`;
+  const label = direction === "previous" ? "← Temporada anterior" : "Próxima temporada →";
+  button.setAttribute("aria-label", `${label}: ${snapshot.title}`);
+
+  const thumb = document.createElement("span");
+  thumb.className = "detail__season-thumb";
+  thumb.appendChild(createPosterWrap({
+    title: snapshot.title,
+    candidates: snapshot.posterCandidates,
+  }));
+
+  const text = document.createElement("span");
+  text.className = "detail__season-text";
+  const labelEl = document.createElement("span");
+  labelEl.className = "detail__season-label";
+  labelEl.textContent = label;
+  const titleEl = document.createElement("span");
+  titleEl.className = "detail__season-title";
+  titleEl.textContent = snapshot.title;
+  text.append(labelEl, titleEl);
+  const metaParts = [
+    entry.startDate ? entry.startDate.slice(0, 4) : null,
+    snapshot.subtype ? (FORMAT_LABELS[snapshot.subtype] || snapshot.subtype) : null,
+    snapshot.totalEpisodes ? `${snapshot.totalEpisodes} ep.` : null,
+  ].filter(Boolean);
+  if (metaParts.length) {
+    const meta = document.createElement("span");
+    meta.className = "detail__season-meta";
+    meta.textContent = metaParts.join(" · ");
+    text.appendChild(meta);
+  }
+  // Anterior: capa à esquerda. Próxima: capa à direita, texto
+  // alinhado à direita — a seta aponta para onde a pessoa vai.
+  if (direction === "previous") button.append(thumb, text);
+  else button.append(text, thumb);
+  button.addEventListener("click", () => openDetail(snapshot, MEDIA_TYPES.anime));
+  return button;
+}
+
+function relatedCard(entry) {
+  const { snapshot } = entry;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "detail__related-card";
+  button.setAttribute(
+    "aria-label",
+    `Ver detalhes de ${snapshot.title} (${RELATION_ROLE_PT[entry.role] || "Relacionado"})`
+  );
+  const thumb = document.createElement("span");
+  thumb.className = "detail__related-thumb";
+  thumb.appendChild(createPosterWrap({
+    title: snapshot.title,
+    candidates: snapshot.posterCandidates,
+  }));
+  const role = document.createElement("span");
+  role.className = "detail__related-role";
+  role.textContent = RELATION_ROLE_PT[entry.role] || "Relacionado";
+  const title = document.createElement("span");
+  title.className = "detail__related-title";
+  title.textContent = snapshot.title;
+  button.append(thumb, role, title);
+  button.addEventListener("click", () => openDetail(snapshot, MEDIA_TYPES.anime));
+  return button;
+}
+
+/* Desenha (ou redesenha) só a área de temporadas/relacionados,
+   sem mexer no resto da página — comentários, lista e rolagem
+   ficam intactos quando a resposta chega. */
+function renderDetailRelations() {
+  const area = document.getElementById("detalhes-relacionados");
+  if (!area || !detailState) return;
+  area.replaceChildren();
+  const relations = detailState.relations;
+  if (relations === undefined) {
+    const loading = document.createElement("p");
+    loading.className = "detail__relations-note";
+    loading.textContent = "Procurando as temporadas vizinhas…";
+    area.appendChild(loading);
+    return;
+  }
+  if (relations === null) {
+    const note = document.createElement("p");
+    note.className = "detail__relations-note";
+    note.textContent = "Não consegui buscar as temporadas vizinhas agora.";
+    area.appendChild(note);
+    return;
+  }
+  const { previous, next, related } = relations;
+  if (previous || next) {
+    const nav = document.createElement("nav");
+    nav.className = "detail__season-nav";
+    nav.setAttribute("aria-label", "Temporada anterior e próxima");
+    if (previous) nav.appendChild(seasonNavButton(previous, "previous"));
+    else {
+      const spacer = document.createElement("span");
+      spacer.setAttribute("aria-hidden", "true");
+      nav.appendChild(spacer);
+    }
+    if (next) nav.appendChild(seasonNavButton(next, "next"));
+    area.appendChild(nav);
+  }
+  if (related.length) {
+    const heading = document.createElement("h3");
+    heading.className = "detail__subtitle";
+    heading.textContent = "Relacionados";
+    const row = document.createElement("div");
+    row.className = "detail__related-row";
+    related.forEach((entry) => row.appendChild(relatedCard(entry)));
+    area.append(heading, row);
+  }
+}
+
+/* Snapshot rico (capa/título) guardado p/ a rota de detalhes
+   desenhar na hora; num link direto, buscamos tudo da Kitsu. */
+const detailSnapshots = new Map();
+
+function openDetail(snapshot, mediaType = MEDIA_TYPES.anime) {
+  detailSnapshots.set(String(snapshot.externalId), { snapshot, mediaType });
+  navigateTo({ name: "detail", animeId: String(snapshot.externalId) });
+}
+
+function showDetailView(snapshot, mediaType = MEDIA_TYPES.anime, { scroll = true } = {}) {
+  detailState = {
+    snapshot,
+    mediaType,
+    // undefined = buscando · objeto = achou · null = falhou
+    relations: relationsCache.get(String(snapshot.externalId)),
+  };
   hideAllViews();
   currentView = "detail";
   document.getElementById("anime-detalhes").hidden = false;
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  updateHelpButton();
+  if (scroll) window.scrollTo({ top: 0, behavior: "smooth" });
   renderDetail(null);
   fetchAnimeDetail(snapshot.externalId)
     .then((detail) => {
@@ -1961,31 +2313,30 @@ function openDetail(snapshot, mediaType = MEDIA_TYPES.anime) {
         renderDetail(null, true);
       }
     });
+  // Temporada anterior/próxima em paralelo: se falhar, a página
+  // continua completa, só sem os botões de navegação.
+  if (detailState.relations === undefined) {
+    fetchAnimeRelations(snapshot.externalId)
+      .then((relations) => {
+        if (currentView === "detail" &&
+            String(detailState?.snapshot.externalId) === String(snapshot.externalId)) {
+          detailState.relations = relations;
+          renderDetailRelations();
+        }
+      })
+      .catch((error) => {
+        console.error("ANIMSTAR: falha ao buscar temporadas vizinhas", error);
+        if (currentView === "detail" &&
+            String(detailState?.snapshot.externalId) === String(snapshot.externalId)) {
+          detailState.relations = null;
+          renderDetailRelations();
+        }
+      });
+  }
 }
 
 function closeDetail() {
-  const target = detailState?.returnView || "home";
-  const scroll = detailState?.returnScroll || 0;
-  detailState = null;
-  if (target === "list") {
-    hideAllViews();
-    currentView = "list";
-    document.getElementById("minha-lista").hidden = false;
-    renderMyList();
-  } else if (target === "search") {
-    showSearchView();
-  } else if (target === "season") {
-    hideAllViews();
-    currentView = "season";
-    document.getElementById("temporada-completa").hidden = false;
-  } else if (target === "profile") {
-    hideAllViews();
-    currentView = "profile";
-    document.getElementById("perfil").hidden = false;
-  } else {
-    showHomeView(false);
-  }
-  window.scrollTo({ top: scroll, behavior: "smooth" });
+  goBackOrHome();
 }
 
 function detailFact(label, value) {
@@ -2091,6 +2442,7 @@ function renderDetail(detail, failed = false) {
     : snapshot.posterCandidates || (snapshot.poster ? [snapshot.poster] : []);
   // Mantém o snapshot atualizado com o total/capa estáveis dos detalhes.
   if (detail) {
+    if (attrs.canonicalTitle) snapshot.title = attrs.canonicalTitle;
     if (attrs.episodeCount) snapshot.totalEpisodes = attrs.episodeCount;
     if (attrs.episodeLength) {
       snapshot.episodeDurationMinutes = attrs.episodeLength;
@@ -2200,6 +2552,11 @@ function renderDetail(detail, failed = false) {
     }
   }
 
+  const relationsArea = document.createElement("div");
+  relationsArea.className = "detail__relations";
+  relationsArea.id = "detalhes-relacionados";
+  info.appendChild(relationsArea);
+
   const listArea = document.createElement("div");
   listArea.className = "detail__list-area";
   listArea.id = "detalhes-lista";
@@ -2213,8 +2570,10 @@ function renderDetail(detail, failed = false) {
   commentsArea.id = "detalhes-comentarios";
   content.appendChild(commentsArea);
 
+  renderDetailRelations();
   renderDetailListArea();
   renderComments();
+  if (detail) applyPendingScroll();
 }
 
 function setupDetail() {
@@ -2635,6 +2994,7 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
     const fragment = document.createDocumentFragment();
     items.forEach((item) => fragment.appendChild(createCard(item, mediaType)));
     grid.appendChild(fragment);
+    applyPendingScroll();
   } catch (error) {
     console.error(`ANIMSTAR: falha ao carregar ${mediaType.label.toLowerCase()}`, error);
     setError(state, () => loadSection({ gridId, stateId, params, emptyMessage, mediaType }), mediaType);
@@ -2741,6 +3101,7 @@ async function loadSeasonArchivePage() {
     grid.appendChild(fragment);
     seasonArchive.shown += entries.length;
     refreshCardButtons();
+    applyPendingScroll();
   } catch (error) {
     console.error("ANIMSTAR: falha ao carregar a temporada completa", error);
     if (token !== seasonArchive.token) return;
@@ -2757,11 +3118,38 @@ async function loadSeasonArchivePage() {
   }
 }
 
-function openSeasonArchive(season, { keepFilters = false } = {}) {
-  seasonArchive = {
-    season,
+function openSeasonArchive(season, { keepFilters = false, replace = false } = {}) {
+  navigateTo({
+    name: "season",
+    seasonKey: season.key,
+    seasonYear: season.year,
     format: keepFilters ? (seasonArchive?.format || "all") : "all",
     sort: keepFilters ? (seasonArchive?.sort || "popularidade") : "popularidade",
+  }, { replace });
+}
+
+function showSeasonView(season, { format = "all", sort = "popularidade", scroll = true } = {}) {
+  const grid = document.getElementById("temporada-completa-grid");
+  const sameArchive = seasonArchive &&
+    seasonArchive.season.key === season.key &&
+    seasonArchive.season.year === season.year &&
+    seasonArchive.format === format &&
+    seasonArchive.sort === sort &&
+    seasonArchive.shown > 0 && grid.children.length > 0;
+  if (sameArchive && !scroll) {
+    // Voltando pelo histórico: mantém as páginas já carregadas.
+    hideAllViews();
+    currentView = "season";
+    detailState = null;
+    document.getElementById("temporada-completa").hidden = false;
+    updateHelpButton();
+    updateSeasonArchiveHead();
+    return;
+  }
+  seasonArchive = {
+    season,
+    format,
+    sort,
     offset: 0,
     total: null,
     shown: 0,
@@ -2773,16 +3161,17 @@ function openSeasonArchive(season, { keepFilters = false } = {}) {
   detailState = null;
   const section = document.getElementById("temporada-completa");
   section.hidden = false;
+  updateHelpButton();
   document.getElementById("temporada-completa-grid").replaceChildren();
   document.getElementById("temporada-completa-state").replaceChildren();
   updateSeasonArchiveHead();
-  section.scrollIntoView({ behavior: "smooth" });
+  if (scroll) section.scrollIntoView({ behavior: "smooth" });
   loadSeasonArchivePage();
 }
 
 function setupSeasonArchive() {
   document.getElementById("temporada-completa-voltar")
-    .addEventListener("click", () => showHomeView());
+    .addEventListener("click", () => goBackOrHome());
   document.getElementById("temporada-carregar-mais")
     .addEventListener("click", () => {
       if (seasonArchive && !seasonArchive.loading) loadSeasonArchivePage();
@@ -2814,53 +3203,72 @@ function setupSeasonArchive() {
   document.getElementById("temporada-formato").addEventListener("change", (event) => {
     if (!seasonArchive) return;
     seasonArchive.format = event.target.value;
-    openSeasonArchive(seasonArchive.season, { keepFilters: true });
+    // Filtro não é uma tela nova: troca o passo atual.
+    openSeasonArchive(seasonArchive.season, { keepFilters: true, replace: true });
   });
   document.getElementById("temporada-ordem").addEventListener("change", (event) => {
     if (!seasonArchive) return;
     seasonArchive.sort = event.target.value;
-    openSeasonArchive(seasonArchive.season, { keepFilters: true });
+    openSeasonArchive(seasonArchive.season, { keepFilters: true, replace: true });
   });
 }
 
 /* ---------- Busca ---------- */
+/* Desenha a tela de resultados de um termo (link direto,
+   voltar do navegador ou busca nova passam por aqui). */
+let lastSearchQuery = null;
+function showSearchResults(query, { scroll = true } = {}) {
+  const input = document.getElementById("search-input");
+  const term = document.getElementById("resultados-termo");
+  const back = document.getElementById("resultados-voltar");
+  const mediaType = activeMedia();
+  input.value = query;
+  term.textContent = `“${query}”`;
+  showSearchView();
+  if (scroll) back.scrollIntoView({ behavior: "smooth", block: "center" });
+  // Voltando pelo histórico para a mesma busca, reaproveita os
+  // resultados já na tela (preserva contexto e rolagem).
+  const grid = document.getElementById("resultados-grid");
+  if (!scroll && lastSearchQuery === query && grid.children.length) return;
+  lastSearchQuery = query;
+  loadSection({
+    gridId: "resultados-grid",
+    stateId: "resultados-state",
+    params: mediaType.buildSearchParams(query),
+    emptyMessage: `${mediaType.none} ${mediaType.singular} ${mediaType.found} para “${query}”. Tente outro nome.`,
+    mediaType,
+  });
+}
+
 function setupSearch() {
   const form = document.getElementById("search-form");
   const input = document.getElementById("search-input");
-  const results = document.getElementById("resultados");
-  const home = document.getElementById("home-sections");
-  const term = document.getElementById("resultados-termo");
   const back = document.getElementById("resultados-voltar");
 
-  function closeResults() {
-    input.value = "";
-    showHomeView();
-  }
-  back.addEventListener("click", closeResults);
+  // Voltar interno = voltar do navegador (mesmo passo).
+  back.addEventListener("click", () => goBackOrHome());
 
-  // Logo (canto superior esquerdo) sempre volta para a tela inicial,
-  // limpando a busca e saindo da Minha lista se estiver aberta.
-  const logo = document.getElementById("logo-home");
-  if (logo) {
-    logo.addEventListener("click", (event) => {
-      event.preventDefault();
-      closeResults();
-    });
+  // Logo e "Início" sempre vão para a página inicial (passo
+  // novo no histórico), limpando a busca.
+  function goHome(event) {
+    event.preventDefault();
+    input.value = "";
+    if (currentView === "home") {
+      document.getElementById("inicio").scrollIntoView({ behavior: "smooth" });
+      return;
+    }
+    navigateTo({ name: "home" });
   }
-  const navHome = document.getElementById("nav-home");
-  if (navHome) {
-    navHome.addEventListener("click", (event) => {
-      event.preventDefault();
-      closeResults();
-    });
-  }
-  const navSeason = document.getElementById("nav-season");
-  if (navSeason) {
-    navSeason.addEventListener("click", (event) => {
-      event.preventDefault();
-      openSeasonArchive(currentSeason());
-    });
-  }
+  document.getElementById("logo-home").addEventListener("click", goHome);
+  document.getElementById("nav-home").addEventListener("click", goHome);
+  document.getElementById("nav-season").addEventListener("click", (event) => {
+    event.preventDefault();
+    openSeasonArchive(currentSeason());
+  });
+  document.getElementById("nav-stats").addEventListener("click", (event) => {
+    event.preventDefault();
+    openStats();
+  });
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -2871,20 +3279,1322 @@ function setupSearch() {
       input.focus();
       return;
     }
-    term.textContent = `“${query}”`;
-    detailState = null;
-    showSearchView();
-    // Mantém a barra de busca e o botão Voltar visíveis, com os
-    // resultados logo abaixo.
-    back.scrollIntoView({ behavior: "smooth", block: "center" });
-    loadSection({
-      gridId: "resultados-grid",
-      stateId: "resultados-state",
-      params: mediaType.buildSearchParams(query),
-      emptyMessage: `${mediaType.none} ${mediaType.singular} ${mediaType.found} para “${query}”. Tente outro nome.`,
-      mediaType,
+    navigateTo({ name: "search", query });
+  });
+}
+
+/* ============================================================
+   v8 — Histórico (voltar do celular), modais e ajuda
+   ============================================================
+   Cada tela é um passo no histórico do navegador, com endereço
+   legível no hash (#/anime/123, #/minha-lista...). Assim o
+   botão voltar do Android volta para a tela anterior dentro do
+   ANIMSTAR, dá para recarregar/compartilhar o link de uma tela
+   e funciona igual no site publicado e na prévia de arquivo
+   único. Na home, voltar sai do site normalmente.
+   Modal aberto também é um passo: voltar fecha o modal primeiro. */
+
+/* --- Funções puras de rota (testáveis fora do navegador) --- */
+// ROUTER_PURE_START
+const SEASON_SLUGS = {
+  inverno: "winter", winter: "winter",
+  primavera: "spring", spring: "spring",
+  verao: "summer", "verão": "summer", summer: "summer",
+  outono: "fall", fall: "fall",
+};
+const SEASON_SLUG_BY_KEY = {
+  winter: "inverno", spring: "primavera", summer: "verao", fall: "outono",
+};
+
+function parseRoute(hash) {
+  const raw = String(hash || "").replace(/^#/, "");
+  if (!raw || raw === "/" || raw === "inicio" || raw === "conteudo") {
+    return { name: "home" };
+  }
+  const [path, queryString = ""] = raw.split("?");
+  const query = new URLSearchParams(queryString);
+  const parts = path.replace(/^\//, "").split("/").filter(Boolean)
+    .map((part) => decodeURIComponent(part));
+  if (!parts.length) return { name: "home" };
+  const [head, arg] = parts;
+  if (head === "busca") return { name: "search", query: query.get("q") || "" };
+  if (head === "minha-lista") return { name: "list" };
+  if (head === "perfil") return { name: "profile" };
+  if (head === "estatisticas") return { name: "stats" };
+  if (head === "anime" && arg) return { name: "detail", animeId: arg };
+  if (head === "temporada") {
+    if (!arg) {
+      const current = currentSeason();
+      return { name: "season", seasonKey: current.key, seasonYear: current.year, format: "all", sort: "popularidade" };
+    }
+    const match = arg.match(/^(.+)-(\d{4})$/);
+    const seasonKey = match ? SEASON_SLUGS[match[1].toLowerCase()] : null;
+    if (seasonKey) {
+      return {
+        name: "season",
+        seasonKey,
+        seasonYear: Number(match[2]),
+        format: query.get("formato") || "all",
+        sort: query.get("ordem") || "popularidade",
+      };
+    }
+  }
+  return { name: "home" };
+}
+
+function routeHash(route) {
+  switch (route.name) {
+    case "search":
+      return `#/busca?q=${encodeURIComponent(route.query || "")}`;
+    case "list":
+      return "#/minha-lista";
+    case "profile":
+      return "#/perfil";
+    case "stats":
+      return "#/estatisticas";
+    case "detail":
+      return `#/anime/${encodeURIComponent(route.animeId)}`;
+    case "season": {
+      const slug = `${SEASON_SLUG_BY_KEY[route.seasonKey] || "inverno"}-${route.seasonYear}`;
+      const params = new URLSearchParams();
+      if (route.format && route.format !== "all") params.set("formato", route.format);
+      if (route.sort && route.sort !== "popularidade") params.set("ordem", route.sort);
+      const qs = params.toString();
+      return `#/temporada/${slug}${qs ? `?${qs}` : ""}`;
+    }
+    default:
+      return "#/";
+  }
+}
+// ROUTER_PURE_END
+
+let lastRouteHash = "#/";
+let pendingScrollRestore = null;
+let pendingScrollTimer = null;
+
+function applyPendingScroll() {
+  if (pendingScrollRestore === null) return;
+  const y = pendingScrollRestore;
+  requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "instant" }));
+  // Conteúdo assíncrono (busca/temporada/detalhes) pode chamar
+  // de novo quando terminar de carregar; depois disso, limpa
+  // para não brigar com a rolagem da pessoa.
+  clearTimeout(pendingScrollTimer);
+  pendingScrollTimer = setTimeout(() => { pendingScrollRestore = null; }, 1500);
+}
+
+function saveScrollToState() {
+  const state = history.state;
+  if (state?.animstar && !state.modal) {
+    history.replaceState({ ...state, scrollY: window.scrollY }, "", window.location.hash || "#/");
+  }
+}
+
+function setNavActive(viewName) {
+  const map = { home: "nav-home", season: "nav-season", stats: "nav-stats" };
+  ["nav-home", "nav-season", "nav-stats"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle("is-active", map[viewName] === id);
+  });
+}
+
+const AUTH_VIEWS = ["list", "profile", "stats"];
+
+/* Desenha a tela de uma rota (sem mexer no histórico). */
+function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
+  lastRouteHash = routeHash(route);
+  pendingScrollRestore = restoreScrollY;
+  setNavActive(route.name);
+
+  if (AUTH_VIEWS.includes(route.name) && !currentUser()) {
+    if (session?.access_token) {
+      // Link direto com sessão ainda restaurando: mostra a tela
+      // com aviso de carregando; restoreSession redesenha depois.
+      hideAllViews();
+      currentView = route.name;
+      detailState = null;
+      const sectionId = { list: "minha-lista", profile: "perfil", stats: "estatisticas" }[route.name];
+      document.getElementById(sectionId).hidden = false;
+      const stateId = { list: "minha-lista-state", stats: "estatisticas-state" }[route.name];
+      if (stateId) setLoading(document.getElementById(stateId), MEDIA_TYPES.anime);
+      updateHelpButton();
+      return;
+    }
+    // Sem login: volta para a home (trocando este passo) e
+    // convida a entrar; depois do login, continua para a tela.
+    history.replaceState(
+      { animstar: true, depth: history.state?.depth || 0, scrollY: 0 },
+      "", "#/"
+    );
+    lastRouteHash = "#/";
+    setNavActive("home");
+    showHomeView(false);
+    if (route.name === "list") pendingOpenList = true;
+    if (route.name === "profile") pendingOpenProfile = true;
+    if (route.name === "stats") pendingOpenStats = true;
+    openAuthModal("login", "Entre ou crie sua conta grátis para ver esta tela.");
+    return;
+  }
+
+  switch (route.name) {
+    case "search":
+      if (route.query) showSearchResults(route.query, { scroll });
+      else showHomeView(scroll);
+      break;
+    case "list":
+      showMyListView({ scroll });
+      break;
+    case "profile":
+      showProfileView({ scroll });
+      break;
+    case "stats":
+      showStatsView({ scroll });
+      break;
+    case "detail": {
+      const known = detailSnapshots.get(String(route.animeId));
+      const saved = [...myItems.values()].find(
+        (item) => String(item.external_id) === String(route.animeId)
+      );
+      const snapshot = known?.snapshot || (saved
+        ? snapshotFromListItem(saved)
+        : {
+            externalId: String(route.animeId),
+            title: "Carregando anime…",
+            poster: null,
+            posterCandidates: [],
+            totalEpisodes: null,
+            episodeDurationMinutes: null,
+          });
+      showDetailView(snapshot, known?.mediaType || MEDIA_TYPES.anime, { scroll });
+      break;
+    }
+    case "season":
+      showSeasonView(seasonFromKeyYear(route.seasonKey, route.seasonYear), {
+        format: route.format || "all",
+        sort: route.sort || "popularidade",
+        scroll,
+      });
+      break;
+    default:
+      showHomeView(scroll);
+  }
+  updateHelpButton();
+  if (restoreScrollY !== null) applyPendingScroll();
+}
+
+/* Navega para uma rota criando um passo novo no histórico
+   (ou trocando o passo atual, com replace). */
+function navigateTo(route, { replace = false } = {}) {
+  const hash = routeHash(route);
+  const state = history.state || {};
+  if (activeModal) {
+    // Um modal aberto ocupa o passo atual: a tela nova herda
+    // esse passo (ex.: login → Minha lista), sem duplicar.
+    const name = activeModal;
+    activeModal = null;
+    document.getElementById(MODAL_IDS[name]).hidden = true;
+    history.replaceState(
+      { animstar: true, depth: state.depth || 1, scrollY: 0 }, "", hash
+    );
+    renderRoute(route, { scroll: true });
+    return;
+  }
+  if (hash === lastRouteHash && !replace) {
+    renderRoute(route, { scroll: true }); // mesma tela: só redesenha
+    return;
+  }
+  saveScrollToState();
+  if (replace) {
+    history.replaceState(
+      { animstar: true, depth: state.depth || 0, scrollY: 0 }, "", hash
+    );
+  } else {
+    history.pushState(
+      { animstar: true, depth: (state.depth || 0) + 1, scrollY: 0 }, "", hash
+    );
+  }
+  renderRoute(route, { scroll: true });
+}
+
+/* Botões "Voltar" internos: mesmo comportamento do voltar
+   do aparelho. Sem passo anterior, vai para a home. */
+function goBackOrHome() {
+  if ((history.state?.depth || 0) > 0) {
+    history.back();
+  } else {
+    navigateTo({ name: "home" }, { replace: true });
+  }
+}
+
+/* Sessão não restaurou e a tela atual pede login. */
+function handleAuthRouteWithoutUser() {
+  if (AUTH_VIEWS.includes(currentView) && !currentUser()) {
+    const route = { name: currentView };
+    history.replaceState(
+      { animstar: true, depth: history.state?.depth || 0, scrollY: 0 },
+      "", "#/"
+    );
+    lastRouteHash = "#/";
+    setNavActive("home");
+    showHomeView(false);
+    if (route.name === "list") pendingOpenList = true;
+    if (route.name === "profile") pendingOpenProfile = true;
+    if (route.name === "stats") pendingOpenStats = true;
+    openAuthModal("login", "Entre ou crie sua conta grátis para ver esta tela.");
+  }
+}
+
+function initRoute() {
+  const route = parseRoute(window.location.hash);
+  if (route.name === "home") {
+    history.replaceState({ animstar: true, depth: 0, scrollY: 0 }, "", "#/");
+    renderRoute(route, { scroll: false });
+    window.scrollTo({ top: 0, behavior: "instant" });
+  } else {
+    // Link direto para uma tela: coloca a home embaixo dela,
+    // para o voltar cair na home (e só depois sair do site).
+    history.replaceState({ animstar: true, depth: 0, scrollY: 0 }, "", "#/");
+    history.pushState({ animstar: true, depth: 1, scrollY: 0 }, "", routeHash(route));
+    renderRoute(route, { scroll: true });
+  }
+}
+
+function setupRouter() {
+  if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+
+  window.addEventListener("popstate", () => {
+    if (suppressNextPop) {
+      suppressNextPop = false;
+      return;
+    }
+    const state = history.state || {};
+    if (activeModal && !state.modal) {
+      // Voltar com modal aberto: fecha só o modal.
+      const name = activeModal;
+      activeModal = null;
+      document.getElementById(MODAL_IDS[name]).hidden = true;
+      if (name === "status") pickerTarget = null;
+      if (name === "help") returnHelpFocus();
+      return;
+    }
+    if (state.modal) {
+      // Avançar de volta para o passo de um modal.
+      activeModal = state.modal;
+      showModalUI(state.modal);
+      return;
+    }
+    renderRoute(parseRoute(window.location.hash), {
+      scroll: false,
+      restoreScrollY: state.scrollY || 0,
     });
   });
+
+  window.addEventListener("hashchange", () => {
+    if (window.location.hash.includes("access_token")) {
+      // Retorno do link de e-mail na mesma aba.
+      captureSessionFromHash();
+      lastRouteHash = "#/";
+      setNavActive("home");
+      showHomeView(false);
+      restoreSession().catch(() => {});
+      return;
+    }
+    if (window.location.hash === lastRouteHash) return; // popstate já cuidou
+    if (activeModal) return;
+    // Endereço editado na mão ou link de âncora: vira uma tela.
+    const route = parseRoute(window.location.hash);
+    history.replaceState(
+      { animstar: true, depth: (history.state?.depth || 0) + 1, scrollY: 0 },
+      "", routeHash(route)
+    );
+    renderRoute(route, { scroll: true });
+  });
+
+  let scrollTimer = null;
+  window.addEventListener("scroll", () => {
+    if (activeModal) return;
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(saveScrollToState, 200);
+  }, { passive: true });
+}
+
+/* ---------- Modais como passo do histórico ---------- */
+const MODAL_IDS = { auth: "auth-modal", status: "status-modal", help: "help-modal" };
+let activeModal = null;
+let suppressNextPop = false;
+
+function showModalUI(name) {
+  Object.entries(MODAL_IDS).forEach(([key, id]) => {
+    document.getElementById(id).hidden = key !== name;
+  });
+}
+
+function openModal(name) {
+  if (activeModal === name) {
+    showModalUI(name);
+    return;
+  }
+  const state = history.state || {};
+  if (activeModal) {
+    // Troca de modal (login → status): mesmo passo, novo modal.
+    history.replaceState(
+      { ...state, animstar: true, modal: name },
+      "", window.location.hash || "#/"
+    );
+  } else {
+    saveScrollToState();
+    history.pushState(
+      {
+        animstar: true,
+        depth: (state.depth || 0) + 1,
+        scrollY: window.scrollY,
+        modal: name,
+      },
+      "", window.location.hash || "#/"
+    );
+  }
+  activeModal = name;
+  showModalUI(name);
+}
+
+function closeModal(name) {
+  if (activeModal !== name) return;
+  activeModal = null;
+  document.getElementById(MODAL_IDS[name]).hidden = true;
+  if (history.state?.modal === name) {
+    // Consome o passo do modal sem redesenhar a tela.
+    suppressNextPop = true;
+    setTimeout(() => { suppressNextPop = false; }, 800);
+    history.back();
+  }
+}
+
+/* ---------- Ajuda contextual "?" ---------- */
+const HELP_CONTENT = {
+  stats: {
+    title: "Como funcionam as Estatísticas",
+    items: [
+      ["O que conta em cada período",
+        "Quando você avança de 1 a 3 episódios de uma vez, esse tempo conta no dia em que você marcou. É assim que Hoje, Semana (segunda a domingo), Mês e Ano são calculados."],
+      ["Marquei a temporada inteira e não contou no Hoje. Por quê?",
+        "Porque o sistema registra quando você marca. Se você marcar 12 episódios de uma vez, não dá para saber em quais dias assistiu — então esse tempo entra como registro “em bloco” e, sem datas, aparece só no Total geral, como “sem data”."],
+      ["Como fazer o bloco cair nos dias certos",
+        "Na Minha lista (em “+ mais informações”) ou na página do anime, informe “Comecei em” e “Terminei em”. O tempo do bloco é dividido igualmente entre esses dias e passa a contar nos períodos certos."],
+      ["Animes antigos, de antes desta função",
+        "Eles entram no Total geral pelo progresso atual, como tempo “sem data registrada”. O ANIMSTAR nunca inventa datas para eles — mas você pode informar o início e o fim para distribuir."],
+      ["O tempo é uma estimativa",
+        "Episódios vistos × duração média de cada episódio, como no MyAnimeList. Anime sem duração informada pela fonte fica fora da soma, com aviso na tela."],
+    ],
+  },
+  list: {
+    title: "Como funciona a Minha lista",
+    items: [
+      ["Card limpo, edição escondida",
+        "Toque em “+ mais informações” para mudar de pasta, episódio, nota, datas e remover. Toque de novo para recolher."],
+      ["Episódio digitável",
+        "Você pode escrever o número do episódio direto (ótimo para animes longos, tipo One Piece) e confirmar com Enter. Os botões − e + são atalhos de um em um. Ao lado aparece o total, quando a fonte informa."],
+      ["Pastas e filtros",
+        "Assistindo, Quero ver, Já assisti e Dropado. Os botões no topo filtram a lista por pasta. Marcar como “Já assisti” completa os episódios automaticamente."],
+      ["Datas de início e fim",
+        "Em “+ mais informações” dá para informar quando você começou e terminou cada anime. Isso ajuda as Estatísticas a colocarem o tempo nos períodos certos, principalmente quando você marca muitos episódios de uma vez."],
+      ["Voltar do celular",
+        "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
+    ],
+  },
+  detail: {
+    title: "Como funciona a página do anime",
+    items: [
+      ["Informações do anime",
+        "Lançamento, episódios, nota, criador, estúdio, gêneros e sinopse vêm da Kitsu. A sinopse ainda está em inglês, como publicada na fonte. Dado que a fonte não tem aparece como “Não informado”."],
+      ["Na minha lista",
+        "Aqui você adiciona o anime e muda pasta, episódio (dá para digitar o número), nota e datas de início/fim — tudo sincronizado com a Minha lista."],
+      ["Temporada anterior e próxima",
+        "Se o anime tiver outras temporadas, os botões “Temporada anterior” e “Próxima temporada” levam direto para a página delas, sem precisar pesquisar. Cada temporada é um item próprio na sua lista. Filmes, OVAs e histórias paralelas aparecem em “Relacionados”."],
+      ["Comentários e spoiler",
+        "Quem está logado pode comentar. Se o comentário tiver spoiler, marque a caixinha: ele aparece borrado e só revela quando a pessoa toca nele."],
+      ["Voltar",
+        "O botão Voltar e o voltar do celular retornam para onde você estava, mantendo sua posição na tela anterior."],
+    ],
+  },
+  profile: {
+    title: "Como funciona o perfil",
+    items: [
+      ["Foto, nome e @",
+        "Escolha uma foto (ela é recortada e comprimida no seu aparelho), um nome de exibição e um nome de usuário único. Depois toque em “Salvar alterações”."],
+      ["Estatísticas",
+        "O tempo assistido saiu do perfil e mora agora na tela de Estatísticas: Hoje, Semana, Mês, Ano e Total geral. Toque no botão azul para abrir."],
+      ["Pessoas online",
+        "O número de pessoas online conta todo mundo com o site aberto agora — logado ou visitante. Abas do mesmo navegador contam como uma pessoa só."],
+    ],
+  },
+  season: {
+    title: "Como funciona a temporada completa",
+    items: [
+      ["Todos os animes da temporada",
+        "Esta tela mostra todos os formatos cadastrados na Kitsu para a temporada: TV, filme, OVA, ONA, especial e música. Use “Carregar mais animes” até o fim da lista."],
+      ["Viajar entre temporadas",
+        "Use as setas Anterior/Próxima ou escolha a estação e o ano (ex.: inverno 2025, primavera 2022) e toque em Ir."],
+      ["Filtrar e ordenar",
+        "Dá para filtrar por formato e ordenar por popularidade, nota, nome ou estreia. O endereço da tela guarda a temporada, então dá para compartilhar o link."],
+    ],
+  },
+};
+
+function updateHelpButton() {
+  const fab = document.getElementById("help-fab");
+  if (!fab) return;
+  fab.hidden = !HELP_CONTENT[currentView];
+}
+
+function returnHelpFocus() {
+  const fab = document.getElementById("help-fab");
+  if (fab && !fab.hidden) fab.focus();
+}
+
+function openHelp() {
+  const content = HELP_CONTENT[currentView];
+  if (!content) return;
+  document.getElementById("help-title").textContent = content.title;
+  const box = document.getElementById("help-content");
+  box.replaceChildren();
+  content.items.forEach(([heading, text]) => {
+    const block = document.createElement("div");
+    const h = document.createElement("h3");
+    h.textContent = heading;
+    const p = document.createElement("p");
+    p.textContent = text;
+    block.append(h, p);
+    box.appendChild(block);
+  });
+  openModal("help");
+  setTimeout(() => document.getElementById("help-close").focus(), 50);
+}
+
+function closeHelp() {
+  closeModal("help");
+  returnHelpFocus();
+}
+
+function setupHelp() {
+  document.getElementById("help-fab").addEventListener("click", openHelp);
+  document.getElementById("help-close").addEventListener("click", closeHelp);
+  document.getElementById("help-ok").addEventListener("click", closeHelp);
+  document.getElementById("help-modal").addEventListener("click", (event) => {
+    if (event.target.id === "help-modal") closeHelp();
+  });
+}
+
+
+/* ============================================================
+   v8 — Pessoas online (Supabase Realtime Presence)
+   ============================================================
+   WebSocket direto no protocolo Phoenix (sem biblioteca e sem
+   tabela nova), conferido na documentação oficial do Supabase
+   (Realtime Protocol) e testado ao vivo com a chave publishable
+   em 17/12/2026: join em "realtime:animstar-online" com
+   config.presence.key, track via evento "presence", respostas
+   presence_state / presence_diff e heartbeat a cada 25s no
+   tópico "phoenix".
+   Conta todo mundo com o site aberto: logado pelo id da conta,
+   visitante por um id temporário guardado no aparelho — abas
+   do mesmo navegador usam a mesma chave e contam 1.
+   Presença é efêmera: nada é gravado no banco. Se o tempo real
+   falhar, o contador some sem quebrar nada. */
+
+// PRESENCE_PURE_START
+/* Aplica um presence_diff (joins/leaves) no estado, no nível
+   das "metas": se uma aba fecha mas outra do mesmo navegador
+   continua aberta, a chave continua contando. */
+function applyPresenceDiff(state, diff) {
+  const next = { ...state };
+  Object.entries(diff?.joins || {}).forEach(([key, value]) => {
+    const metas = [...(next[key]?.metas || [])];
+    (value?.metas || []).forEach((meta) => {
+      if (!metas.some((m) => m.phx_ref === meta.phx_ref)) metas.push(meta);
+    });
+    next[key] = { metas };
+  });
+  Object.entries(diff?.leaves || {}).forEach(([key, value]) => {
+    if (!next[key]) return;
+    const leftRefs = new Set((value?.metas || []).map((m) => m.phx_ref));
+    const metas = (next[key].metas || []).filter((m) => !leftRefs.has(m.phx_ref));
+    if (metas.length) next[key] = { metas };
+    else delete next[key];
+  });
+  return next;
+}
+// PRESENCE_PURE_END
+
+const PRESENCE_TOPIC = "realtime:animstar-online";
+const VISITOR_KEY = "animstar.visitor.v1";
+let presenceSocket = null;
+let presenceState = {};
+let presenceCount = null; // null = desconhecido (contador escondido)
+let presenceRef = 0;
+let presenceHeartbeat = null;
+let presenceReconnectTimer = null;
+let presenceBackoffMs = 1000;
+let presenceWanted = false;
+let presenceIdentity = null;
+let presenceGeneration = 0;
+
+function visitorId() {
+  try {
+    let id = localStorage.getItem(VISITOR_KEY);
+    if (!id) {
+      id = window.crypto?.randomUUID
+        ? window.crypto.randomUUID()
+        : `v-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+      localStorage.setItem(VISITOR_KEY, id);
+    }
+    return id;
+  } catch {
+    return "visitante-sem-storage";
+  }
+}
+
+function presenceKey() {
+  const user = currentUser();
+  return user ? `user:${user.id}` : `visitor:${visitorId()}`;
+}
+
+function updateOnlineUI() {
+  const text = presenceCount === null
+    ? ""
+    : presenceCount === 1
+      ? "✦ 1 pessoa online agora"
+      : `✦ ${presenceCount.toLocaleString("pt-BR")} pessoas online agora`;
+  ["online-count", "perfil-online"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = text;
+    el.hidden = presenceCount === null;
+  });
+}
+
+function presenceSend(socket, message) {
+  if (socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify(message));
+  }
+}
+
+function schedulePresenceReconnect() {
+  if (!presenceWanted) return;
+  clearTimeout(presenceReconnectTimer);
+  const delay = presenceBackoffMs + Math.random() * 500;
+  presenceBackoffMs = Math.min(presenceBackoffMs * 2, 30000);
+  presenceReconnectTimer = setTimeout(connectPresence, delay);
+}
+
+function closePresenceSocket() {
+  presenceGeneration += 1;
+  clearInterval(presenceHeartbeat);
+  presenceHeartbeat = null;
+  if (presenceSocket) {
+    const socket = presenceSocket;
+    presenceSocket = null;
+    socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+    try { socket.close(); } catch { /* já fechado */ }
+  }
+}
+
+async function connectPresence() {
+  if (!presenceWanted) return;
+  if (presenceSocket &&
+      (presenceSocket.readyState === WebSocket.OPEN ||
+       presenceSocket.readyState === WebSocket.CONNECTING) &&
+      presenceIdentity === presenceKey()) {
+    return;
+  }
+  closePresenceSocket();
+  const generation = presenceGeneration;
+  presenceIdentity = presenceKey();
+  // Token vencido derruba o join: renova antes, se der.
+  if (currentUser()) await ensureFreshSession().catch(() => false);
+  if (generation !== presenceGeneration || !presenceWanted) return;
+
+  const wsUrl =
+    `${SUPABASE_CONFIG.url.replace(/^http/, "ws")}/realtime/v1/websocket` +
+    `?apikey=${encodeURIComponent(SUPABASE_CONFIG.publishableKey)}&vsn=1.0.0`;
+  let socket;
+  try {
+    socket = new WebSocket(wsUrl);
+  } catch {
+    schedulePresenceReconnect();
+    return;
+  }
+  presenceSocket = socket;
+  const joinRef = String(++presenceRef);
+
+  socket.onopen = () => {
+    if (generation !== presenceGeneration) return;
+    presenceBackoffMs = 1000;
+    presenceSend(socket, {
+      topic: PRESENCE_TOPIC,
+      event: "phx_join",
+      payload: {
+        config: {
+          broadcast: { ack: false, self: false },
+          presence: { key: presenceIdentity, enabled: true },
+          postgres_changes: [],
+        },
+        access_token: session?.access_token || SUPABASE_CONFIG.publishableKey,
+      },
+      ref: joinRef,
+      join_ref: joinRef,
+    });
+    clearInterval(presenceHeartbeat);
+    presenceHeartbeat = setInterval(() => {
+      presenceSend(socket, {
+        topic: "phoenix",
+        event: "heartbeat",
+        payload: {},
+        ref: String(++presenceRef),
+      });
+    }, 25000);
+  };
+
+  socket.onmessage = (event) => {
+    if (generation !== presenceGeneration) return;
+    let message;
+    try { message = JSON.parse(event.data); } catch { return; }
+    if (message.event === "phx_reply" && message.ref === joinRef) {
+      if (message.payload?.status === "ok") {
+        presenceSend(socket, {
+          topic: PRESENCE_TOPIC,
+          event: "presence",
+          payload: {
+            type: "presence",
+            event: "track",
+            payload: {
+              online_at: new Date().toISOString(),
+              logged: Boolean(currentUser()),
+            },
+          },
+          ref: String(++presenceRef),
+          join_ref: joinRef,
+        });
+      } else {
+        // Join recusado (token, limite etc.): fecha e tenta
+        // de novo com espera crescente, sem travar a página.
+        try { socket.close(); } catch { /* idem */ }
+      }
+      return;
+    }
+    if (message.topic !== PRESENCE_TOPIC) return;
+    if (message.event === "presence_state") {
+      presenceState = message.payload || {};
+      presenceCount = Object.keys(presenceState).length;
+      updateOnlineUI();
+    } else if (message.event === "presence_diff") {
+      presenceState = applyPresenceDiff(presenceState, message.payload);
+      presenceCount = Object.keys(presenceState).length;
+      updateOnlineUI();
+    } else if (message.event === "phx_error" || message.event === "phx_close") {
+      try { socket.close(); } catch { /* idem */ }
+    }
+  };
+
+  socket.onerror = () => {
+    try { socket.close(); } catch { /* idem */ }
+  };
+  socket.onclose = () => {
+    if (generation !== presenceGeneration) return;
+    clearInterval(presenceHeartbeat);
+    presenceHeartbeat = null;
+    if (presenceSocket === socket) presenceSocket = null;
+    presenceCount = null;
+    updateOnlineUI();
+    schedulePresenceReconnect();
+  };
+}
+
+function startPresence() {
+  presenceWanted = true;
+  connectPresence();
+}
+
+/* Entrou/saiu da conta: reentra no canal com a nova identidade. */
+function restartPresence() {
+  presenceWanted = true;
+  closePresenceSocket();
+  presenceState = {};
+  presenceCount = null;
+  updateOnlineUI();
+  clearTimeout(presenceReconnectTimer);
+  // Uma respirada para o servidor derrubar a presença antiga
+  // antes de a nova entrar (não contar a pessoa duas vezes).
+  presenceReconnectTimer = setTimeout(connectPresence, 350);
+}
+
+function setupPresence() {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || !presenceWanted) return;
+    if (!presenceSocket || presenceSocket.readyState === WebSocket.CLOSED) {
+      clearTimeout(presenceReconnectTimer);
+      presenceBackoffMs = 1000;
+      connectPresence();
+    } else if (presenceSocket.readyState === WebSocket.OPEN) {
+      presenceSend(presenceSocket, {
+        topic: "phoenix",
+        event: "heartbeat",
+        payload: {},
+        ref: String(++presenceRef),
+      });
+    }
+  });
+  window.addEventListener("beforeunload", () => {
+    presenceWanted = false;
+    closePresenceSocket();
+  });
+}
+
+
+/* ============================================================
+   v8 — Estatísticas e registro de atividade
+   ============================================================
+   Regras (também na ajuda "?" e no README):
+   - Avanço de 1 a 3 episódios numa ação conta no dia em que
+     foi marcado (registro "progress").
+   - Salto de 4+ episódios de uma vez (inclui adicionar já como
+     "Já assisti" ou completar) NÃO conta como hoje: vira
+     registro "em bloco" (bulk). Com datas de início/fim da obra
+     informadas, o tempo do bloco se distribui igualmente pelos
+     dias entre início e fim (inclusive); sem datas, conta só
+     no Total geral, como "sem data".
+   - Corrigir episódio para baixo reduz primeiro os registros
+     mais recentes daquele item.
+   - Item antigo, sem registro de atividade: entra no Total
+     geral pelo progresso atual × duração; a diferença aparece
+     como tempo "sem data registrada". Nunca inventamos datas.
+   - Semana = segunda a domingo.
+   Os registros vivem na tabela watch_activity (SQL v3). Antes
+   de rodar o SQL, tudo continua salvando e as Estatísticas
+   mostram um aviso amigável com o Total geral da lista. */
+
+// STATS_PURE_START
+function localDateKey(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function parseDateKey(key) {
+  const match = String(key || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  if (
+    date.getFullYear() !== Number(match[1]) ||
+    date.getMonth() !== Number(match[2]) - 1 ||
+    date.getDate() !== Number(match[3])
+  ) return null;
+  return date;
+}
+
+function addDaysToKey(key, days) {
+  const date = parseDateKey(key);
+  if (!date) return null;
+  date.setDate(date.getDate() + days);
+  return localDateKey(date);
+}
+
+function diffDateKeys(startKey, endKey) {
+  const start = parseDateKey(startKey);
+  const end = parseDateKey(endKey);
+  if (!start || !end) return null;
+  return Math.round((end - start) / 86400000);
+}
+
+/* Períodos de hoje/semana/mês/ano como intervalos de datas
+   locais inclusivos. Semana começa na segunda-feira. */
+function periodRanges(now = new Date()) {
+  const today = localDateKey(now);
+  const mondayOffset = (now.getDay() + 6) % 7; // seg=0 ... dom=6
+  const weekStart = addDaysToKey(today, -mondayOffset);
+  const monthStart = localDateKey(new Date(now.getFullYear(), now.getMonth(), 1));
+  const monthEnd = localDateKey(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+  return {
+    today: { start: today, end: today },
+    week: { start: weekStart, end: addDaysToKey(weekStart, 6) },
+    month: { start: monthStart, end: monthEnd },
+    year: { start: `${now.getFullYear()}-01-01`, end: `${now.getFullYear()}-12-31` },
+  };
+}
+
+function classifyEpisodeDelta(delta) {
+  if (!delta) return null;
+  if (delta < 0) return "down";
+  return delta <= 3 ? "progress" : "bulk";
+}
+
+/* Distribui os minutos de um bloco igualmente pelos dias
+   entre início e fim (inclusive). Sem datas válidas, tudo
+   vira "sem data" (undated). */
+function distributeBulkMinutes(minutes, startKey, endKey) {
+  const total = Number(minutes) || 0;
+  const days = diffDateKeys(startKey, endKey);
+  if (days === null || days < 0) return { byDate: {}, undated: total };
+  const perDay = total / (days + 1);
+  const byDate = {};
+  for (let i = 0; i <= days; i += 1) {
+    byDate[addDaysToKey(startKey, i)] = perDay;
+  }
+  return { byDate, undated: 0 };
+}
+
+/* Calcula as estatísticas a partir de itens normalizados
+   { key, watched, durationMinutes, status, rating } e
+   registros { key, episodes_delta, minutes, kind,
+   activity_date, period_start, period_end }. */
+function computeWatchStats(items, activities, now = new Date()) {
+  const ranges = periodRanges(now);
+  const byDate = {};
+  let undated = 0;
+  let total = 0;
+  let unknownDurationItems = 0;
+  let totalEpisodes = 0;
+  let ratedCount = 0;
+  let ratingSum = 0;
+  const byStatus = {};
+
+  const activitiesByKey = new Map();
+  (activities || []).forEach((row) => {
+    if (!activitiesByKey.has(row.key)) activitiesByKey.set(row.key, []);
+    activitiesByKey.get(row.key).push(row);
+  });
+
+  (items || []).forEach((item) => {
+    byStatus[item.status] = (byStatus[item.status] || 0) + 1;
+    totalEpisodes += item.watched || 0;
+    if (item.rating !== null && item.rating !== undefined) {
+      ratedCount += 1;
+      ratingSum += Number(item.rating);
+    }
+    const rows = activitiesByKey.get(item.key) || [];
+    const rowMinutes = (row) => {
+      if (row.minutes !== null && row.minutes !== undefined) return Number(row.minutes) || 0;
+      return item.durationMinutes ? (row.episodes_delta || 0) * item.durationMinutes : 0;
+    };
+    const activityMinutes = rows.reduce((sum, row) => sum + rowMinutes(row), 0);
+    const itemTotal = item.durationMinutes
+      ? (item.watched || 0) * item.durationMinutes
+      : null;
+    if (itemTotal === null && (item.watched || 0) > 0) unknownDurationItems += 1;
+
+    // Total geral: progresso atual × duração. Se a duração é
+    // desconhecida mas há registros com minutos, eles contam.
+    const contribution = itemTotal === null ? activityMinutes : itemTotal;
+    total += contribution;
+
+    // Se os registros somam mais que o progresso atual (ex.:
+    // duração média mudou), escala proporcionalmente para os
+    // períodos nunca passarem do total.
+    const scale = activityMinutes > 0 && contribution < activityMinutes
+      ? contribution / activityMinutes
+      : 1;
+    let datedOrUndatedFromRows = 0;
+    rows.forEach((row) => {
+      const minutes = rowMinutes(row) * scale;
+      datedOrUndatedFromRows += minutes;
+      if (row.kind === "bulk") {
+        const spread = distributeBulkMinutes(minutes, row.period_start, row.period_end);
+        Object.entries(spread.byDate).forEach(([date, value]) => {
+          byDate[date] = (byDate[date] || 0) + value;
+        });
+        undated += spread.undated;
+      } else if (row.activity_date) {
+        byDate[row.activity_date] = (byDate[row.activity_date] || 0) + minutes;
+      } else {
+        undated += minutes;
+      }
+    });
+    // Diferença sem registro (item antigo): só Total, sem data.
+    undated += Math.max(0, contribution - datedOrUndatedFromRows);
+  });
+
+  const sumRange = ({ start, end }) => Object.entries(byDate)
+    .filter(([date]) => date >= start && date <= end)
+    .reduce((sum, [, value]) => sum + value, 0);
+
+  return {
+    today: Math.max(0, sumRange(ranges.today)),
+    week: Math.max(0, sumRange(ranges.week)),
+    month: Math.max(0, sumRange(ranges.month)),
+    year: Math.max(0, sumRange(ranges.year)),
+    total,
+    undated,
+    unknownDurationItems,
+    totalEpisodes,
+    ratedCount,
+    averageRating: ratedCount ? ratingSum / ratedCount : null,
+    byStatus,
+    ranges,
+  };
+}
+// STATS_PURE_END
+
+/* ---------- Registro de atividade (watch_activity) ---------- */
+async function fetchActivities(force = false) {
+  if (myActivities && !force) return myActivities;
+  if (activityTableAvailable === false) return null;
+  try {
+    const rows = await restFetch(
+      "/rest/v1/watch_activity?select=*&order=created_at.desc&limit=10000"
+    );
+    myActivities = Array.isArray(rows) ? rows : [];
+    activityTableAvailable = true;
+    return myActivities;
+  } catch (error) {
+    if (isMissingTableError(error)) {
+      activityTableAvailable = false;
+      return null;
+    }
+    if (myActivities) return myActivities;
+    throw error;
+  }
+}
+
+async function fetchItemActivities(item) {
+  if (myActivities) {
+    return myActivities.filter((row) => row.list_item_id === item.id);
+  }
+  if (activityTableAvailable === false) return null;
+  try {
+    const rows = await restFetch(
+      `/rest/v1/watch_activity?select=*&list_item_id=eq.${item.id}&order=created_at.desc`
+    );
+    activityTableAvailable = true;
+    return Array.isArray(rows) ? rows : [];
+  } catch (error) {
+    if (isMissingTableError(error)) activityTableAvailable = false;
+    return null;
+  }
+}
+
+function activityPayload(item, episodes, kind) {
+  const duration = itemDurationMinutes(item);
+  const hasDates = Boolean(item.started_at && item.finished_at);
+  return {
+    user_id: currentUser().id,
+    list_item_id: item.id,
+    media_type: item.media_type,
+    source: item.source,
+    external_id: String(item.external_id),
+    title_snapshot: item.title_snapshot,
+    episodes_delta: episodes,
+    minutes: duration ? episodes * duration : null,
+    kind,
+    activity_date: localDateKey(new Date()),
+    period_start: kind === "bulk" && hasDates ? item.started_at : null,
+    period_end: kind === "bulk" && hasDates ? item.finished_at : null,
+  };
+}
+
+/* Registra um avanço (ou correção) de episódios. Best-effort:
+   nunca quebra o salvamento do item. */
+async function recordEpisodeDelta(item, delta) {
+  if (!currentUser() || !item?.id || !delta) return;
+  if (activityTableAvailable === false) {
+    maybeBulkToast(item, delta);
+    return;
+  }
+  if (delta < 0) {
+    await reduceActivity(item, -delta).catch(() => {});
+    return;
+  }
+  await ensureItemDurations([item]).catch(() => {});
+  const kind = classifyEpisodeDelta(delta);
+  try {
+    const rows = await restFetch("/rest/v1/watch_activity", {
+      method: "POST",
+      body: activityPayload(item, delta, kind),
+      prefer: "return=representation",
+    });
+    activityTableAvailable = true;
+    if (myActivities && Array.isArray(rows) && rows[0]) myActivities.unshift(rows[0]);
+  } catch (error) {
+    if (isMissingTableError(error)) activityTableAvailable = false;
+    else console.warn("ANIMSTAR: não registrei a atividade", error);
+  }
+  maybeBulkToast(item, delta);
+}
+
+/* Salto grande: avisa e já deixa as datas à mão. */
+function maybeBulkToast(item, delta) {
+  if (classifyEpisodeDelta(delta) !== "bulk") return;
+  const key = itemKey(item.media_type, item.source, item.external_id);
+  expandedItems.add(key);
+  if (currentView === "list") renderMyList();
+  if (detailState) renderDetailListArea();
+  if (item.started_at && item.finished_at) {
+    showToast(
+      `✦ ${delta} episódios registrados em bloco, distribuídos entre as datas que você informou. Veja em Estatísticas.`
+    );
+  } else {
+    showToast(
+      `✦ Você marcou ${delta} episódios de uma vez. Isso não conta como “hoje” nas Estatísticas — informe “Comecei em” e “Terminei em” em “+ mais informações” para distribuir o tempo.`
+    );
+  }
+}
+
+/* Correção para baixo: reduz os registros mais recentes. */
+async function reduceActivity(item, episodesToReduce) {
+  const rows = await fetchItemActivities(item);
+  if (!rows) return;
+  let remaining = episodesToReduce;
+  for (const row of rows) {
+    if (remaining <= 0) break;
+    if (row.episodes_delta <= remaining) {
+      remaining -= row.episodes_delta;
+      await restFetch(`/rest/v1/watch_activity?id=eq.${row.id}`, { method: "DELETE" });
+      if (myActivities) myActivities = myActivities.filter((r) => r.id !== row.id);
+    } else {
+      const nextEpisodes = row.episodes_delta - remaining;
+      const patch = { episodes_delta: nextEpisodes };
+      if (row.minutes !== null && row.minutes !== undefined) {
+        patch.minutes = Number(row.minutes) * (nextEpisodes / row.episodes_delta);
+      }
+      remaining = 0;
+      await restFetch(`/rest/v1/watch_activity?id=eq.${row.id}`, {
+        method: "PATCH",
+        body: patch,
+      });
+      Object.assign(row, patch);
+    }
+  }
+}
+
+/* Datas da obra mudaram: aplica aos registros em bloco.
+   Item antigo sem bloco, mas com progresso e datas novas:
+   cria o bloco do que faltava (datas informadas pela pessoa,
+   nunca inventadas). */
+async function syncBulkDates(item) {
+  if (!currentUser() || !item?.id || activityTableAvailable === false) return;
+  const rows = await fetchItemActivities(item);
+  if (!rows) return;
+  const hasDates = Boolean(item.started_at && item.finished_at);
+  const bulkRows = rows.filter((row) => row.kind === "bulk");
+  for (const row of bulkRows) {
+    const periodStart = hasDates ? item.started_at : null;
+    const periodEnd = hasDates ? item.finished_at : null;
+    if (row.period_start === periodStart && row.period_end === periodEnd) continue;
+    await restFetch(`/rest/v1/watch_activity?id=eq.${row.id}`, {
+      method: "PATCH",
+      body: { period_start: periodStart, period_end: periodEnd },
+    });
+    row.period_start = periodStart;
+    row.period_end = periodEnd;
+  }
+  if (hasDates && !bulkRows.length) {
+    const recorded = rows.reduce((sum, row) => sum + (row.episodes_delta || 0), 0);
+    const remainder = episodesWatched(item) - recorded;
+    if (remainder > 0) {
+      await ensureItemDurations([item]).catch(() => {});
+      const created = await restFetch("/rest/v1/watch_activity", {
+        method: "POST",
+        body: activityPayload(item, remainder, "bulk"),
+        prefer: "return=representation",
+      });
+      if (myActivities && Array.isArray(created) && created[0]) {
+        myActivities.unshift(created[0]);
+      }
+    }
+  }
+}
+
+/* ---------- Tela de Estatísticas ---------- */
+function openStats() {
+  if (!currentUser()) {
+    pendingOpenStats = true;
+    openAuthModal("login", "Entre ou crie sua conta grátis para ver suas estatísticas.");
+    return;
+  }
+  navigateTo({ name: "stats" });
+}
+
+function showStatsView({ scroll = true } = {}) {
+  hideAllViews();
+  currentView = "stats";
+  detailState = null;
+  const section = document.getElementById("estatisticas");
+  section.hidden = false;
+  updateHelpButton();
+  if (scroll) section.scrollIntoView({ behavior: "smooth" });
+  renderStats();
+}
+
+function setupStats() {
+  document.getElementById("estatisticas-voltar")
+    .addEventListener("click", () => goBackOrHome());
+}
+
+function formatDateKeyShort(key) {
+  const date = parseDateKey(key);
+  if (!date) return key;
+  return new Intl.DateTimeFormat("pt-BR", { day: "numeric", month: "short" }).format(date);
+}
+
+let statsToken = 0;
+async function renderStats() {
+  const content = document.getElementById("estatisticas-conteudo");
+  const state = document.getElementById("estatisticas-state");
+  if (!content || !currentUser()) return;
+  const token = ++statsToken;
+  if (!myItemsLoaded) {
+    content.replaceChildren();
+    setLoading(state, MEDIA_TYPES.anime);
+  }
+  try {
+    if (!myItemsLoaded) await loadMyItems();
+  } catch {
+    if (token !== statsToken || currentView !== "stats") return;
+    state.replaceChildren();
+    setError(state, () => renderStats(), MEDIA_TYPES.anime);
+    return;
+  }
+  const all = [...myItems.values()];
+  await ensureItemDurations(all).catch(() => {});
+  let activities = [];
+  let tableMissing = false;
+  let activityError = false;
+  try {
+    const rows = await fetchActivities(true);
+    if (rows === null) tableMissing = true;
+    else activities = rows;
+  } catch {
+    activityError = true;
+  }
+  if (token !== statsToken || currentView !== "stats") return;
+  state.replaceChildren();
+
+  const stats = computeWatchStats(
+    all.map((item) => ({
+      key: item.id,
+      watched: episodesWatched(item),
+      durationMinutes: itemDurationMinutes(item),
+      status: item.status,
+      rating: item.rating,
+    })),
+    activities.map((row) => ({
+      key: row.list_item_id,
+      episodes_delta: row.episodes_delta,
+      minutes: row.minutes,
+      kind: row.kind,
+      activity_date: row.activity_date,
+      period_start: row.period_start,
+      period_end: row.period_end,
+    })),
+    new Date()
+  );
+
+  content.replaceChildren();
+  const now = new Date();
+  const monthName = new Intl.DateTimeFormat("pt-BR", { month: "long" }).format(now);
+  const periodValue = (minutes) => (tableMissing ? "—" : formatWatchTime(minutes));
+  const cards = [
+    ["Hoje", periodValue(stats.today), formatDateKeyShort(stats.ranges.today.start)],
+    ["Semana", periodValue(stats.week),
+      `segunda a domingo · ${formatDateKeyShort(stats.ranges.week.start)} a ${formatDateKeyShort(stats.ranges.week.end)}`],
+    ["Mês", periodValue(stats.month), `${monthName} de ${now.getFullYear()}`],
+    ["Ano", periodValue(stats.year), String(now.getFullYear())],
+    ["Total geral", formatWatchTime(stats.total),
+      `${stats.totalEpisodes.toLocaleString("pt-BR")} ${stats.totalEpisodes === 1 ? "episódio visto" : "episódios vistos"}`],
+  ];
+  const cardsBox = document.createElement("div");
+  cardsBox.className = "stats-cards";
+  cards.forEach(([label, value, hint], index) => {
+    const card = document.createElement("div");
+    card.className = `stats-card${index === cards.length - 1 ? " stats-card--total" : ""}`;
+    const labelEl = document.createElement("p");
+    labelEl.className = "stats-card__label";
+    labelEl.textContent = label;
+    const valueEl = document.createElement("p");
+    valueEl.className = "stats-card__value";
+    valueEl.textContent = value;
+    const hintEl = document.createElement("p");
+    hintEl.className = "stats-card__hint";
+    hintEl.textContent = hint;
+    card.append(labelEl, valueEl, hintEl);
+    cardsBox.appendChild(card);
+  });
+  content.appendChild(cardsBox);
+
+  const notes = [];
+  if (tableMissing) {
+    notes.push(
+      "✦ Quase lá! As estatísticas por período estão prontas no site, mas falta rodar a atualização do banco (arquivo supabase-schema-v3.sql) no Supabase. Enquanto isso, o Total geral já aparece calculado da sua lista."
+    );
+  } else if (activityError) {
+    notes.push(
+      "Não consegui carregar o registro de atividade agora (internet?). O Total geral abaixo veio da sua lista; tente abrir as Estatísticas de novo em instantes."
+    );
+  } else if (stats.undated >= 0.5) {
+    notes.push(
+      `Sem data registrada: ${formatWatchTime(stats.undated)} — esse tempo entra só no Total geral. ` +
+      "Para distribuir, informe “Comecei em” e “Terminei em” no anime (em “+ mais informações”). Toque no “?” para entender."
+    );
+  }
+  if (stats.unknownDurationItems > 0) {
+    notes.push(
+      `${stats.unknownDurationItems} ${stats.unknownDurationItems === 1 ? "anime ficou" : "animes ficaram"} fora da soma de tempo porque a fonte não informa a duração do episódio.`
+    );
+  }
+  if (!all.length) {
+    notes.push("Sua lista ainda está vazia — adicione um anime e marque episódios para as estatísticas ganharem vida. ✦");
+  }
+  notes.forEach((text) => {
+    const note = document.createElement("p");
+    note.className = "stats-note";
+    note.textContent = text;
+    content.appendChild(note);
+  });
+
+  // Extras: animes por pasta, episódios e nota média.
+  const extras = document.createElement("div");
+  extras.className = "stats-extras";
+  const byStatusBox = document.createElement("div");
+  byStatusBox.className = "stats-box";
+  const byStatusTitle = document.createElement("h3");
+  byStatusTitle.className = "stats-box__title";
+  byStatusTitle.textContent = "Animes por pasta";
+  byStatusBox.appendChild(byStatusTitle);
+  Object.entries(STATUS_LABELS).forEach(([status, label]) => {
+    const line = document.createElement("p");
+    line.className = "stats-box__line";
+    const strong = document.createElement("strong");
+    strong.textContent = String(stats.byStatus[status] || 0);
+    line.append(`${label}: `, strong);
+    byStatusBox.appendChild(line);
+  });
+  const summaryBox = document.createElement("div");
+  summaryBox.className = "stats-box";
+  const summaryTitle = document.createElement("h3");
+  summaryTitle.className = "stats-box__title";
+  summaryTitle.textContent = "Resumo da constelação";
+  summaryBox.appendChild(summaryTitle);
+  const summaryLines = [
+    ["Animes na lista", String(all.length)],
+    ["Episódios vistos", stats.totalEpisodes.toLocaleString("pt-BR")],
+    ["Nota média", stats.averageRating === null
+      ? "sem notas ainda"
+      : `★ ${stats.averageRating.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} (${stats.ratedCount} ${stats.ratedCount === 1 ? "anime avaliado" : "animes avaliados"})`],
+  ];
+  summaryLines.forEach(([label, value]) => {
+    const line = document.createElement("p");
+    line.className = "stats-box__line";
+    const strong = document.createElement("strong");
+    strong.textContent = value;
+    line.append(`${label}: `, strong);
+    summaryBox.appendChild(line);
+  });
+  extras.append(byStatusBox, summaryBox);
+  content.appendChild(extras);
+
+  // Tempo por anime (o bloco que morava no perfil).
+  const watchBox = document.createElement("div");
+  watchBox.className = "watch-time stats-watch";
+  content.appendChild(watchBox);
+  renderWatchTime(watchBox);
+  applyPendingScroll();
 }
 
 /* ---------- Início ---------- */
@@ -2898,6 +4608,21 @@ function init() {
   setupProfile();
   setupDetail();
   setupSeasonArchive();
+  setupStats();
+  setupHelp();
+  setupPresence();
+  setupRouter();
+
+  // Pular para o conteúdo sem mexer no endereço (rota).
+  document.getElementById("skip-link").addEventListener("click", (event) => {
+    event.preventDefault();
+    document.getElementById("conteudo").focus();
+  });
+
+  // Sessão: captura o retorno do e-mail ANTES de ler a rota
+  // (#access_token não é uma tela), depois a sessão salva.
+  captureSessionFromHash();
+  if (!session) session = loadStoredSession();
   updateAuthUI();
 
   // Seções da página inicial do tipo ativo (hoje: temporadas de anime).
@@ -2914,6 +4639,14 @@ function init() {
     }
     loadSection({ ...section, mediaType });
   });
+
+  // Primeira tela conforme o endereço (link direto funciona:
+  // detalhes, temporada, busca, lista, perfil, estatísticas).
+  initRoute();
+
+  // Se a restauração da sessão demorar, o contador online
+  // começa como visitante e troca de identidade depois.
+  setTimeout(() => startPresence(), 4000);
 
   // Restaura a sessão salva (se houver) e carrega a lista do usuário.
   restoreSession().catch((error) =>

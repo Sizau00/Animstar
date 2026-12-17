@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
+  <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
 
   <!-- Céu estrelado decorativo (gerado em parte pelo CSS, parte pelo JS) -->
   <div class="sky" aria-hidden="true">
@@ -20,14 +20,15 @@
   </div>
 
   <header class="topbar">
-    <a class="logo" id="logo-home" href="#inicio" aria-label="ANIMSTAR — voltar para a página inicial">
+    <a class="logo" id="logo-home" href="#/" aria-label="ANIMSTAR — voltar para a página inicial">
       <span class="logo__star" aria-hidden="true">✦</span>
       <span class="logo__name">ANIM<em>STAR</em></span>
     </a>
 
     <nav class="nav" aria-label="Navegação principal">
-      <a href="#inicio" class="nav__link is-active" id="nav-home">Início</a>
-      <a href="#temporada" class="nav__link" id="nav-season">Temporada</a>
+      <a href="#/" class="nav__link is-active" id="nav-home">Início</a>
+      <a href="#/temporada" class="nav__link" id="nav-season">Temporada</a>
+      <a href="#/estatisticas" class="nav__link" id="nav-stats">Estatísticas</a>
     </nav>
 
     <div class="auth-area">
@@ -37,7 +38,7 @@
     </div>
   </header>
 
-  <main id="conteudo">
+  <main id="conteudo" tabindex="-1">
     <section class="hero" id="inicio">
       <p class="hero__eyebrow">Sua constelação de animes</p>
       <h1 class="hero__title">ANIM<em>STAR</em></h1>
@@ -86,6 +87,7 @@
       <div class="section__head">
         <h2 class="section__title" id="minha-lista-title">Minha lista</h2>
         <p class="section__season" id="minha-lista-count"></p>
+        <button type="button" class="btn btn--ghost btn--small" id="minha-lista-estatisticas">📊 Estatísticas</button>
       </div>
       <div class="list-filters" id="list-filters" role="group" aria-label="Filtrar por status">
         <button type="button" class="list-filter is-active" data-status-filter="all" aria-pressed="true">Todos</button>
@@ -122,9 +124,8 @@
         </div>
 
         <p class="profile-stats" id="perfil-stats"></p>
-
-        <!-- Tempo assistido: total + tempo em cada anime -->
-        <div class="watch-time" id="perfil-tempo" aria-live="polite"></div>
+        <p class="online-count online-count--profile" id="perfil-online" hidden></p>
+        <button type="button" class="btn btn--cyan profile-stats-btn" id="perfil-estatisticas">📊 Ver minhas estatísticas</button>
 
         <form id="perfil-form" novalidate>
           <div class="field">
@@ -156,6 +157,18 @@
         </form>
       </div>
       <button type="button" class="btn btn--ghost search__back" id="perfil-voltar">← Voltar para a página inicial</button>
+    </section>
+
+    <!-- Estatísticas: tempo assistido por período + extras.
+         O tempo que ficava no perfil mora aqui agora. -->
+    <section class="section" id="estatisticas" hidden aria-labelledby="estatisticas-title">
+      <div class="section__head">
+        <h2 class="section__title" id="estatisticas-title">Estatísticas</h2>
+        <p class="section__season">Seu tempo entre as estrelas ✦</p>
+      </div>
+      <div class="state" id="estatisticas-state"></div>
+      <div id="estatisticas-conteudo"></div>
+      <button type="button" class="btn btn--ghost search__back" id="estatisticas-voltar">← Voltar</button>
     </section>
 
     <!-- Temporada completa: todos os animes de uma temporada,
@@ -241,6 +254,7 @@
   </main>
 
   <footer class="footer">
+    <p class="online-count" id="online-count" hidden></p>
     <p><strong>ANIMSTAR</strong> — feito para fãs de anime, estrela por estrela. ✦</p>
     <p class="footer__small">
       Dados, capas e sinopses (em inglês) de animes: <a href="https://kitsu.io" target="_blank" rel="noopener noreferrer">Kitsu</a>.
@@ -294,6 +308,21 @@
         <button type="button" class="status-option" data-add-status="dropped">✕ Dropado</button>
       </div>
       <p class="auth-message" id="status-message" role="alert" hidden></p>
+    </div>
+  </div>
+
+  <!-- Ajuda contextual: botão "?" flutuante nas telas com
+       várias interações; o conteúdo muda conforme a tela. -->
+  <button type="button" class="help-fab" id="help-fab" hidden
+          aria-label="Ajuda desta tela" aria-haspopup="dialog" title="Ajuda desta tela">?</button>
+
+  <div class="modal-backdrop" id="help-modal" hidden>
+    <div class="modal modal--help" role="dialog" aria-modal="true" aria-labelledby="help-title">
+      <button type="button" class="modal__close" id="help-close" aria-label="Fechar ajuda">×</button>
+      <p class="modal__eyebrow">✦ Ajuda</p>
+      <h2 class="modal__title" id="help-title">Como funciona</h2>
+      <div class="help-content" id="help-content"></div>
+      <button type="button" class="btn btn--amber auth-submit" id="help-ok">Entendi!</button>
     </div>
   </div>
 
