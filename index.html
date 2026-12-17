@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="ANIMSTAR — descubra os animes da temporada, os próximos lançamentos e organize sua lista.">
+  <meta name="theme-color" content="#070b1f">
+  <title>ANIMSTAR — animes da temporada</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%AD%90%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
+
+  <!-- Céu estrelado decorativo (gerado em parte pelo CSS, parte pelo JS) -->
+  <div class="sky" aria-hidden="true">
+    <div class="nebula nebula--violet"></div>
+    <div class="nebula nebula--cyan"></div>
+    <div class="stars" id="stars"></div>
+  </div>
+
+  <header class="topbar">
+    <a class="logo" id="logo-home" href="#inicio" aria-label="ANIMSTAR — voltar para a página inicial">
+      <span class="logo__star" aria-hidden="true">✦</span>
+      <span class="logo__name">ANIM<em>STAR</em></span>
+    </a>
+
+    <nav class="nav" aria-label="Navegação principal">
+      <a href="#inicio" class="nav__link is-active" id="nav-home">Início</a>
+      <a href="#temporada" class="nav__link" id="nav-season">Temporada</a>
+    </nav>
+
+    <div class="auth-area">
+      <button type="button" class="btn btn--ghost btn--small" id="my-list-top">Minha lista</button>
+      <button type="button" class="user-chip" id="user-chip" hidden aria-label="Abrir meu perfil"></button>
+      <button type="button" class="btn btn--amber btn--small" id="auth-top">Entrar</button>
+    </div>
+  </header>
+
+  <main id="conteudo">
+    <section class="hero" id="inicio">
+      <p class="hero__eyebrow">Sua constelação de animes</p>
+      <h1 class="hero__title">ANIM<em>STAR</em></h1>
+      <p class="hero__subtitle">
+        Descubra as novidades de cada temporada, acompanhe os próximos
+        lançamentos e monte sua lista entre as estrelas.
+      </p>
+
+      <!-- Tipos de mídia: hoje só Animes funciona; Séries e Filmes
+           já têm lugar garantido e avisam "em breve" ao tocar. -->
+      <div class="media-tabs" id="media-tabs" role="group" aria-label="Tipo de mídia">
+        <button type="button" class="media-tab is-active" data-media-type="anime" aria-pressed="true">Animes</button>
+        <button type="button" class="media-tab" data-media-type="series" aria-pressed="false">
+          Séries <span class="media-tab__soon">em breve</span>
+        </button>
+        <button type="button" class="media-tab" data-media-type="movie" aria-pressed="false">
+          Filmes <span class="media-tab__soon">em breve</span>
+        </button>
+      </div>
+
+      <form class="search" id="search-form" role="search">
+        <label class="visually-hidden" for="search-input">Buscar anime pelo nome</label>
+        <input
+          id="search-input"
+          type="search"
+          name="q"
+          placeholder="Buscar anime… ex.: Monster, Frieren, PLUTO"
+          autocomplete="off"
+          enterkeyhint="search"
+        >
+        <button type="submit" class="btn btn--cyan">Buscar</button>
+      </form>
+      <button type="button" class="btn btn--ghost search__back" id="resultados-voltar" hidden>← Voltar para a página inicial</button>
+    </section>
+
+    <section class="section" id="resultados" hidden aria-live="polite">
+      <div class="section__head">
+        <h2 class="section__title">Resultados para <span id="resultados-termo"></span></h2>
+      </div>
+      <div class="state" id="resultados-state"></div>
+      <ul class="grid" id="resultados-grid"></ul>
+    </section>
+
+    <!-- Minha lista: itens pessoais do usuário logado (Supabase) -->
+    <section class="section" id="minha-lista" hidden aria-labelledby="minha-lista-title">
+      <div class="section__head">
+        <h2 class="section__title" id="minha-lista-title">Minha lista</h2>
+        <p class="section__season" id="minha-lista-count"></p>
+      </div>
+      <div class="list-filters" id="list-filters" role="group" aria-label="Filtrar por status">
+        <button type="button" class="list-filter is-active" data-status-filter="all" aria-pressed="true">Todos</button>
+        <button type="button" class="list-filter" data-status-filter="watching" aria-pressed="false">Assistindo</button>
+        <button type="button" class="list-filter" data-status-filter="want" aria-pressed="false">Quero ver</button>
+        <button type="button" class="list-filter" data-status-filter="completed" aria-pressed="false">Já assisti</button>
+        <button type="button" class="list-filter" data-status-filter="dropped" aria-pressed="false">Dropado</button>
+      </div>
+      <div class="state" id="minha-lista-state"></div>
+      <ul class="grid" id="minha-lista-grid"></ul>
+      <button type="button" class="btn btn--ghost search__back" id="minha-lista-voltar">← Voltar para a página inicial</button>
+    </section>
+
+    <!-- Detalhes do anime (preenchido pelo JS com dados da Kitsu) -->
+    <section class="section detail" id="anime-detalhes" hidden aria-labelledby="detalhes-title">
+      <button type="button" class="btn btn--ghost detail__back" id="detalhes-voltar">← Voltar</button>
+      <div class="state" id="detalhes-state"></div>
+      <div id="detalhes-conteudo"></div>
+    </section>
+
+    <!-- Perfil e configurações da conta -->
+    <section class="section profile" id="perfil" hidden aria-labelledby="perfil-title">
+      <div class="section__head">
+        <h2 class="section__title" id="perfil-title">Meu perfil</h2>
+      </div>
+      <div class="profile-card">
+        <div class="profile-head">
+          <div class="profile-avatar" id="perfil-avatar" aria-hidden="true">✦</div>
+          <div class="profile-head__info">
+            <p class="profile-head__name" id="perfil-nome-exibicao">—</p>
+            <p class="profile-head__username" id="perfil-username-exibicao">@—</p>
+            <p class="profile-head__email" id="perfil-email">—</p>
+          </div>
+        </div>
+
+        <p class="profile-stats" id="perfil-stats"></p>
+
+        <!-- Tempo assistido: total + tempo em cada anime -->
+        <div class="watch-time" id="perfil-tempo" aria-live="polite"></div>
+
+        <form id="perfil-form" novalidate>
+          <div class="field">
+            <span>Foto de perfil</span>
+            <div class="profile-photo-row">
+              <label class="btn btn--ghost btn--small profile-photo-btn" for="perfil-foto-input">Escolher foto</label>
+              <input id="perfil-foto-input" type="file" accept="image/*" class="visually-hidden">
+              <button type="button" class="btn btn--ghost btn--small" id="perfil-foto-remover" hidden>Remover foto</button>
+            </div>
+            <p class="field__hint">JPG, PNG ou outra imagem. A foto é recortada em quadrado e comprimida no seu aparelho antes de salvar.</p>
+          </div>
+          <label class="field">
+            <span>Nome de exibição</span>
+            <input id="perfil-display-name" type="text" maxlength="50" autocomplete="name"
+                   placeholder="Como seu nome aparece no ANIMSTAR">
+          </label>
+          <label class="field">
+            <span>Nome de usuário (@)</span>
+            <input id="perfil-username" type="text" maxlength="30" autocomplete="username"
+                   placeholder="ex.: sizau" aria-describedby="perfil-username-hint">
+            <span class="field__hint" id="perfil-username-hint">De 3 a 30 caracteres: letras, números, ponto, hífen ou _. Precisa ser único.</span>
+          </label>
+          <label class="field">
+            <span>E-mail da conta</span>
+            <input id="perfil-email-input" type="email" readonly>
+          </label>
+          <p class="auth-message" id="perfil-message" role="alert" hidden></p>
+          <button type="submit" class="btn btn--amber auth-submit" id="perfil-salvar">Salvar alterações</button>
+        </form>
+      </div>
+      <button type="button" class="btn btn--ghost search__back" id="perfil-voltar">← Voltar para a página inicial</button>
+    </section>
+
+    <!-- Temporada completa: todos os animes de uma temporada,
+         com viagem entre temporadas antigas e futuras -->
+    <section class="section" id="temporada-completa" hidden aria-labelledby="temporada-completa-title">
+      <button type="button" class="btn btn--ghost detail__back" id="temporada-completa-voltar">← Voltar</button>
+      <div class="section__head">
+        <h2 class="section__title" id="temporada-completa-title">Temporada completa</h2>
+        <p class="section__season" id="temporada-completa-count"></p>
+      </div>
+
+      <div class="season-nav" aria-label="Viajar entre temporadas">
+        <button type="button" class="btn btn--ghost btn--small" id="temporada-anterior">← Anterior</button>
+        <label class="season-nav__field">
+          <span>Estação</span>
+          <select id="temporada-estacao" class="list-select">
+            <option value="winter">Inverno</option>
+            <option value="spring">Primavera</option>
+            <option value="summer">Verão</option>
+            <option value="fall">Outono</option>
+          </select>
+        </label>
+        <label class="season-nav__field">
+          <span>Ano</span>
+          <input id="temporada-ano" class="season-nav__year" type="number"
+                 inputmode="numeric" min="1900" max="2035" step="1">
+        </label>
+        <button type="button" class="btn btn--cyan btn--small" id="temporada-ir">Ir</button>
+        <button type="button" class="btn btn--ghost btn--small" id="temporada-proxima">Próxima →</button>
+      </div>
+
+      <div class="season-nav season-nav--filters" aria-label="Filtrar e ordenar a temporada">
+        <label class="season-nav__field">
+          <span>Formato</span>
+          <select id="temporada-formato" class="list-select">
+            <option value="all">Todos os formatos</option>
+            <option value="TV">TV</option>
+            <option value="movie">Filme</option>
+            <option value="OVA">OVA</option>
+            <option value="ONA">ONA</option>
+            <option value="special">Especial</option>
+            <option value="music">Música</option>
+          </select>
+        </label>
+        <label class="season-nav__field">
+          <span>Ordenar por</span>
+          <select id="temporada-ordem" class="list-select">
+            <option value="popularidade">Popularidade</option>
+            <option value="nota">Nota</option>
+            <option value="nome">Nome (A–Z)</option>
+            <option value="estreia-recente">Estreia mais recente</option>
+            <option value="estreia-antiga">Estreia mais antiga</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="state" id="temporada-completa-state"></div>
+      <ul class="grid" id="temporada-completa-grid"></ul>
+      <button type="button" class="btn btn--ghost search__back" id="temporada-carregar-mais" hidden>Carregar mais animes</button>
+    </section>
+
+    <div id="home-sections">
+      <section class="section" id="temporada" aria-labelledby="temporada-title">
+        <div class="section__head">
+          <h2 class="section__title" id="temporada-title">Novidades desta temporada</h2>
+          <button type="button" class="section__season section__season-btn" id="temporada-nome"
+                  aria-label="Ver todos os animes desta temporada"></button>
+        </div>
+        <div class="state" id="temporada-state"></div>
+        <ul class="grid" id="temporada-grid"></ul>
+      </section>
+
+      <section class="section" id="proxima" aria-labelledby="proxima-title">
+        <div class="section__head">
+          <h2 class="section__title" id="proxima-title">Próxima temporada</h2>
+          <button type="button" class="section__season section__season-btn" id="proxima-nome"
+                  aria-label="Ver todos os animes da próxima temporada"></button>
+        </div>
+        <div class="state" id="proxima-state"></div>
+        <ul class="grid" id="proxima-grid"></ul>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <p><strong>ANIMSTAR</strong> — feito para fãs de anime, estrela por estrela. ✦</p>
+    <p class="footer__small">
+      Dados, capas e sinopses (em inglês) de animes: <a href="https://kitsu.io" target="_blank" rel="noopener noreferrer">Kitsu</a>.
+      Contas e listas pessoais guardadas com segurança no Supabase.
+    </p>
+  </footer>
+
+  <!-- Modal de entrar / criar conta -->
+  <div class="modal-backdrop" id="auth-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <button type="button" class="modal__close" id="auth-close" aria-label="Fechar">×</button>
+      <p class="modal__eyebrow">✦ Sua constelação pessoal</p>
+      <h2 class="modal__title" id="auth-title">Entrar no ANIMSTAR</h2>
+
+      <div class="auth-tabs" role="group" aria-label="Entrar ou criar conta">
+        <button type="button" class="auth-tab is-active" id="auth-tab-login" aria-pressed="true">Entrar</button>
+        <button type="button" class="auth-tab" id="auth-tab-signup" aria-pressed="false">Criar conta</button>
+      </div>
+
+      <form id="auth-form" novalidate>
+        <label class="field">
+          <span>E-mail</span>
+          <input id="auth-email" type="email" name="email" autocomplete="email"
+                 placeholder="voce@email.com" required>
+        </label>
+        <label class="field">
+          <span>Senha</span>
+          <input id="auth-password" type="password" name="password"
+                 autocomplete="current-password" placeholder="Sua senha" required minlength="6">
+        </label>
+        <p class="auth-message" id="auth-message" role="alert" hidden></p>
+        <button type="submit" class="btn btn--amber auth-submit" id="auth-submit">Entrar</button>
+      </form>
+      <p class="modal__hint" id="auth-hint">
+        Ainda não tem conta? Toque em “Criar conta” — é grátis e rapidinho.
+      </p>
+    </div>
+  </div>
+
+  <!-- Modal de escolher status ao adicionar à lista -->
+  <div class="modal-backdrop" id="status-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="status-title">
+      <button type="button" class="modal__close" id="status-close" aria-label="Fechar">×</button>
+      <p class="modal__eyebrow">✦ Adicionar à minha lista</p>
+      <h2 class="modal__title" id="status-title">Onde esse anime entra?</h2>
+      <p class="modal__anime" id="status-anime-name"></p>
+      <div class="status-options">
+        <button type="button" class="status-option" data-add-status="watching">▶ Assistindo</button>
+        <button type="button" class="status-option" data-add-status="want">☆ Quero ver</button>
+        <button type="button" class="status-option" data-add-status="completed">✓ Já assisti</button>
+        <button type="button" class="status-option" data-add-status="dropped">✕ Dropado</button>
+      </div>
+      <p class="auth-message" id="status-message" role="alert" hidden></p>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
