@@ -20,23 +20,53 @@
   </div>
 
   <header class="topbar">
+    <button type="button" class="menu-btn" id="menu-btn" aria-label="Abrir menu"
+            aria-haspopup="dialog" aria-expanded="false" aria-controls="drawer">☰</button>
     <a class="logo" id="logo-home" href="#/" aria-label="ANIMSTAR — voltar para a página inicial">
       <span class="logo__star" aria-hidden="true">✦</span>
       <span class="logo__name">ANIM<em>STAR</em></span>
     </a>
 
-    <nav class="nav" aria-label="Navegação principal">
-      <a href="#/" class="nav__link is-active" id="nav-home">Início</a>
-      <a href="#/temporada" class="nav__link" id="nav-season">Temporada</a>
-      <a href="#/estatisticas" class="nav__link" id="nav-stats">Estatísticas</a>
-    </nav>
-
+    <!-- A navegação principal mora no menu lateral (☰); a barra
+         superior fica só com menu, logo e conta, sem duplicar. -->
     <div class="auth-area">
-      <button type="button" class="btn btn--ghost btn--small" id="my-list-top">Minha lista</button>
       <button type="button" class="user-chip" id="user-chip" hidden aria-label="Abrir meu perfil"></button>
       <button type="button" class="btn btn--amber btn--small" id="auth-top">Entrar</button>
     </div>
   </header>
+
+  <!-- Menu lateral: busca rápida no topo, seções agrupadas,
+       ícone + nome, item ativo destacado (inspirado em
+       Cloudflare/YouTube, no visual espacial do ANIMSTAR). -->
+  <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+  <aside class="drawer" id="drawer" hidden role="dialog" aria-modal="true" aria-label="Menu do ANIMSTAR">
+    <div class="drawer__head">
+      <span class="logo__star" aria-hidden="true">✦</span>
+      <span class="drawer__brand">ANIM<em>STAR</em></span>
+      <button type="button" class="drawer__close" id="drawer-close" aria-label="Fechar menu">×</button>
+    </div>
+    <form class="drawer__search" id="drawer-search-form" role="search">
+      <label class="visually-hidden" for="drawer-search-input">Busca rápida</label>
+      <input id="drawer-search-input" type="search" placeholder="Busca rápida…" autocomplete="off" enterkeyhint="search">
+      <button type="submit" class="btn btn--cyan btn--small">Buscar</button>
+    </form>
+    <p class="drawer__search-hint" id="drawer-search-hint">Busca no tipo aberto (animes, séries ou filmes).</p>
+    <nav class="drawer__nav" aria-label="Navegação principal">
+      <p class="drawer__section">Descobrir</p>
+      <button type="button" class="drawer__item" data-drawer-route="home"><span aria-hidden="true">⌂</span> Início</button>
+      <button type="button" class="drawer__item" data-drawer-route="anime"><span aria-hidden="true">✦</span> Animes</button>
+      <button type="button" class="drawer__item" data-drawer-route="series"><span aria-hidden="true">▷</span> Séries</button>
+      <button type="button" class="drawer__item" data-drawer-route="movie"><span aria-hidden="true">🎬</span> Filmes</button>
+      <button type="button" class="drawer__item" data-drawer-route="season"><span aria-hidden="true">☾</span> Temporada</button>
+      <button type="button" class="drawer__item" data-drawer-route="genres"><span aria-hidden="true">☰</span> Gêneros</button>
+      <p class="drawer__section">Minha constelação</p>
+      <button type="button" class="drawer__item" data-drawer-route="list"><span aria-hidden="true">★</span> Minha lista</button>
+      <button type="button" class="drawer__item" data-drawer-route="stats"><span aria-hidden="true">📊</span> Estatísticas</button>
+      <button type="button" class="drawer__item" data-drawer-route="profile"><span aria-hidden="true">◉</span> Perfil</button>
+      <p class="drawer__section">Conta</p>
+      <button type="button" class="drawer__item" data-drawer-route="auth" id="drawer-auth"><span aria-hidden="true">→</span> <span id="drawer-auth-label">Entrar</span></button>
+    </nav>
+  </aside>
 
   <main id="conteudo" tabindex="-1">
     <section class="hero" id="inicio">
@@ -121,10 +151,14 @@
             <p class="profile-head__name" id="perfil-nome-exibicao">—</p>
             <p class="profile-head__username" id="perfil-username-exibicao">@—</p>
             <p class="profile-head__email" id="perfil-email">—</p>
+            <p class="profile-head__member" id="perfil-membro-desde" hidden></p>
           </div>
         </div>
 
         <p class="profile-stats" id="perfil-stats"></p>
+        <div id="perfil-recentes"></div>
+        <div id="perfil-avaliacoes"></div>
+        <div id="perfil-generos"></div>
         <p class="online-count online-count--profile" id="perfil-online" hidden></p>
         <button type="button" class="btn btn--cyan profile-stats-btn" id="perfil-estatisticas">📊 Ver minhas estatísticas</button>
 
@@ -181,7 +215,44 @@
         <p class="section__season" id="temporada-completa-count"></p>
       </div>
 
-      <div class="season-nav" aria-label="Viajar entre temporadas">
+      <div class="media-tabs season-type-tabs" role="group" aria-label="Temporada de animes, filmes ou séries">
+        <button type="button" class="media-tab" data-season-type="anime" aria-pressed="true">Animes</button>
+        <button type="button" class="media-tab" data-season-type="movie" aria-pressed="false">Filmes</button>
+        <button type="button" class="media-tab" data-season-type="series" aria-pressed="false">Séries</button>
+      </div>
+
+      <!-- Filmes/séries por data de lançamento (TMDB) -->
+      <div id="lancamentos" hidden>
+        <p class="catalog-note" id="lancamentos-note"></p>
+        <div class="season-nav season-nav--filters" aria-label="Filtrar lançamentos por gênero">
+          <label class="season-nav__field">
+            <span>Gênero</span>
+            <select id="lancamentos-genero" class="list-select"></select>
+          </label>
+        </div>
+        <div class="section__head">
+          <h3 class="section__title section__title--sub" id="lancamentos-recentes-title">Lançamentos recentes</h3>
+          <label class="season-nav__field">
+            <span>Ordenar por</span>
+            <select id="lancamentos-recentes-ordem" class="list-select catalog-sort"></select>
+          </label>
+        </div>
+        <div class="state" id="lancamentos-recentes-state"></div>
+        <ul class="grid" id="lancamentos-recentes-grid"></ul>
+        <button type="button" class="btn btn--ghost search__back" id="lancamentos-recentes-mais" hidden>Carregar mais</button>
+        <div class="section__head">
+          <h3 class="section__title section__title--sub" id="lancamentos-proximos-title">Próximos lançamentos</h3>
+          <label class="season-nav__field">
+            <span>Ordenar por</span>
+            <select id="lancamentos-proximos-ordem" class="list-select catalog-sort"></select>
+          </label>
+        </div>
+        <div class="state" id="lancamentos-proximos-state"></div>
+        <ul class="grid" id="lancamentos-proximos-grid"></ul>
+        <button type="button" class="btn btn--ghost search__back" id="lancamentos-proximos-mais" hidden>Carregar mais</button>
+      </div>
+
+      <div class="season-nav" id="temporada-anime-nav" aria-label="Viajar entre temporadas">
         <button type="button" class="btn btn--ghost btn--small" id="temporada-anterior">← Anterior</button>
         <label class="season-nav__field">
           <span>Estação</span>
@@ -201,7 +272,7 @@
         <button type="button" class="btn btn--ghost btn--small" id="temporada-proxima">Próxima →</button>
       </div>
 
-      <div class="season-nav season-nav--filters" aria-label="Filtrar e ordenar a temporada">
+      <div class="season-nav season-nav--filters" id="temporada-anime-filtros" aria-label="Filtrar e ordenar a temporada">
         <label class="season-nav__field">
           <span>Formato</span>
           <select id="temporada-formato" class="list-select">
@@ -213,6 +284,10 @@
             <option value="special">Especial</option>
             <option value="music">Música</option>
           </select>
+        </label>
+        <label class="season-nav__field">
+          <span>Gênero</span>
+          <select id="temporada-genero" class="list-select"></select>
         </label>
         <label class="season-nav__field">
           <span>Ordenar por</span>
@@ -231,6 +306,39 @@
       <button type="button" class="btn btn--ghost search__back" id="temporada-carregar-mais" hidden>Carregar mais animes</button>
     </section>
 
+    <!-- Gêneros: escolher tipo e gênero -->
+    <section class="section" id="generos" hidden aria-labelledby="generos-title">
+      <button type="button" class="btn btn--ghost detail__back" id="generos-voltar">← Voltar</button>
+      <div class="section__head">
+        <h2 class="section__title" id="generos-title">Navegar por gêneros</h2>
+        <p class="section__season">escolha um gênero e explore o catálogo</p>
+      </div>
+      <div id="generos-conteudo"></div>
+    </section>
+
+    <!-- Catálogo filtrado por gênero (mesmo formato de cards) -->
+    <section class="section" id="catalogo" hidden aria-labelledby="catalogo-title">
+      <button type="button" class="btn btn--ghost detail__back" id="catalogo-voltar">← Voltar</button>
+      <div class="section__head">
+        <h2 class="section__title" id="catalogo-title">Catálogo</h2>
+        <p class="section__season" id="catalogo-count"></p>
+      </div>
+      <p class="catalog-note" id="catalogo-note"></p>
+      <div class="season-nav season-nav--filters" aria-label="Filtrar e ordenar o catálogo">
+        <label class="season-nav__field">
+          <span>Gênero</span>
+          <select id="catalogo-genero" class="list-select"></select>
+        </label>
+        <label class="season-nav__field">
+          <span>Ordenar por</span>
+          <select id="catalogo-ordem" class="list-select catalog-sort"></select>
+        </label>
+      </div>
+      <div class="state" id="catalogo-state"></div>
+      <ul class="grid" id="catalogo-grid"></ul>
+      <button type="button" class="btn btn--ghost search__back" id="catalogo-carregar-mais" hidden>Carregar mais</button>
+    </section>
+
     <div id="home-sections">
       <section class="section" id="temporada" aria-labelledby="temporada-title">
         <div class="section__head">
@@ -240,6 +348,15 @@
         </div>
         <div class="state" id="temporada-state"></div>
         <ul class="grid" id="temporada-grid"></ul>
+      </section>
+
+      <section class="section" id="populares" aria-labelledby="populares-title">
+        <div class="section__head">
+          <h2 class="section__title" id="populares-title">Mais populares</h2>
+          <p class="section__season">os mais assistidos de todos os tempos</p>
+        </div>
+        <div class="state" id="populares-state"></div>
+        <ul class="grid" id="populares-grid"></ul>
       </section>
 
       <section class="section" id="proxima" aria-labelledby="proxima-title">
@@ -376,6 +493,17 @@
       <h2 class="modal__title" id="help-title">Como funciona</h2>
       <div class="help-content" id="help-content"></div>
       <button type="button" class="btn btn--amber auth-submit" id="help-ok">Entendi!</button>
+    </div>
+  </div>
+
+  <!-- Quadro de avaliações: médias e distribuição por tipo -->
+  <div class="modal-backdrop" id="ratings-modal" hidden>
+    <div class="modal modal--ratings" role="dialog" aria-modal="true" aria-labelledby="ratings-title">
+      <button type="button" class="modal__close" id="ratings-close" aria-label="Fechar quadro de avaliações">×</button>
+      <p class="modal__eyebrow">✦ Suas notas</p>
+      <h2 class="modal__title" id="ratings-title">Quadro de avaliações</h2>
+      <div id="ratings-content"></div>
+      <button type="button" class="btn btn--amber auth-submit" id="ratings-ok">Fechar</button>
     </div>
   </div>
 
