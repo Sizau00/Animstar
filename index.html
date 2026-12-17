@@ -50,7 +50,7 @@
       <input id="drawer-search-input" type="search" placeholder="Busca rápida…" autocomplete="off" enterkeyhint="search">
       <button type="submit" class="btn btn--cyan btn--small">Buscar</button>
     </form>
-    <p class="drawer__search-hint" id="drawer-search-hint">Busca no tipo aberto (animes, séries ou filmes).</p>
+    <p class="drawer__search-hint" id="drawer-search-hint">Buscar em animes</p>
     <nav class="drawer__nav" aria-label="Navegação principal">
       <p class="drawer__section">Descobrir</p>
       <button type="button" class="drawer__item" data-drawer-route="home"><span aria-hidden="true">⌂</span> Início</button>
@@ -353,7 +353,8 @@
       <section class="section" id="populares" aria-labelledby="populares-title">
         <div class="section__head">
           <h2 class="section__title" id="populares-title">Mais populares</h2>
-          <p class="section__season">os mais assistidos de todos os tempos</p>
+          <button type="button" class="section__season section__season-btn" data-catalog-link="anime"
+                  aria-label="Ver todos os animes, do mais popular ao menos popular">os mais assistidos de todos os tempos</button>
         </div>
         <div class="state" id="populares-state"></div>
         <ul class="grid" id="populares-grid"></ul>
@@ -375,7 +376,8 @@
       <section class="section" id="series-alta" aria-labelledby="series-alta-title">
         <div class="section__head">
           <h2 class="section__title" id="series-alta-title">Séries em alta nesta semana</h2>
-          <p class="section__season">o que o mundo está assistindo</p>
+          <button type="button" class="section__season section__season-btn" data-catalog-link="series"
+                  aria-label="Ver todas as séries, da mais popular à menos popular">o que o mundo está assistindo</button>
         </div>
         <div class="state" id="series-alta-state"></div>
         <ul class="grid" id="series-alta-grid"></ul>
@@ -383,7 +385,8 @@
       <section class="section" id="series-populares" aria-labelledby="series-populares-title">
         <div class="section__head">
           <h2 class="section__title" id="series-populares-title">Séries populares</h2>
-          <p class="section__season">as queridinhas do momento</p>
+          <button type="button" class="section__season section__season-btn" data-catalog-link="series"
+                  aria-label="Ver todas as séries, da mais popular à menos popular">as queridinhas do momento</button>
         </div>
         <div class="state" id="series-populares-state"></div>
         <ul class="grid" id="series-populares-grid"></ul>
@@ -395,7 +398,8 @@
       <section class="section" id="filmes-alta" aria-labelledby="filmes-alta-title">
         <div class="section__head">
           <h2 class="section__title" id="filmes-alta-title">Filmes em alta nesta semana</h2>
-          <p class="section__season">o que o mundo está assistindo</p>
+          <button type="button" class="section__season section__season-btn" data-catalog-link="movie"
+                  aria-label="Ver todos os filmes, do mais popular ao menos popular">o que o mundo está assistindo</button>
         </div>
         <div class="state" id="filmes-alta-state"></div>
         <ul class="grid" id="filmes-alta-grid"></ul>
@@ -403,7 +407,8 @@
       <section class="section" id="filmes-cinema" aria-labelledby="filmes-cinema-title">
         <div class="section__head">
           <h2 class="section__title" id="filmes-cinema-title">Nos cinemas agora</h2>
-          <p class="section__season">em cartaz no Brasil</p>
+          <button type="button" class="section__season section__season-btn" data-catalog-link="movie"
+                  aria-label="Ver todos os filmes, do mais popular ao menos popular">em cartaz no Brasil</button>
         </div>
         <div class="state" id="filmes-cinema-state"></div>
         <ul class="grid" id="filmes-cinema-grid"></ul>
@@ -471,11 +476,36 @@
       <p class="modal__eyebrow">✦ Adicionar à minha lista</p>
       <h2 class="modal__title" id="status-title">Onde entra na sua lista?</h2>
       <p class="modal__anime" id="status-anime-name"></p>
-      <div class="status-options">
+      <div class="status-options" id="status-options">
         <button type="button" class="status-option" data-add-status="watching">▶ Assistindo</button>
         <button type="button" class="status-option" data-add-status="want">☆ Quero ver</button>
-        <button type="button" class="status-option" data-add-status="completed">✓ Já assisti</button>
+        <button type="button" class="status-option" data-add-status="completed-now">✓ Assisti agora
+          <small>Terminou hoje — o tempo conta no “Hoje” das Estatísticas.</small></button>
+        <button type="button" class="status-option" data-add-status="completed-past">✓ Já assisti faz tempo
+          <small>Não conta como hoje. Dá para informar as datas, se lembrar.</small></button>
         <button type="button" class="status-option" data-add-status="dropped">✕ Dropado</button>
+      </div>
+      <!-- "Já assisti faz tempo": datas opcionais (correção 29) -->
+      <div class="completion-dates" id="completion-dates" hidden>
+        <p class="completion-dates__title">Quando você assistiu? <span>(opcional)</span></p>
+        <p class="completion-dates__hint">
+          Com as datas, o tempo cai nos períodos certos das Estatísticas.
+          Sem datas, ele entra só no Total geral, como “sem data” — nunca como hoje.
+        </p>
+        <div class="completion-dates__row">
+          <label class="field">
+            <span>Comecei em</span>
+            <input type="date" id="completion-started">
+          </label>
+          <label class="field">
+            <span>Terminei em</span>
+            <input type="date" id="completion-finished">
+          </label>
+        </div>
+        <div class="completion-dates__actions">
+          <button type="button" class="btn btn--ghost" id="completion-back">← Voltar</button>
+          <button type="button" class="btn btn--amber" id="completion-confirm">Salvar como já assisti</button>
+        </div>
       </div>
       <p class="auth-message" id="status-message" role="alert" hidden></p>
     </div>

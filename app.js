@@ -407,11 +407,13 @@ function formatDate(startDate) {
    profanity)", R + "Violence, Profanity", R + "Mild Nudity",
    PG + "Children", G + "All Ages", ou guide vazio.
    Tradução fiel, sem inventar idade que a fonte não dá:
-   G = Livre · PG de adolescentes = 13+ · R = 17+ (como no
-   MyAnimeList) · R18 = 18+. PG infantil/sem guide continua
-   "PG", com a explicação de que a Kitsu não informa idade
-   mínima. Não é a classificação brasileira (ClassInd): a
-   Kitsu não publica a do Brasil para animes. */
+   G = Livre · PG de adolescentes = 13+ · R = 17+ · R18 = 18+.
+   PG infantil/sem guide continua "PG" (a Kitsu não informa
+   idade mínima). Na tela a classificação é enxuta — ex.:
+   "13+ (PG)", "17+ (R)" — e o significado das siglas mora na
+   ajuda "?" dos detalhes (correções 31/33). Não é a
+   classificação brasileira (ClassInd): a Kitsu não publica a
+   do Brasil para animes. */
 const AGE_DESCRIPTOR_PT = {
   "violence": "violência",
   "profanity": "linguagem forte",
@@ -445,24 +447,21 @@ function classifyAnimeAge(ageRating, ageRatingGuide) {
   const descriptors = translateAgeDescriptors(guide);
   const suffix = descriptors.length ? ` — ${descriptors.join(", ")}` : "";
   if (rating === "G") {
-    return { label: "L", full: `Livre (G — todas as idades${suffix})`, source: "Kitsu" };
+    return { label: "L", full: `Livre (G)${suffix}`, source: "Kitsu" };
   }
   if (rating === "PG") {
     if (/teens?\s*13/i.test(guide)) {
-      return { label: "13+", full: `13+ (PG — adolescentes de 13 anos ou mais${suffix})`, source: "Kitsu" };
+      return { label: "13+", full: `13+ (PG)${suffix}`, source: "Kitsu" };
     }
-    if (/children/i.test(guide)) {
-      return { label: "PG", full: `PG — infantil, com orientação dos pais (a Kitsu não informa uma idade mínima${suffix})`, source: "Kitsu" };
-    }
-    return { label: "PG", full: `PG — orientação dos pais recomendada (idade mínima não informada pela Kitsu${suffix})`, source: "Kitsu" };
+    return { label: "PG", full: `PG${suffix}`, source: "Kitsu" };
   }
   if (rating === "R") {
-    return { label: "17+", full: `17+ (R — restrito, como no MyAnimeList${suffix})`, source: "Kitsu" };
+    return { label: "17+", full: `17+ (R)${suffix}`, source: "Kitsu" };
   }
   if (rating === "R18" || rating === "R+" || rating === "18+") {
-    return { label: "18+", full: `18+ (${rating} — somente adultos${suffix})`, source: "Kitsu" };
+    return { label: "18+", full: `18+ (${rating})${suffix}`, source: "Kitsu" };
   }
-  return { label: rating, full: `${rating}${suffix} (classificação da Kitsu)`, source: "Kitsu" };
+  return { label: rating, full: `${rating}${suffix}`, source: "Kitsu" };
 }
 
 /* Classificação brasileira da TMDB (filme: release_dates;
@@ -484,17 +483,17 @@ function pickTmdbCertification(brList, usList) {
     const sorted = [...br].sort((a, b) => numeric(a) - numeric(b));
     const label = sorted[sorted.length - 1];
     const full = sorted.length > 1
-      ? `${sorted.join(" / ")} (classificação brasileira; as fontes da TMDB divergem — o selo mostra a maior)`
+      ? `${sorted.join(" / ")} (Brasil)`
       : label === "L"
-        ? "Livre (classificação brasileira)"
-        : `${label} anos (classificação brasileira)`;
+        ? "Livre (Brasil)"
+        : `${label} (Brasil)`;
     return { label, full, source: "TMDB (Brasil)" };
   }
   const us = clean(usList);
   if (us.length) {
     return {
       label: us[0],
-      full: `${us[0]} (classificação dos EUA — a TMDB não tem a brasileira deste título)`,
+      full: `${us[0]} (EUA)`,
       source: "TMDB (EUA)",
     };
   }
@@ -676,7 +675,7 @@ function tmdbGenreNames(mediaTypeId, genreIds) {
    navegador, para tudo funcionar sem esperar. */
 const DURATION_CACHE_KEY = "animstar.durations.v1";
 const SEASON_COUNTS_CACHE_KEY = "animstar.seasonCounts.v1";
-const META_CACHE_KEY = "animstar.meta.v1"; // gêneros + classificação (antes do SQL v6)
+const META_CACHE_KEY = "animstar.meta.v2"; // gêneros + classificação (v2: texto enxuto da classificação, correções 31/33)
 const metaCache = new Map(); // "fonte:id" → { genres, ageRating, ageFull }
 let genresColumnAvailable = null; // null = ainda não sabemos (SQL v6)
 const durationCache = new Map(); // "fonte:id" → minutos | null
@@ -2412,26 +2411,59 @@ function updateCardButton({ button, snapshot, mediaType }) {
   }
 }
 
-/* ---------- Adicionar à lista (modal de status) ---------- */
-let pickerTarget = null; // { snapshot, mediaType }
+/* ---------- Adicionar à lista (modal de status) ----------
+   Correção 29: "Já assisti" virou duas opções — "Assisti
+   agora" (conta no Hoje) e "Já assisti faz tempo" (não conta
+   hoje; abre datas opcionais Comecei em/Terminei em). O mesmo
+   modal serve para adicionar um título novo e para concluir
+   um item que já está na lista (existingItem + patch). */
+let pickerTarget = null;
+// { snapshot, mediaType, existingItem?, patch? }
 
-function openStatusPicker(snapshot, mediaType) {
-  pickerTarget = { snapshot, mediaType };
-  document.getElementById("status-title").textContent =
-    `Onde ${mediaType.article === "uma" ? "essa" : "esse"} ${mediaType.singular} entra?`;
-  document.getElementById("status-anime-name").textContent = snapshot.title;
-  document.querySelectorAll("[data-add-status]").forEach((button) => {
-    button.hidden = !mediaType.statuses.includes(button.dataset.addStatus);
-  });
+function completionDatePatch(completion) {
+  if (completion?.when === "now") {
+    return { finished_at: localDateKey(new Date()) };
+  }
+  if (completion?.when === "past") {
+    return {
+      started_at: completion.startedAt || null,
+      finished_at: completion.finishedAt || null,
+    };
+  }
+  return {};
+}
+
+function resetStatusPickerPanels() {
+  document.getElementById("status-options").hidden = false;
+  document.getElementById("completion-dates").hidden = true;
+  document.getElementById("completion-started").value = "";
+  document.getElementById("completion-finished").value = "";
   const message = document.getElementById("status-message");
   message.hidden = true;
   message.textContent = "";
+}
+
+function openStatusPicker(snapshot, mediaType, { existingItem = null, patch = null } = {}) {
+  pickerTarget = { snapshot, mediaType, existingItem, patch };
+  document.getElementById("status-title").textContent = existingItem
+    ? "Quando você assistiu?"
+    : `Onde ${mediaType.article === "uma" ? "essa" : "esse"} ${mediaType.singular} entra?`;
+  document.getElementById("status-anime-name").textContent = snapshot.title;
+  document.querySelectorAll("[data-add-status]").forEach((button) => {
+    const choice = button.dataset.addStatus;
+    const baseStatus = choice.startsWith("completed") ? "completed" : choice;
+    button.hidden = existingItem
+      ? !choice.startsWith("completed")
+      : !mediaType.statuses.includes(baseStatus);
+  });
+  resetStatusPickerPanels();
   openModal("status");
 }
 
 function closeStatusPicker() {
   document.getElementById("status-modal").hidden = true;
   pickerTarget = null;
+  resetStatusPickerPanels();
   closeModal("status");
 }
 
@@ -2453,7 +2485,7 @@ function requestAddToList(snapshot, mediaType) {
    Série/filme vindo de um card ainda não tem duração/totais:
    buscamos o detalhe na TMDB antes de gravar, para o progresso
    e o tempo já nascerem certos. */
-async function addSnapshotToList(snapshot, mediaType, status) {
+async function addSnapshotToList(snapshot, mediaType, status, completion = null) {
   if (mediaType.source === "tmdb" && !snapshot.metaLoaded) {
     try {
       const detail = await fetchTmdbDetail(mediaType, snapshot.externalId);
@@ -2506,6 +2538,7 @@ async function addSnapshotToList(snapshot, mediaType, status) {
         : null,
     total_episodes: snapshot.totalEpisodes || null,
     total_seasons: snapshot.totalSeasons || null,
+    ...completionDatePatch(completion),
   };
   if (snapshot.episodeDurationMinutes) {
     payload.episode_duration_minutes = snapshot.episodeDurationMinutes;
@@ -2566,29 +2599,42 @@ async function addSnapshotToList(snapshot, mediaType, status) {
   myItemsLoaded = true;
   refreshCardButtons();
   if (detailState) renderDetailListArea();
-  // Adicionar já como "Já assisti" conta as unidades de uma
-  // vez: salto grande vira bloco; filme conta no dia (ou nas
-  // datas informadas depois).
+  // Adicionar já como "Já assisti": "assisti agora" conta no
+  // Hoje; "faz tempo" vira bloco (com as datas, se informadas)
+  // e nunca conta como hoje. Sem a escolha (fluxos antigos),
+  // vale a regra do salto grande.
   const watched = episodesWatched(saved);
   if (watched > 0) {
-    recordEpisodeDelta(saved, watched).catch(() => {});
+    recordEpisodeDelta(saved, watched, completion).catch(() => {});
   }
   return saved;
 }
 
-async function addToList(status) {
+async function savePickerChoice(status, completion = null) {
   if (!pickerTarget || !currentUser()) return;
-  const { snapshot, mediaType } = pickerTarget;
-  const buttons = document.querySelectorAll("[data-add-status]");
+  const { snapshot, mediaType, existingItem, patch } = pickerTarget;
+  const buttons = document.querySelectorAll(
+    "#status-modal button, #status-modal input");
   const message = document.getElementById("status-message");
   buttons.forEach((button) => { button.disabled = true; });
   message.hidden = true;
   try {
-    await addSnapshotToList(snapshot, mediaType, status);
+    if (existingItem) {
+      const ok = await updateListItem(existingItem,
+        { ...patch, status, ...completionDatePatch(completion) },
+        { completion });
+      if (!ok) throw new Error("update-failed");
+    } else {
+      await addSnapshotToList(snapshot, mediaType, status, completion);
+    }
     closeStatusPicker();
-    showToast(`✦ “${snapshot.title}” entrou na sua lista: ${STATUS_LABELS[status]}.`);
+    showToast(completion?.when === "now"
+      ? `✦ “${snapshot.title}” marcado como assistido agora — contou no Hoje.`
+      : completion?.when === "past"
+        ? `✦ “${snapshot.title}” marcado como já assisti faz tempo.`
+        : `✦ “${snapshot.title}” entrou na sua lista: ${STATUS_LABELS[status]}.`);
   } catch (error) {
-    console.error("ANIMSTAR: falha ao adicionar à lista", error);
+    console.error("ANIMSTAR: falha ao salvar pela escolha de status", error);
     if (error.status === 409) {
       await loadMyItems().catch(() => {});
       refreshCardButtons();
@@ -2603,6 +2649,51 @@ async function addToList(status) {
   }
 }
 
+function addToList(choice) {
+  if (!pickerTarget || !currentUser()) return;
+  if (choice === "completed-past") {
+    // Segundo passo do modal: datas opcionais.
+    document.getElementById("status-options").hidden = true;
+    const panel = document.getElementById("completion-dates");
+    panel.hidden = false;
+    const today = localDateKey(new Date());
+    document.getElementById("completion-started").max = today;
+    document.getElementById("completion-finished").max = today;
+    document.getElementById("completion-started").focus();
+    return;
+  }
+  if (choice === "completed-now") {
+    savePickerChoice("completed", { when: "now" });
+    return;
+  }
+  savePickerChoice(choice);
+}
+
+function confirmPastCompletion() {
+  const startedAt = document.getElementById("completion-started").value || null;
+  const finishedAt = document.getElementById("completion-finished").value || null;
+  const message = document.getElementById("status-message");
+  const today = localDateKey(new Date());
+  const fail = (text) => {
+    message.textContent = text;
+    message.hidden = false;
+  };
+  if (Boolean(startedAt) !== Boolean(finishedAt)) {
+    fail("Informe as duas datas (comecei e terminei) ou deixe as duas em branco.");
+    return;
+  }
+  if (startedAt && (startedAt > today || finishedAt > today)) {
+    fail("Essas datas ainda não chegaram. Escolha dias até hoje.");
+    return;
+  }
+  if (startedAt && startedAt > finishedAt) {
+    fail("O início não pode ser depois do fim. Confira as datas.");
+    return;
+  }
+  message.hidden = true;
+  savePickerChoice("completed", { when: "past", startedAt, finishedAt });
+}
+
 function setupStatusPicker() {
   document.getElementById("status-close").addEventListener("click", closeStatusPicker);
   document.getElementById("status-modal").addEventListener("click", (event) => {
@@ -2611,6 +2702,13 @@ function setupStatusPicker() {
   document.querySelectorAll("[data-add-status]").forEach((button) => {
     button.addEventListener("click", () => addToList(button.dataset.addStatus));
   });
+  document.getElementById("completion-back").addEventListener("click", () => {
+    document.getElementById("completion-dates").hidden = true;
+    document.getElementById("status-options").hidden = false;
+    document.getElementById("status-message").hidden = true;
+  });
+  document.getElementById("completion-confirm")
+    .addEventListener("click", confirmPastCompletion);
 }
 
 /* ---------- Navegação entre telas ---------- */
@@ -2760,7 +2858,7 @@ function renderMyList() {
    corrigir para baixo reduz os registros mais recentes.
    O registro é "best-effort": se a tabela ainda não existir
    (SQL v3 não rodado), o item salva normalmente mesmo assim. */
-async function updateListItem(item, patch) {
+async function updateListItem(item, patch, { completion = null } = {}) {
   const key = itemKey(item.media_type, item.source, item.external_id);
   const before = { ...item };
   const watchedBefore = episodesWatched(before);
@@ -2807,9 +2905,13 @@ async function updateListItem(item, patch) {
     }
     const delta = watchedAfter - watchedBefore;
     if (delta !== 0) {
-      await recordEpisodeDelta(saved, delta).catch(() => {});
+      await recordEpisodeDelta(saved, delta, completion).catch(() => {});
     }
-    if ("started_at" in patch || "finished_at" in patch) {
+    // "Assisti agora" não sincroniza bloco: o tempo de hoje já
+    // foi registrado como progresso e nada deve virar bloco.
+    // Editar nota sozinha tem delta 0 e não registra nada.
+    if (completion?.when !== "now"
+        && ("started_at" in patch || "finished_at" in patch)) {
       await syncBulkDates(saved).catch(() => {});
       if (currentView === "stats") showStatsView({ scroll: false });
     }
@@ -2918,6 +3020,15 @@ function createListControls(item) {
     } else if (patch.status === "completed" && item.total_episodes
         && item.media_type === "anime") {
       patch.current_episode = item.total_episodes;
+    }
+    if (patch.status === "completed" && item.status !== "completed") {
+      // Correção 29: concluir pergunta "assisti agora" ou
+      // "já assisti faz tempo" antes de registrar o tempo.
+      // Cancelar o modal mantém a pasta anterior.
+      statusSelect.value = item.status;
+      openStatusPicker(snapshotFromListItem(item), mediaType,
+        { existingItem: item, patch });
+      return;
     }
     updateListItem(item, patch);
   });
@@ -3052,7 +3163,7 @@ function createListControls(item) {
   const dateHint = document.createElement("p");
   dateHint.className = "date-hint";
   dateHint.textContent = item.media_type === "movie"
-    ? "Assistiu em outra data? Informe quando começou/terminou para o tempo do filme cair no período certo das Estatísticas (sem datas, conta no dia em que você marcar)."
+    ? "Assistiu em outra data? Informe quando começou/terminou para o tempo do filme cair no período certo das Estatísticas."
     : "Marcou muitos episódios de uma vez? Informe as datas para o tempo cair nos períodos certos das Estatísticas.";
   dateRow.appendChild(dateHint);
   controls.appendChild(dateRow);
@@ -3968,16 +4079,32 @@ function renderDetailListArea() {
     area.appendChild(text);
     const options = document.createElement("div");
     options.className = "detail__status-options";
+    // Correção 29: "Já assisti" pergunta quando foi.
+    const choices = [];
     mediaType.statuses.forEach((status) => {
-      const label = STATUS_LABELS[status];
+      if (status === "completed") {
+        choices.push(["completed-now", "✓ Assisti agora"]);
+        choices.push(["completed-past", "✓ Já assisti faz tempo"]);
+      } else {
+        choices.push([status, STATUS_LABELS[status]]);
+      }
+    });
+    choices.forEach(([choice, label]) => {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "status-option";
       button.textContent = label;
       button.addEventListener("click", async () => {
+        if (choice.startsWith("completed")) {
+          openStatusPicker(snapshot, mediaType);
+          // Abre já no passo certo: agora salva direto pelo
+          // modal; faz tempo mostra as datas opcionais.
+          addToList(choice);
+          return;
+        }
         options.querySelectorAll("button").forEach((b) => { b.disabled = true; });
         try {
-          await addSnapshotToList(snapshot, mediaType, status);
+          await addSnapshotToList(snapshot, mediaType, choice);
           showToast(`✦ “${snapshot.title}” entrou na sua lista: ${label}.`);
         } catch (error) {
           console.error("ANIMSTAR: falha ao adicionar pelos detalhes", error);
@@ -4426,8 +4553,25 @@ function genreChipButton(genreName, mediaTypeId) {
   chip.textContent = genreName;
   chip.setAttribute("aria-label", `Ver catálogo de ${genreName}`);
   chip.addEventListener("click", () =>
-    navigateTo({ name: "genre", mediaType: mediaTypeId, genreId: found.id, sort: "popularidade" }));
+    navigateTo({ name: "catalog", mediaType: mediaTypeId, genreId: found.id, sort: "popularidade" }));
   return chip;
+}
+
+/* Gêneros bem visíveis logo abaixo do título (correção 32):
+   chips clicáveis para o catálogo do gênero. Antes eles
+   ficavam depois da grade de informações e passavam
+   despercebidos (ex.: Cyberpunk: Edgerunners). */
+function appendDetailGenresTop(info, genreNames, mediaTypeId) {
+  const names = [...new Set((genreNames || []).filter(Boolean))];
+  if (!names.length) return;
+  const chips = document.createElement("p");
+  chips.className = "detail__genres detail__genres--top";
+  const label = document.createElement("span");
+  label.className = "detail__genres-label";
+  label.textContent = "Gêneros";
+  chips.appendChild(label);
+  names.forEach((genre) => chips.appendChild(genreChipButton(genre, mediaTypeId)));
+  info.appendChild(chips);
 }
 
 /* Página de detalhes de série/filme (dados da TMDB). */
@@ -4472,6 +4616,7 @@ function renderTmdbDetail(detail, failed = false) {
     tagline.textContent = `“${detail.tagline}”`;
     info.appendChild(tagline);
   }
+  appendDetailGenresTop(info, detail?.genres || snapshot.genres, mediaType.id);
 
   if (!detail && !failed) {
     const loading = document.createElement("p");
@@ -4542,18 +4687,6 @@ function renderTmdbDetail(detail, failed = false) {
       if (detail.revenue) facts.appendChild(detailFact("Bilheteria", money(detail.revenue)));
     }
     info.appendChild(facts);
-
-    if (detail.genres.length) {
-      const genresTitle = document.createElement("h3");
-      genresTitle.className = "detail__subtitle";
-      genresTitle.textContent = "Gêneros";
-      const chips = document.createElement("p");
-      chips.className = "detail__genres";
-      detail.genres.forEach((genre) => {
-        chips.appendChild(genreChipButton(genre, mediaType.id));
-      });
-      info.append(genresTitle, chips);
-    }
 
     buildSynopsisSection(
       info,
@@ -4685,6 +4818,9 @@ function renderDetail(detail, failed = false) {
     alt.textContent = altTitles.join(" · ");
     info.appendChild(alt);
   }
+  appendDetailGenresTop(info,
+    detail ? detail.genres.map((genre) => GENRE_PT[genre] || genre) : snapshot.genres,
+    "anime");
 
   if (!detail && !failed) {
     const loading = document.createElement("p");
@@ -4733,18 +4869,6 @@ function renderDetail(detail, failed = false) {
       facts.appendChild(detailFact("Terminou em", end));
     }
     info.appendChild(facts);
-
-    if (detail.genres.length) {
-      const genresTitle = document.createElement("h3");
-      genresTitle.className = "detail__subtitle";
-      genresTitle.textContent = "Gêneros";
-      const chips = document.createElement("p");
-      chips.className = "detail__genres";
-      detail.genres.forEach((genre) => {
-        chips.appendChild(genreChipButton(GENRE_PT[genre] || genre, "anime"));
-      });
-      info.append(genresTitle, chips);
-    }
 
     buildSynopsisSection(info, { text: attrs.synopsis, language: "en" }, snapshot, detailState.mediaType, "Kitsu");
   }
@@ -5261,6 +5385,10 @@ const SEASON_SORTS = {
 };
 let seasonArchive = null;
 // { season, format, sort, offset, total, shown, loading, token }
+// Qual seção da Temporada está aberta: "anime" ou o tipo dos
+// lançamentos. Carregamento atrasado de uma seção nunca
+// desenha na outra (correção 28).
+let seasonViewType = "anime";
 
 function seasonArchiveParams(offset) {
   const params = {
@@ -5334,7 +5462,9 @@ function updateSeasonArchiveHead() {
     seasonArchive.genre || "all", { allLabel: "Todos os gêneros" });
   const more = document.getElementById("temporada-carregar-mais");
   // Ordenando por nome, a temporada inteira já vem de uma vez.
-  more.hidden = seasonArchive.sort === "nome" || !(total !== null && shown < total);
+  // Fora da seção de animes, o botão nem aparece.
+  more.hidden = seasonViewType !== "anime"
+    || seasonArchive.sort === "nome" || !(total !== null && shown < total);
   more.disabled = seasonArchive.loading;
   more.textContent = seasonArchive.loading
     ? "Carregando…"
@@ -5373,7 +5503,8 @@ async function loadSeasonArchivePage() {
       seasonArchive.total = page.total;
       seasonArchive.offset += page.items.length;
     }
-    if (token !== seasonArchive.token || currentView !== "season") return;
+    if (token !== seasonArchive.token || currentView !== "season"
+        || seasonViewType !== "anime") return;
     state.replaceChildren();
     if (!entries.length && seasonArchive.shown === 0) {
       setEmpty(state,
@@ -5414,6 +5545,7 @@ function openSeasonArchive(season, { keepFilters = false, replace = false } = {}
 }
 
 function showSeasonView(season, { format = "all", sort = "popularidade", genre = "all", scroll = true } = {}) {
+  seasonViewType = "anime";
   activeMediaType = "anime";
   syncMediaTypeUI();
   syncSeasonTabs("anime");
@@ -5545,8 +5677,20 @@ function setupSeasonArchive() {
 function updateDrawerActive() {
   const activeByView = {
     list: "list", stats: "stats", profile: "profile",
-    season: "season", genres: "genres", catalog: "genres",
+    season: "season", genres: "genres",
   };
+  if (currentView === "catalog") {
+    // Catálogo completo ou por gênero: destaca o tipo dele.
+    document.querySelectorAll("[data-drawer-route]").forEach((item) => {
+      const isActive = item.dataset.drawerRoute === activeMediaType;
+      item.classList.toggle("is-active", isActive);
+      if (isActive) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
+    });
+    const hint = document.getElementById("drawer-search-hint");
+    if (hint) hint.textContent = `Buscar em ${activeMedia().label.toLowerCase()}`;
+    return;
+  }
   let active = activeByView[currentView] || null;
   if (currentView === "home" || currentView === "search" || currentView === "detail") {
     active = activeMediaType === "anime" && currentView === "home"
@@ -5563,7 +5707,7 @@ function updateDrawerActive() {
   });
   const hint = document.getElementById("drawer-search-hint");
   if (hint) {
-    hint.textContent = `Busca rápida em ${activeMedia().label.toLowerCase()} (tipo aberto agora).`;
+    hint.textContent = `Buscar em ${activeMedia().label.toLowerCase()}`;
   }
 }
 function openDrawer() {
@@ -5594,7 +5738,10 @@ function setupDrawer() {
       const route = item.dataset.drawerRoute;
       if (route === "home") navigateTo({ name: "home", mediaType: "anime" });
       else if (route === "anime" || route === "series" || route === "movie") {
-        navigateTo({ name: "home", mediaType: route });
+        // Correção 36: catálogo completo do tipo, no ranking
+        // de popularidade (a vitrine continua no Início/abas).
+        navigateTo({ name: "catalog", mediaType: route,
+          genreId: "all", sort: "popularidade" });
       } else if (route === "season") openSeasonArchive(currentSeason());
       else if (route === "genres") navigateTo({ name: "genres" });
       else if (route === "list") {
@@ -5650,7 +5797,7 @@ function showGenresView({ scroll = true } = {}) {
       chip.textContent = genre.name;
       chip.setAttribute("aria-label", `Ver ${type.label.toLowerCase()} de ${genre.name}`);
       chip.addEventListener("click", () =>
-        navigateTo({ name: "genre", mediaType: type.id, genreId: genre.id, sort: "popularidade" }));
+        navigateTo({ name: "catalog", mediaType: type.id, genreId: genre.id, sort: "popularidade" }));
       chips.appendChild(chip);
     });
     group.append(heading, chips);
@@ -5659,9 +5806,16 @@ function showGenresView({ scroll = true } = {}) {
   if (scroll) section.scrollIntoView({ behavior: "smooth" });
 }
 
-/* ---------- Catálogo por gênero (ordenável/filtrável) ---------- */
+/* ---------- Catálogo completo / por gênero ----------
+   Correções 34–36: Animes/Séries/Filmes do menu abrem o
+   catálogo com TODOS os títulos daquele tipo que a fonte tem
+   cadastrados (genreId "all"), abrindo no ranking de
+   popularidade e reordenável/filtrável por gênero. Clicar em
+   "Mais populares" (e seções equivalentes) cai aqui já
+   ordenado por popularidade. A página inicial segue vitrine. */
 let catalogState = null;
-// { mediaType, genreId, sort, offset, page, total, entries, loading, token }
+// { mediaType, genreId ("all" = todos), sort, offset, page,
+//   total, totalPages, entries, loading, token }
 
 function tmdbSortBy(mediaTypeId, sort) {
   const dateField = mediaTypeId === "movie" ? "primary_release_date" : "first_air_date";
@@ -5700,21 +5854,36 @@ function renderCatalogEntries(grid, entries, mediaType, sort) {
 
 function updateCatalogHead() {
   const { mediaType, genreId, sort, total, entries, loading } = catalogState;
-  const genreName = genreNameFor(mediaType.id, genreId) || "Gênero";
+  const isAll = genreId === "all";
+  const genreName = isAll ? null : (genreNameFor(mediaType.id, genreId) || "Gênero");
+  const allTitle = { anime: "Todos os animes", series: "Todas as séries", movie: "Todos os filmes" }[mediaType.id];
   document.getElementById("catalogo-title").textContent =
-    `${mediaType.label} · ${genreName}`;
-  document.getElementById("catalogo-count").textContent = total !== null && total < 20001
+    isAll ? allTitle : `${mediaType.label} · ${genreName}`;
+  // Kitsu informa o total exato; TMDB trava em 20001 (não é exato).
+  document.getElementById("catalogo-count").textContent =
+    total !== null && (mediaType.source === "kitsu" || total < 20001)
     ? `${total.toLocaleString("pt-BR")} títulos · mostrando ${entries.length.toLocaleString("pt-BR")}`
     : `mostrando ${entries.length.toLocaleString("pt-BR")} títulos`;
-  document.getElementById("catalogo-note").textContent = sort === "nome"
-    ? "Ordenado de A a Z entre os títulos carregados (carregue mais para ampliar). Popularidade, nota e data ordenam no catálogo inteiro da fonte."
-    : sort === "nota" && mediaType.source === "tmdb"
-      ? "Nota: só títulos com pelo menos 200 votos na TMDB, para não aparecer nota 10 de título quase sem voto."
-      : "";
-  fillGenreSelect(document.getElementById("catalogo-genero"), mediaType.id, genreId);
+  const notes = [];
+  if (isAll) {
+    notes.push(mediaType.source === "kitsu"
+      ? "Ranking de tudo o que a Kitsu tem cadastrado, do mais popular ao menos popular. Use “Carregar mais” para continuar descendo."
+      : "Ranking de tudo o que a TMDB tem cadastrado, do mais popular ao menos popular. A TMDB não informa o total exato quando ele é muito grande e limita quantas páginas dá para carregar.");
+  }
+  if (sort === "nome") {
+    notes.push("Ordenado de A a Z entre os títulos carregados (carregue mais para ampliar). Popularidade, nota e data ordenam no catálogo inteiro da fonte.");
+  } else if (sort === "nota" && mediaType.source === "tmdb") {
+    notes.push("Nota: só títulos com pelo menos 200 votos na TMDB, para não aparecer nota 10 de título quase sem voto.");
+  }
+  document.getElementById("catalogo-note").textContent = notes.join(" ");
+  fillGenreSelect(document.getElementById("catalogo-genero"), mediaType.id, genreId,
+    { allLabel: "Todos os gêneros" });
   fillSortSelect(document.getElementById("catalogo-ordem"), sort);
   const more = document.getElementById("catalogo-carregar-mais");
-  more.hidden = !(total === null || entries.length < total);
+  const hasMore = catalogState.totalPages
+    ? catalogState.page <= catalogState.totalPages
+    : (total === null || entries.length < total);
+  more.hidden = !hasMore;
   more.disabled = loading;
   more.textContent = loading ? "Carregando…" : "Carregar mais";
 }
@@ -5730,28 +5899,35 @@ async function loadCatalogPage() {
     let entries;
     let total;
     if (catalogState.mediaType.id === "anime") {
-      const page = await fetchAnimePage({
-        "filter[categories]": String(catalogState.genreId),
+      const params = {
         sort: kitsuSortBy(catalogState.sort),
         "page[limit]": "20",
         "page[offset]": String(catalogState.offset),
         "fields[anime]":
           "canonicalTitle,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
-      });
+      };
+      if (catalogState.genreId !== "all") {
+        params["filter[categories]"] = String(catalogState.genreId);
+      }
+      const page = await fetchAnimePage(params);
       entries = page.items;
       total = page.total;
       catalogState.offset += entries.length;
     } else {
       const extra = {
-        with_genres: String(catalogState.genreId),
         sort_by: tmdbSortBy(catalogState.mediaType.id, catalogState.sort),
       };
+      if (catalogState.genreId !== "all") {
+        extra.with_genres = String(catalogState.genreId);
+      }
       if (catalogState.sort === "nota") extra["vote_count.gte"] = "200";
       const data = await tmdbFetch(
         `discover/${catalogState.mediaType.tmdbPath}`,
         { ...extra, include_adult: "false", page: String(catalogState.page) });
       entries = Array.isArray(data.results) ? data.results : [];
       total = Number(data.total_results) || null;
+      // A TMDB só deixa paginar até a página 500.
+      catalogState.totalPages = Math.min(Number(data.total_pages) || 1, 500);
       catalogState.page += 1;
     }
     if (token !== catalogState.token || currentView !== "catalog") return;
@@ -5783,8 +5959,8 @@ function showCatalogView(mediaTypeId, genreId, sort = "popularidade", { scroll =
   const mediaType = MEDIA_TYPES[mediaTypeId] || MEDIA_TYPES.anime;
   activeMediaType = mediaType.id;
   syncMediaTypeUI();
-  const validGenre = genreNameFor(mediaType.id, genreId)
-    ? String(genreId) : String(genresForType(mediaType.id)[0].id);
+  const validGenre = genreId === "all" || genreNameFor(mediaType.id, genreId)
+    ? String(genreId) : "all";
   const grid = document.getElementById("catalogo-grid");
   const same = catalogState
     && catalogState.mediaType.id === mediaType.id
@@ -5804,7 +5980,7 @@ function showCatalogView(mediaTypeId, genreId, sort = "popularidade", { scroll =
   }
   catalogState = {
     mediaType, genreId: validGenre, sort,
-    offset: 0, page: 1, total: null, entries: [], loading: false,
+    offset: 0, page: 1, total: null, totalPages: null, entries: [], loading: false,
     token: (catalogState?.token || 0) + 1,
   };
   grid.replaceChildren();
@@ -5822,13 +5998,20 @@ function setupCatalog() {
   });
   document.getElementById("catalogo-genero").addEventListener("change", (event) => {
     if (!catalogState) return;
-    navigateTo({ name: "genre", mediaType: catalogState.mediaType.id,
+    navigateTo({ name: "catalog", mediaType: catalogState.mediaType.id,
       genreId: event.target.value, sort: catalogState.sort }, { replace: true });
   });
   document.getElementById("catalogo-ordem").addEventListener("change", (event) => {
     if (!catalogState) return;
-    navigateTo({ name: "genre", mediaType: catalogState.mediaType.id,
+    navigateTo({ name: "catalog", mediaType: catalogState.mediaType.id,
       genreId: catalogState.genreId, sort: event.target.value }, { replace: true });
+  });
+  // "Mais populares" e seções equivalentes da vitrine levam ao
+  // catálogo completo já ordenado por popularidade (34/35).
+  document.querySelectorAll("[data-catalog-link]").forEach((button) => {
+    button.addEventListener("click", () =>
+      navigateTo({ name: "catalog", mediaType: button.dataset.catalogLink,
+        genreId: "all", sort: "popularidade" }));
   });
 }
 
@@ -5927,7 +6110,8 @@ async function loadReleasesBlock(block) {
   if (!data.entries.length) setLoading(stateEl, releasesState.mediaType);
   try {
     const page = await fetchReleasesPage(block);
-    if (token !== releasesState.token || currentView !== "season") return;
+    if (token !== releasesState.token || currentView !== "season"
+        || seasonViewType !== releasesState.mediaType.id) return;
     data.entries.push(...page.entries);
     data.total = page.total;
     data.page += 1;
@@ -5958,6 +6142,7 @@ async function loadReleasesBlock(block) {
 function showReleasesView(mediaTypeId, { genre = "all", sortRecent = "popularidade",
     sortUpcoming = "estreia-antiga", scroll = true } = {}) {
   const mediaType = MEDIA_TYPES[mediaTypeId] || MEDIA_TYPES.movie;
+  seasonViewType = mediaType.id;
   activeMediaType = mediaType.id;
   syncMediaTypeUI();
   syncSeasonTabs(mediaType.id);
@@ -6118,11 +6303,20 @@ function parseRoute(hash) {
   if (head === "serie" && arg) return { name: "detail", mediaType: "series", externalId: arg };
   if (head === "filme" && arg) return { name: "detail", mediaType: "movie", externalId: arg };
   if (head === "generos") return { name: "genres" };
-  if (head === "genero" && arg && parts[2]) {
-    const tipo = { anime: "anime", animes: "anime", series: "series", serie: "series",
-      filme: "movie", filmes: "movie", movie: "movie" }[arg.toLowerCase()];
+  const tipoCatalogo = { anime: "anime", animes: "anime", series: "series", serie: "series",
+    filme: "movie", filmes: "movie", movie: "movie" };
+  if (head === "catalogo" && arg) {
+    const tipo = tipoCatalogo[arg.toLowerCase()];
     if (tipo) {
-      return { name: "genre", mediaType: tipo, genreId: parts[2],
+      return { name: "catalog", mediaType: tipo,
+        genreId: query.get("genero") || "all",
+        sort: query.get("ordem") || "popularidade" };
+    }
+  }
+  if (head === "genero" && arg && parts[2]) {
+    const tipo = tipoCatalogo[arg.toLowerCase()];
+    if (tipo) {
+      return { name: "catalog", mediaType: tipo, genreId: parts[2],
         sort: query.get("ordem") || "popularidade" };
     }
   }
@@ -6175,12 +6369,13 @@ function routeHash(route) {
     }
     case "genres":
       return "#/generos";
-    case "genre": {
-      const tipo = { anime: "anime", series: "series", movie: "filme" }[route.mediaType] || "anime";
+    case "catalog": {
+      const tipo = { anime: "animes", series: "series", movie: "filmes" }[route.mediaType] || "animes";
       const params = new URLSearchParams();
+      if (route.genreId && route.genreId !== "all") params.set("genero", route.genreId);
       if (route.sort && route.sort !== "popularidade") params.set("ordem", route.sort);
       const qs = params.toString();
-      return `#/genero/${tipo}/${encodeURIComponent(route.genreId)}${qs ? `?${qs}` : ""}`;
+      return `#/catalogo/${tipo}${qs ? `?${qs}` : ""}`;
     }
     case "releases": {
       const tipo = route.mediaType === "movie" ? "filmes" : "series";
@@ -6328,8 +6523,9 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
     case "genres":
       showGenresView({ scroll });
       break;
-    case "genre":
-      showCatalogView(route.mediaType, route.genreId, route.sort || "popularidade", { scroll });
+    case "catalog":
+      showCatalogView(route.mediaType, route.genreId || "all",
+        route.sort || "popularidade", { scroll });
       break;
     case "releases":
       showReleasesView(route.mediaType, {
@@ -6566,10 +6762,10 @@ const HELP_CONTENT = {
         "A busca procura no tipo da aba aberta: na aba Séries, ela acha séries; na de Filmes, filmes; na de Animes, animes."],
       ["De onde vêm os dados",
         "Animes vêm da Kitsu; séries e filmes, da TMDB, já com sinopse em português. Toque numa capa para ver detalhes, adicionar à lista e comentar."],
-      ["Menu lateral e gêneros",
-        "O botão ☰ ao lado da logo abre o menu com busca rápida, temporada, gêneros, minha lista, estatísticas e perfil. Em Gêneros você navega pelo catálogo de animes, séries e filmes por gênero, com ordenação."],
+      ["Menu lateral e catálogo completo",
+        "O botão ☰ ao lado da logo abre o menu com busca rápida e toda a navegação. Animes, Séries e Filmes do menu abrem o catálogo completo daquele tipo — todos os títulos da fonte, do mais popular ao menos popular, reordenáveis por nota, nome ou data e filtráveis por gênero. A página inicial continua sendo a vitrine."],
       ["Mais populares e selo de idade",
-        "A página de animes tem a seção “Mais populares”. O selinho no canto de cada capa é a classificação indicativa da fonte — sem dado na fonte, sem selo inventado."],
+        "Tocando em “Mais populares” (ou nas seções de séries e filmes) você cai no catálogo completo já ordenado por popularidade. O selinho no canto de cada capa é a classificação indicativa da fonte — sem dado na fonte, sem selo inventado."],
       ["Voltar do celular",
         "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
     ],
@@ -6587,8 +6783,10 @@ const HELP_CONTENT = {
         "Os cartões grandes somam animes, séries e filmes. Logo abaixo, a tabela “Tempo por tipo” mostra cada um separado — Hoje, Semana, Mês, Ano e Total."],
       ["Pastas, notas e gêneros",
         "Em “Títulos por pasta”, toque numa pasta para ver os títulos com capas. As médias de avaliação são separadas por tipo e clicáveis: abrem o quadro com a distribuição das notas de 1 a 10. “Gêneros mais assistidos” conta cada título começado/terminado uma vez por gênero dele."],
+      ["“Assisti agora” × “já assisti faz tempo”",
+        "Ao marcar um título como assistido, você escolhe: “Assisti agora” conta o tempo no Hoje. “Já assisti faz tempo” nunca conta como hoje — com as datas de início e fim, o tempo se distribui entre elas; sem datas, entra só no Total geral, como “sem data”. Vale para anime, série e filme, adicionando ou concluindo pela lista."],
       ["Filmes e séries",
-        "Filme marcado como “Já assisti” conta a duração dele no dia em que você marcou (ou nas datas que você informar). Série conta episódios × duração média do episódio, com a mesma regra do salto grande."],
+        "Série conta episódios × duração média do episódio. Avançar de 1 a 3 episódios conta no dia da marcação; salto grande de uma vez vira registro em bloco, como nos animes."],
       ["Títulos antigos, de antes desta função",
         "Eles entram no Total geral pelo progresso atual, como tempo “sem data registrada”. O ANIMSTAR nunca inventa datas para eles — mas você pode informar o início e o fim para distribuir."],
       ["O tempo é uma estimativa",
@@ -6607,7 +6805,7 @@ const HELP_CONTENT = {
       ["Filmes: quero ver ou já assisti",
         "Filme não tem episódio: é “Quero ver” ou “Já assisti”, com sua nota. Marcou como assistido, o tempo do filme entra nas Estatísticas."],
       ["Pastas e filtros",
-        "Assistindo, Quero ver, Já assisti e Dropado. Os botões no topo filtram por tipo (Tudo, Animes, Séries, Filmes) e por pasta. Marcar como “Já assisti” completa os episódios automaticamente."],
+        "Assistindo, Quero ver, Já assisti e Dropado. Os botões no topo filtram por tipo (Tudo, Animes, Séries, Filmes) e por pasta. Ao concluir um título, o ANIMSTAR pergunta se você assistiu agora (conta no Hoje das Estatísticas) ou faz tempo (não conta hoje; dá para informar as datas)."],
       ["Datas de início e fim",
         "Em “+ mais informações” dá para informar quando você começou e terminou cada título. Isso ajuda as Estatísticas a colocarem o tempo nos períodos certos, principalmente quando você marca muitos episódios de uma vez."],
       ["Voltar do celular",
@@ -6621,8 +6819,12 @@ const HELP_CONTENT = {
         "Anime: lançamento, episódios, nota, criador, estúdio e gêneros vêm da Kitsu. Série e filme: ano, duração, nota, criação/direção, elenco e gêneros vêm da TMDB. Dado que a fonte não tem aparece como “Não informado”."],
       ["Sinopse em português",
         "Série e filme já têm sinopse em português na TMDB. Anime vem em inglês da Kitsu, então o ANIMSTAR traduz automaticamente (serviço gratuito MyMemory) e guarda a tradução para as próximas pessoas. Toque em “Ver original (inglês)” para comparar. Se a TMDB não tiver a sinopse em português de algum título, acontece o mesmo: traduzimos a versão em inglês e avisamos na tela."],
+      ["Gêneros no topo",
+        "Logo abaixo do título ficam os gêneros da obra. Toque num gênero para abrir o catálogo dele, ordenável e com “carregar mais”."],
+      ["Classificação indicativa: o que significam as siglas",
+        "Na página ela aparece enxuta, ex.: “13+ (PG)” ou “17+ (R)”. Nos animes, a classificação vem da Kitsu: G = livre para todas as idades; PG = orientação dos pais recomendada (quando a Kitsu indica adolescentes, mostramos 13+; sem idade informada, fica só PG); R = restrito, 17+; R18 = somente adultos, 18+. Não é a classificação brasileira, porque a Kitsu não publica a do Brasil para animes. Em séries e filmes, usamos a classificação brasileira da TMDB quando ela tem (L, 10, 12, 14, 16, 18); se as fontes divergem, mostramos as duas, ex.: “16 / 18 (Brasil)”, e o selo da capa usa a maior. Sem brasileira, mostramos a dos EUA avisando, ex.: “PG-13 (EUA)”."],
       ["Na minha lista",
-        "Aqui você adiciona o título e muda pasta, progresso (episódio do anime; temporada + episódio da série; já assisti do filme), nota e datas de início/fim — tudo sincronizado com a Minha lista."],
+        "Aqui você adiciona o título e muda pasta, progresso (episódio do anime; temporada + episódio da série; já assisti do filme), nota e datas de início/fim — tudo sincronizado com a Minha lista. Ao marcar como assistido, escolha “Assisti agora” (conta no Hoje) ou “Já assisti faz tempo” (não conta hoje; datas opcionais)."],
       ["Temporada anterior e próxima",
         "Se o anime tiver outras temporadas, os botões “Temporada anterior” e “Próxima temporada” levam direto para a página delas, sem precisar pesquisar. Cada temporada é um item próprio na sua lista. Filmes, OVAs e histórias paralelas aparecem em “Relacionados”."],
       ["Comentários e spoiler",
@@ -6667,10 +6869,12 @@ const HELP_CONTENT = {
     ],
   },
   catalog: {
-    title: "Como funciona o catálogo por gênero",
+    title: "Como funciona o catálogo",
     items: [
+      ["Todos os títulos, no ranking",
+        "Animes, Séries e Filmes do menu abrem o catálogo completo: tudo o que a fonte tem cadastrado (Kitsu para animes, TMDB para séries e filmes), abrindo do mais popular ao menos popular. “Carregar mais” continua descendo o ranking — se tiver paciência de rolar. A TMDB não informa o total exato quando ele é muito grande e limita quantas páginas dá para carregar."],
       ["Ordenar e filtrar",
-        "Troque o gênero no seletor e ordene por popularidade, nota, nome (A–Z) ou data de lançamento/estreia. Nome ordena entre os títulos carregados; as outras ordens valem para o catálogo inteiro da fonte."],
+        "Filtre por gênero no seletor (ou “Todos os gêneros”) e ordene por popularidade, nota, nome (A–Z) ou data de lançamento/estreia. Nome ordena entre os títulos carregados; as outras ordens valem para o catálogo inteiro da fonte."],
       ["Nota com votos mínimos",
         "Em séries e filmes, ordenar por nota considera só títulos com votos suficientes na TMDB, para não aparecer nota 10 de título quase sem voto."],
       ["Selo de classificação",
@@ -7065,6 +7269,25 @@ function classifyEpisodeDelta(delta) {
   return delta <= 3 ? "progress" : "bulk";
 }
 
+/* Correção 29 — "assisti agora" × "já assisti faz tempo".
+   completion = { when: "now" } registra como progresso de
+   hoje (conta no Hoje), mesmo sendo a obra inteira de uma
+   vez: foi a pessoa quem disse que terminou agora.
+   completion = { when: "past", startedAt, finishedAt }
+   registra em bloco: com datas, distribui entre elas; sem
+   datas, fica "sem data" e NUNCA conta como hoje — nem filme,
+   nem 1 episódio só. Sem completion, vale a regra antiga
+   (avanço pequeno conta no dia; salto grande vira bloco;
+   filme com datas informadas conta nas datas). */
+function resolveActivityKind(item, delta, completion = null) {
+  if (completion?.when === "now") return "progress";
+  if (completion?.when === "past") return "bulk";
+  if (item?.media_type === "movie" && item.started_at && item.finished_at) {
+    return "bulk";
+  }
+  return classifyEpisodeDelta(delta);
+}
+
 /* Distribui os minutos de um bloco igualmente pelos dias
    entre início e fim (inclusive). Sem datas válidas, tudo
    vira "sem data" (undated). */
@@ -7238,9 +7461,17 @@ async function fetchItemActivities(item) {
   }
 }
 
-function activityPayload(item, episodes, kind) {
+function activityPayload(item, episodes, kind, completion = null) {
   const duration = itemDurationMinutes(item);
-  const hasDates = Boolean(item.started_at && item.finished_at);
+  // "Faz tempo" manda nas datas do bloco (podem ser vazias =
+  // sem data); nos outros casos valem as datas do item.
+  const periodStart = completion?.when === "past"
+    ? (completion.startedAt || null)
+    : (item.started_at || null);
+  const periodEnd = completion?.when === "past"
+    ? (completion.finishedAt || null)
+    : (item.finished_at || null);
+  const hasDates = Boolean(periodStart && periodEnd);
   return {
     user_id: currentUser().id,
     list_item_id: item.id,
@@ -7252,17 +7483,17 @@ function activityPayload(item, episodes, kind) {
     minutes: duration ? episodes * duration : null,
     kind,
     activity_date: localDateKey(new Date()),
-    period_start: kind === "bulk" && hasDates ? item.started_at : null,
-    period_end: kind === "bulk" && hasDates ? item.finished_at : null,
+    period_start: kind === "bulk" && hasDates ? periodStart : null,
+    period_end: kind === "bulk" && hasDates ? periodEnd : null,
   };
 }
 
 /* Registra um avanço (ou correção) de episódios. Best-effort:
    nunca quebra o salvamento do item. */
-async function recordEpisodeDelta(item, delta) {
+async function recordEpisodeDelta(item, delta, completion = null) {
   if (!currentUser() || !item?.id || !delta) return;
   if (activityTableAvailable === false) {
-    maybeBulkToast(item, delta);
+    maybeBulkToast(item, delta, completion);
     return;
   }
   if (delta < 0) {
@@ -7270,15 +7501,11 @@ async function recordEpisodeDelta(item, delta) {
     return;
   }
   await ensureItemDurations([item]).catch(() => {});
-  // Filme assistido conta no dia marcado; se a pessoa já
-  // informou as datas, conta nelas (registro em bloco).
-  const kind = item.media_type === "movie" && item.started_at && item.finished_at
-    ? "bulk"
-    : classifyEpisodeDelta(delta);
+  const kind = resolveActivityKind(item, delta, completion);
   try {
     const rows = await restFetch("/rest/v1/watch_activity", {
       method: "POST",
-      body: activityPayload(item, delta, kind),
+      body: activityPayload(item, delta, kind, completion),
       prefer: "return=representation",
     });
     activityTableAvailable = true;
@@ -7287,11 +7514,25 @@ async function recordEpisodeDelta(item, delta) {
     if (isMissingTableError(error)) activityTableAvailable = false;
     else console.warn("ANIMSTAR: não registrei a atividade", error);
   }
-  maybeBulkToast(item, delta);
+  maybeBulkToast(item, delta, completion);
 }
 
-/* Salto grande: avisa e já deixa as datas à mão. */
-function maybeBulkToast(item, delta) {
+/* Salto grande / "faz tempo": avisa e já deixa as datas à mão.
+   "Assisti agora" não avisa nada: contou no Hoje, como pedido. */
+function maybeBulkToast(item, delta, completion = null) {
+  if (completion?.when === "now") return;
+  if (completion?.when === "past") {
+    if (completion.startedAt && completion.finishedAt) {
+      showToast("✦ Registrado nas datas que você informou — o tempo se distribui entre elas nas Estatísticas.");
+    } else {
+      const key = itemKey(item.media_type, item.source, item.external_id);
+      expandedItems.add(key);
+      if (currentView === "list") renderMyList();
+      if (detailState) renderDetailListArea();
+      showToast("✦ Marcado como já assisti faz tempo: não conta como hoje. Se lembrar, informe “Comecei em” e “Terminei em” em “+ mais informações”.");
+    }
+    return;
+  }
   if (classifyEpisodeDelta(delta) !== "bulk") return;
   const key = itemKey(item.media_type, item.source, item.external_id);
   expandedItems.add(key);

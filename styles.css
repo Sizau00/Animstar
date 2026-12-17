@@ -30,6 +30,12 @@
 
 * { box-sizing: border-box; }
 
+/* O atributo hidden sempre vence: sem isto, classes com
+   display próprio (.grid, .season-nav...) ignoravam o hidden
+   e a parte de animes vazava para o fim das seções de
+   séries/filmes da Temporada (correção 28). */
+[hidden] { display: none !important; }
+
 html { scroll-behavior: smooth; }
 
 body {
@@ -427,6 +433,24 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 1rem 3rem; }
 }
 .status-option:hover { background: rgba(139, 92, 246, 0.34); }
 .status-option:disabled { opacity: 0.6; cursor: wait; }
+.status-option small {
+  display: block; margin-top: 0.15rem;
+  color: var(--muted); font-size: 0.82rem; font-weight: 600;
+}
+/* "Já assisti faz tempo": datas opcionais dentro do modal */
+.completion-dates {
+  margin-top: 0.9rem; padding: 0.9rem;
+  background: rgba(7, 11, 31, 0.5);
+  border: 1px solid var(--border); border-radius: 14px;
+}
+.completion-dates__title { margin: 0 0 0.35rem; font-weight: 850; }
+.completion-dates__hint { margin: 0 0 0.8rem; color: var(--muted); font-size: 0.88rem; }
+.completion-dates__row {
+  display: grid; gap: 0.7rem; margin-bottom: 0.8rem;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+}
+.completion-dates__actions { display: flex; gap: 0.55rem; flex-wrap: wrap; }
+.completion-dates__actions .btn { flex: 1; }
 
 /* Filtros e itens da Minha lista */
 .list-filters { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-bottom: 1.1rem; }
@@ -597,6 +621,14 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 1rem 3rem; }
 .detail__unknown { color: var(--muted); font-weight: 600; }
 .detail__subtitle { margin: 1.3rem 0 0.55rem; font-size: 1.12rem; font-weight: 850; }
 .detail__genres { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0; }
+/* Gêneros logo abaixo do título (correção 32): bem visíveis,
+   antes da grade de informações. */
+.detail__genres--top { margin-top: 0.85rem; align-items: center; }
+.detail__genres-label {
+  color: var(--cyan-soft); font-size: 0.78rem; font-weight: 800;
+  text-transform: uppercase; letter-spacing: 0.08em; margin-right: 0.15rem;
+}
+.detail__genres--top .genre-chip { font-size: 0.9rem; padding: 0.34rem 0.8rem; }
 .genre-chip {
   font-size: 0.82rem; font-weight: 750; color: var(--violet-soft);
   border: 1px solid rgba(167, 139, 250, 0.5); border-radius: 999px;
