@@ -86,6 +86,7 @@ const MEDIA_TYPES = {
     none: "Nenhum",
     found: "encontrado",
     source: "kitsu",
+    synopsisLanguage: "en", // Kitsu publica a sinopse em inglês → traduzimos
     available: true,
     progress: { kind: "episode", label: "Episódio atual" },
     searchPlaceholder: "Buscar anime… ex.: Monster, Frieren, PLUTO",
@@ -124,6 +125,7 @@ const MEDIA_TYPES = {
     none: "Nenhuma",
     found: "encontrada",
     source: "tmdb", // fonte futura — ainda não ligada, sem chave no código
+    synopsisLanguage: "pt-BR", // TMDB já entrega sinopse em português: sem tradução
     available: false,
     progress: { kind: "season-episode", label: "Temporada e episódio atuais" },
     searchPlaceholder: "Buscar série…",
@@ -139,6 +141,7 @@ const MEDIA_TYPES = {
     none: "Nenhum",
     found: "encontrado",
     source: "tmdb", // fonte futura — ainda não ligada, sem chave no código
+    synopsisLanguage: "pt-BR", // TMDB já entrega sinopse em português: sem tradução
     available: false,
     progress: { kind: "status-rating", label: "Quero ver / já vi + nota" },
     searchPlaceholder: "Buscar filme…",
@@ -1998,7 +2001,8 @@ function setupMyList() {
    status, episódios, nota, gêneros, estúdio/produtoras
    (animeProductions com papel studio/producer) e criador original
    / direção (animeStaff com papéis "Original Creator"/"Director").
-   A sinopse vem em inglês — a tela avisa, sem inventar tradução.
+   A sinopse vem em inglês e é traduzida automaticamente
+   para português (veja o módulo de tradução abaixo).
    Quando a fonte não tem um dado, mostramos "não informado". */
 const GENRE_PT = {
   Action: "Ação", Adventure: "Aventura", Comedy: "Comédia", Drama: "Drama",
@@ -2427,6 +2431,404 @@ function renderDetailListArea() {
   area.append(summary, createListControls(saved));
 }
 
+/* ---------- Sinopse em português (tradução automática) ----------
+   A Kitsu publica a sinopse em inglês; o ANIMSTAR mostra em
+   português por padrão, com botão para ver o original.
+   Séries/filmes (TMDB, no futuro) já vêm em pt-BR e não passam
+   por aqui — veja synopsisLanguage em MEDIA_TYPES.
+
+   Serviço escolhido (investigado em 17/12/2026): MyMemory
+   (api.mymemory.translated.net) — gratuito, sem chave, sem
+   conta e com CORS liberado para qualquer site. Limites reais:
+   até 500 bytes por chamada e cerca de 5.000 caracteres por dia
+   por endereço de internet (IP) no uso anônimo. As alternativas
+   testadas não serviram: LibreTranslate público hoje exige
+   chave paga ou saiu do ar; Apertium não tem inglês→português;
+   instâncias Lingva/SimplyTranslate/Mozhi falharam nos testes.
+
+   Como o limite diário é por pessoa, o cache é a peça-chave:
+   1) aparelho (localStorage) — reler não gasta tradução;
+   2) compartilhado (tabela synopsis_translations, SQL v4) —
+      quem traduz logado guarda para todo mundo, inclusive
+      visitante deslogado, que só lê. Sem o SQL v4, tudo segue
+      funcionando só com o cache do aparelho, sem erro na tela.
+   A tradução é guardada junto de uma "impressão digital" do
+   texto original: se a Kitsu mudar a sinopse, traduz de novo. */
+const SYNOPSIS_TARGET_LANGUAGE = "pt-BR";
+const SYNOPSIS_CHUNK_MAX_BYTES = 450; // folga abaixo dos 500 da MyMemory
+const SYNOPSIS_LOCAL_CACHE_KEY = "animstar:sinopses-pt:v1";
+const SYNOPSIS_LOCAL_CACHE_MAX = 150;
+const synopsisMemoryCache = new Map(); // chave → tradução (nesta visita)
+let synopsisToken = 0; // evita pintar tradução de anime já trocado
+
+function synopsisHash(text) {
+  let hash = 5381;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0;
+  }
+  return `${hash.toString(36)}-${text.length}`;
+}
+
+const synopsisCacheKey = (mediaType, externalId) =>
+  itemKey(mediaType.id, mediaType.source, externalId);
+
+/* Se um dia a fonte trouxer a sinopse já em português, não
+   retraduzimos. Heurística simples: palavras típicas de cada
+   idioma no texto; português precisa ganhar com folga. */
+function looksPortuguese(text) {
+  const lower = ` ${text.toLowerCase()} `;
+  const count = (words) => words.reduce(
+    (total, word) => total + (lower.split(` ${word} `).length - 1), 0);
+  const pt = count(["de", "uma", "um", "que", "não", "com", "para", "sua", "seu",
+    "história", "mundo", "vida", "jovem", "cidade", "quando", "também", "após"]);
+  const en = count(["the", "and", "with", "his", "her", "who", "when", "their",
+    "world", "life", "young", "city", "after", "from", "into", "this"]);
+  return pt >= 4 && pt > en * 1.5;
+}
+
+const utf8ByteLength = (text) =>
+  (typeof TextEncoder !== "undefined"
+    ? new TextEncoder().encode(text).length
+    : text.length);
+
+/* Divide a sinopse em pedaços dentro do limite da API, sem
+   cortar frases no meio quando possível: primeiro parágrafos,
+   depois frases; frase gigante demais quebra em vírgulas e,
+   em último caso, em palavras. Cada pedaço sabe como se junta
+   ao anterior (" ", "\n\n" ou nada no primeiro). */
+function splitSynopsisChunks(text, maxBytes = SYNOPSIS_CHUNK_MAX_BYTES) {
+  const splitLong = (sentence) => {
+    const parts = [];
+    let rest = sentence.trim();
+    while (utf8ByteLength(rest) > maxBytes) {
+      const limit = Math.floor(maxBytes * 0.9);
+      let cut = -1;
+      for (const mark of ["; ", ", ", " — ", " - ", " "]) {
+        const idx = rest.lastIndexOf(mark, limit);
+        if (idx > limit * 0.4) { cut = idx + mark.trimEnd().length; break; }
+      }
+      if (cut <= 0) cut = limit;
+      parts.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) parts.push(rest);
+    return parts;
+  };
+  // Unidades = frases (ou pedaços de frase gigante), cada uma
+  // sabendo o separador que vem antes dela.
+  const units = [];
+  text.split(/\n\s*\n/).forEach((paragraph, paragraphIndex) => {
+    const protectedText = paragraph
+      .replace(/\b(Dr|Mr|Mrs|Ms|St|Prof|Sr|Sra)\./g, "$1\u0001")
+      .replace(/(\d)\.(\d)/g, "$1\u0001$2");
+    const sentences = (protectedText.match(/[^.!?…]+[.!?…]+["”’)\]]*\s*|[^.!?…]+$/g) || [])
+      .map((s) => s.replace(/\u0001/g, ".").trim())
+      .filter(Boolean);
+    sentences.forEach((sentence, sentenceIndex) => {
+      splitLong(sentence).forEach((piece, pieceIndex) => {
+        units.push({
+          text: piece,
+          sepBefore: sentenceIndex === 0 && pieceIndex === 0 && paragraphIndex > 0
+            ? "\n\n" : " ",
+        });
+      });
+    });
+  });
+  // Empacota as unidades até o limite, atravessando parágrafos
+  // (a quebra de parágrafo viaja dentro do pedaço ou no joinWith).
+  const chunks = [];
+  let current = "";
+  let currentJoinWith = "";
+  units.forEach((unit) => {
+    if (!current) {
+      current = unit.text;
+      currentJoinWith = chunks.length ? unit.sepBefore : "";
+      return;
+    }
+    const candidate = current + unit.sepBefore + unit.text;
+    if (utf8ByteLength(candidate) <= maxBytes) {
+      current = candidate;
+    } else {
+      chunks.push({ text: current, joinWith: currentJoinWith });
+      current = unit.text;
+      currentJoinWith = unit.sepBefore;
+    }
+  });
+  if (current) chunks.push({ text: current, joinWith: currentJoinWith });
+  return chunks;
+}
+
+function decodeHtmlEntities(text) {
+  return text
+    .replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&");
+}
+
+/* Uma chamada à MyMemory. Ela às vezes responde HTTP 200 com o
+   aviso de limite dentro do texto — isso NUNCA pode virar
+   "tradução" guardada, então validamos antes de aceitar. */
+async function translateChunkMyMemory(text) {
+  const params = new URLSearchParams({ q: text, langpair: `en|${SYNOPSIS_TARGET_LANGUAGE}` });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch(`https://api.mymemory.translated.net/get?${params}`, {
+      signal: controller.signal,
+    });
+    const data = await response.json().catch(() => null);
+    const translated = decodeHtmlEntities(
+      String(data?.responseData?.translatedText || "")).trim();
+    const warning = /MYMEMORY WARNING|YOU USED ALL|QUERY LENGTH LIMIT|INVALID (EMAIL|SOURCE|TARGET)|NO QUERY SPECIFIED/i;
+    if (!response.ok || !translated || warning.test(translated)
+        || data?.quotaFinished || String(data?.responseStatus) !== "200") {
+      const error = new Error("MyMemory não traduziu agora");
+      error.code = (response.status === 429 || data?.quotaFinished
+        || /YOU USED ALL/i.test(translated)) ? "quota" : "translate";
+      throw error;
+    }
+    return translated;
+  } catch (error) {
+    if (error.name === "AbortError") {
+      const timeoutError = new Error("A tradução demorou demais");
+      timeoutError.code = "timeout";
+      throw timeoutError;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/* Traduz a sinopse inteira, pedaço a pedaço em sequência
+   (respeita o serviço gratuito e mostra o progresso). */
+async function translateSynopsisText(original, onProgress) {
+  const chunks = splitSynopsisChunks(original);
+  let result = "";
+  for (let i = 0; i < chunks.length; i += 1) {
+    if (onProgress) onProgress(i + 1, chunks.length);
+    const translated = await translateChunkMyMemory(chunks[i].text);
+    result += chunks[i].joinWith + translated;
+  }
+  return result.trim();
+}
+
+/* ----- Cache no aparelho ----- */
+function readLocalSynopsisCache() {
+  try {
+    return JSON.parse(localStorage.getItem(SYNOPSIS_LOCAL_CACHE_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+function getLocalSynopsis(key, hash) {
+  const entry = readLocalSynopsisCache()[key];
+  return entry && entry.hash === hash && entry.text ? entry.text : null;
+}
+
+function saveLocalSynopsis(key, hash, text) {
+  try {
+    const cache = readLocalSynopsisCache();
+    cache[key] = { hash, text, at: Date.now() };
+    const keys = Object.keys(cache);
+    if (keys.length > SYNOPSIS_LOCAL_CACHE_MAX) {
+      keys.sort((a, b) => (cache[a].at || 0) - (cache[b].at || 0))
+        .slice(0, keys.length - SYNOPSIS_LOCAL_CACHE_MAX)
+        .forEach((old) => delete cache[old]);
+    }
+    localStorage.setItem(SYNOPSIS_LOCAL_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    /* sem localStorage ou cheio: segue sem cache do aparelho */
+  }
+}
+
+/* ----- Cache compartilhado (SQL v4; antes dele, silêncio) ----- */
+async function fetchSharedSynopsis(mediaType, externalId, hash) {
+  try {
+    const rows = await publicRestFetch(
+      "/rest/v1/synopsis_translations?select=translated_text"
+      + `&media_type=eq.${encodeURIComponent(mediaType.id)}`
+      + `&source=eq.${encodeURIComponent(mediaType.source)}`
+      + `&external_id=eq.${encodeURIComponent(externalId)}`
+      + `&language=eq.${encodeURIComponent(SYNOPSIS_TARGET_LANGUAGE)}`
+      + `&original_hash=eq.${encodeURIComponent(hash)}&limit=1`
+    );
+    return rows?.[0]?.translated_text || null;
+  } catch {
+    return null; // tabela ainda não existe (SQL v4) ou sem rede
+  }
+}
+
+async function saveSharedSynopsis(mediaType, externalId, hash, text) {
+  if (!currentUser()) return; // visitante só lê; quem guarda é logado
+  try {
+    await restFetch(
+      "/rest/v1/synopsis_translations"
+      + "?on_conflict=media_type,source,external_id,language,original_hash",
+      {
+        method: "POST",
+        prefer: "resolution=ignore-duplicates,return=minimal",
+        body: {
+          media_type: mediaType.id,
+          source: mediaType.source,
+          external_id: String(externalId),
+          language: SYNOPSIS_TARGET_LANGUAGE,
+          original_hash: hash,
+          translated_text: text,
+          created_by: currentUser().id,
+        },
+      }
+    );
+  } catch {
+    /* SQL v4 ainda não rodado ou corrida com outra pessoa:
+       a tradução já está no aparelho, nada quebra */
+  }
+}
+
+/* Ordem: memória da visita → aparelho → compartilhado → API.
+   Tradução nova é guardada no aparelho sempre e, se logado,
+   também no compartilhado para todo mundo. */
+async function resolveSynopsisTranslation(mediaType, externalId, original, onProgress) {
+  const key = synopsisCacheKey(mediaType, externalId);
+  const hash = synopsisHash(original);
+  const memory = synopsisMemoryCache.get(key);
+  if (memory && memory.hash === hash) return memory.text;
+  const local = getLocalSynopsis(key, hash);
+  if (local) {
+    synopsisMemoryCache.set(key, { hash, text: local });
+    return local;
+  }
+  const shared = await fetchSharedSynopsis(mediaType, externalId, hash);
+  if (shared) {
+    saveLocalSynopsis(key, hash, shared);
+    synopsisMemoryCache.set(key, { hash, text: shared });
+    return shared;
+  }
+  const translated = await translateSynopsisText(original, onProgress);
+  saveLocalSynopsis(key, hash, translated);
+  synopsisMemoryCache.set(key, { hash, text: translated });
+  saveSharedSynopsis(mediaType, externalId, hash, translated);
+  return translated;
+}
+
+/* Monta a seção "Sinopse" da página de detalhes: português por
+   padrão, botão para o original em inglês (e voltar), estado de
+   carregamento e, se a tradução falhar, original com aviso e
+   botão de tentar de novo. Título nunca é traduzido. */
+function buildSynopsisSection(info, attrs, snapshot, mediaType) {
+  const original = attrs.synopsis?.trim() || "";
+  const head = document.createElement("div");
+  head.className = "detail__synopsis-head";
+  const title = document.createElement("h3");
+  title.className = "detail__subtitle detail__subtitle--synopsis";
+  title.textContent = "Sinopse";
+  head.appendChild(title);
+
+  const body = document.createElement("p");
+  body.className = "detail__synopsis";
+  body.setAttribute("aria-live", "polite");
+  const note = document.createElement("p");
+  note.className = "detail__source-note";
+
+  if (!original) {
+    body.textContent = "Sinopse não informada pela fonte.";
+    info.append(head, body);
+    return;
+  }
+  if (mediaType.synopsisLanguage === SYNOPSIS_TARGET_LANGUAGE
+      || looksPortuguese(original)) {
+    body.textContent = original;
+    note.textContent = "Sinopse em português, como publicada na fonte.";
+    info.append(head, body, note);
+    return;
+  }
+
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "btn btn--ghost detail__synopsis-toggle";
+  toggle.textContent = "Ver original (inglês)";
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.className = "btn btn--ghost detail__synopsis-toggle";
+  retry.textContent = "Tentar traduzir de novo";
+  retry.hidden = true;
+  head.append(toggle, retry);
+  info.append(head, body, note);
+
+  const token = ++synopsisToken;
+  const stillHere = () => token === synopsisToken
+    && currentView === "detail"
+    && String(detailState?.snapshot.externalId) === String(snapshot.externalId);
+  let mode = "loading"; // loading | pt | en | error
+  let translated = null;
+
+  const paint = () => {
+    retry.hidden = mode !== "error";
+    if (mode === "pt") {
+      body.classList.remove("detail__synopsis--loading");
+      body.textContent = translated;
+      toggle.textContent = "Ver original (inglês)";
+      toggle.hidden = false;
+      note.textContent = "Tradução automática (MyMemory) da sinopse em inglês "
+        + "da Kitsu. Nomes e termos podem variar um pouco.";
+    } else if (mode === "en") {
+      body.classList.remove("detail__synopsis--loading");
+      body.textContent = original;
+      toggle.textContent = "Ver tradução (português)";
+      toggle.hidden = !translated;
+      note.textContent = "Sinopse original em inglês, como publicada na Kitsu.";
+    } else if (mode === "error") {
+      body.classList.remove("detail__synopsis--loading");
+      body.textContent = original;
+      toggle.hidden = true;
+      note.textContent = note.dataset.message
+        || "Não consegui traduzir agora. Sinopse original em inglês, da Kitsu.";
+    }
+  };
+
+  const load = async () => {
+    mode = "loading";
+    retry.hidden = true;
+    toggle.hidden = false;
+    toggle.textContent = "Ver original (inglês)";
+    body.classList.add("detail__synopsis--loading");
+    body.textContent = "Traduzindo sinopse…";
+    note.textContent = "";
+    try {
+      translated = await resolveSynopsisTranslation(
+        mediaType, snapshot.externalId, original,
+        (done, total) => {
+          if (stillHere() && mode === "loading" && total > 1) {
+            body.textContent = `Traduzindo sinopse… (parte ${done} de ${total})`;
+          }
+        }
+      );
+      if (!stillHere()) return;
+      if (mode === "loading") mode = "pt";
+      paint();
+    } catch (error) {
+      if (!stillHere()) return;
+      mode = "error";
+      note.dataset.message = error.code === "quota"
+        ? "O limite gratuito de traduções de hoje acabou por aqui. "
+          + "Sinopse original em inglês — tente de novo amanhã."
+        : "Não consegui traduzir agora (conexão ou serviço de tradução). "
+          + "Sinopse original em inglês, da Kitsu.";
+      paint();
+    }
+  };
+
+  toggle.addEventListener("click", () => {
+    if (mode === "pt") mode = "en";
+    else if (mode === "en" && translated) mode = "pt";
+    else if (mode === "loading") mode = "en"; // lê o original enquanto traduz
+    paint();
+  });
+  retry.addEventListener("click", load);
+  load();
+}
+
 function renderDetail(detail, failed = false) {
   if (!detailState) return;
   const { snapshot } = detailState;
@@ -2537,19 +2939,7 @@ function renderDetail(detail, failed = false) {
       info.append(genresTitle, chips);
     }
 
-    const synopsisTitle = document.createElement("h3");
-    synopsisTitle.className = "detail__subtitle";
-    synopsisTitle.textContent = "Sinopse";
-    const synopsis = document.createElement("p");
-    synopsis.className = "detail__synopsis";
-    synopsis.textContent = attrs.synopsis?.trim() || "Sinopse não informada pela fonte.";
-    info.append(synopsisTitle, synopsis);
-    if (attrs.synopsis?.trim()) {
-      const note = document.createElement("p");
-      note.className = "detail__source-note";
-      note.textContent = "Sinopse em inglês, como publicada na Kitsu (a fonte dos dados).";
-      info.appendChild(note);
-    }
+    buildSynopsisSection(info, attrs, snapshot, detailState.mediaType);
   }
 
   const relationsArea = document.createElement("div");
@@ -3705,7 +4095,9 @@ const HELP_CONTENT = {
     title: "Como funciona a página do anime",
     items: [
       ["Informações do anime",
-        "Lançamento, episódios, nota, criador, estúdio, gêneros e sinopse vêm da Kitsu. A sinopse ainda está em inglês, como publicada na fonte. Dado que a fonte não tem aparece como “Não informado”."],
+        "Lançamento, episódios, nota, criador, estúdio, gêneros e sinopse vêm da Kitsu. Dado que a fonte não tem aparece como “Não informado”."],
+      ["Sinopse em português",
+        "A Kitsu publica a sinopse em inglês, então o ANIMSTAR traduz automaticamente para português (serviço gratuito MyMemory) e guarda a tradução para as próximas pessoas não precisarem traduzir de novo. Toque em “Ver original (inglês)” para comparar. É tradução automática: nomes e termos podem variar um pouco. Se o limite gratuito do dia acabar, a sinopse aparece em inglês com um botão para tentar de novo depois."],
       ["Na minha lista",
         "Aqui você adiciona o anime e muda pasta, episódio (dá para digitar o número), nota e datas de início/fim — tudo sincronizado com a Minha lista."],
       ["Temporada anterior e próxima",
