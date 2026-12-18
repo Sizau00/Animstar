@@ -37,6 +37,8 @@
 [hidden] { display: none !important; }
 
 html { scroll-behavior: smooth; }
+/* Fundo animado nunca cria rolagem lateral nem balança a tela. */
+html, body { overflow-x: clip; }
 
 body {
   margin: 0;
@@ -71,7 +73,7 @@ body {
 }
 
 /* ---------- Céu: nebulosas + estrelas ---------- */
-.sky { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.sky { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none !important; }
 .nebula { position: absolute; border-radius: 50%; filter: blur(70px); opacity: 0.55; }
 .nebula--violet {
   width: 55vmax; height: 55vmax; right: -18vmax; top: -22vmax;
@@ -1289,25 +1291,25 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 1rem 3rem; }
 /* Fundo animado por aba: arte SVG original atrás de tudo.
    pointer-events:none em toda a camada (.sky já garante) e
    opacidade baixa para nunca brigar com a leitura. */
-.sky-scene { position: absolute; inset: 0; display: none; }
+.sky-scene { position: absolute; inset: 0; display: none; pointer-events: none !important; }
 body[data-media-type="anime"] .sky-scene--anime,
 body[data-media-type="series"] .sky-scene--series,
 body[data-media-type="movie"] .sky-scene--movie { display: block; }
 .sky-art {
-  position: absolute; pointer-events: none; user-select: none;
+  position: absolute; pointer-events: none !important; user-select: none;
   filter: drop-shadow(0 10px 24px rgba(2, 4, 18, 0.45));
   will-change: transform;
 }
 .sky-art--rocket {
-  width: clamp(150px, 24vw, 270px); top: 13vh; left: 0; opacity: 0.88;
+  width: clamp(170px, 27vw, 320px); top: 12vh; left: 0; opacity: 0.92;
   animation: sky-rocket-cross 42s linear infinite;
 }
 .sky-art--laika {
-  width: clamp(92px, 14vw, 158px); top: 24vh; right: 3vw; opacity: 0.82;
+  width: clamp(104px, 15vw, 176px); top: 23vh; right: 3vw; opacity: 0.9;
   animation: sky-float 7s ease-in-out infinite;
 }
 .sky-art--tv {
-  width: clamp(118px, 18vw, 205px); left: 2.5vw; bottom: 15vh; opacity: 0.8;
+  width: clamp(132px, 20vw, 232px); left: 2.5vw; bottom: 14vh; opacity: 0.88;
   animation: sky-float 8s ease-in-out infinite;
 }
 .sky-art--popcorn {
@@ -1315,15 +1317,37 @@ body[data-media-type="movie"] .sky-scene--movie { display: block; }
   animation: sky-float 6.5s ease-in-out infinite reverse;
 }
 .sky-art--rocky {
-  width: clamp(140px, 21vw, 235px); right: 2.5vw; bottom: 12vh; opacity: 0.86;
+  width: clamp(156px, 23vw, 262px); right: 2.5vw; bottom: 11vh; opacity: 0.92;
   animation: sky-float 9s ease-in-out infinite;
 }
 .sky-art--reel {
   width: clamp(82px, 12vw, 140px); left: 3.5vw; top: 18vh; opacity: 0.72;
   animation: sky-spin-slow 26s linear infinite;
 }
-.rocket-flame { transform-origin: 54px 105px; animation: sky-flame .55s ease-in-out infinite alternate; }
+.rocket-flame { transform-origin: 74px 132px; animation: sky-flame .55s ease-in-out infinite alternate; }
 .rocket-rider { animation: sky-bob 2.8s ease-in-out infinite; }
+/* Detalhes vivos dos desenhos refeitos (v18) */
+.zoro-arm, .laika-tail, .rocky-wave, .tv-arm, .music-note {
+  transform-box: fill-box;
+}
+.zoro-arm { transform-origin: 8% 92%; animation: sky-wave 2.6s ease-in-out infinite; }
+.laika-tail { transform-origin: 4% 88%; animation: sky-wag 1.1s ease-in-out infinite alternate; }
+.rocky-wave { transform-origin: 6% 94%; animation: sky-wave 3.2s ease-in-out infinite; }
+.tv-arm { transform-origin: 8% 96%; animation: sky-wave 2.9s ease-in-out infinite; }
+.music-note { animation: sky-note 3.4s ease-in-out infinite; }
+.music-note--late { animation-delay: 1.6s; }
+@keyframes sky-wave {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-7deg); }
+}
+@keyframes sky-wag {
+  from { transform: rotate(-6deg); }
+  to { transform: rotate(10deg); }
+}
+@keyframes sky-note {
+  0%, 100% { transform: translateY(0); opacity: .75; }
+  50% { transform: translateY(-9px); opacity: 1; }
+}
 @keyframes sky-rocket-cross {
   0% { transform: translate3d(-115%, 0, 0) rotate(-2deg); }
   45% { transform: translate3d(42vw, -3.2vh, 0) rotate(1.5deg); }
@@ -1354,7 +1378,8 @@ body[data-media-type="movie"] .sky-scene--movie { display: block; }
   .sky-art--reel { left: -24px; top: 14vh; opacity: .5; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .sky-art, .rocket-flame, .rocket-rider { animation: none !important; }
+  .sky-art, .rocket-flame, .rocket-rider, .zoro-arm, .laika-tail,
+  .rocky-wave, .tv-arm, .music-note { animation: none !important; }
   .sky-art--rocket { transform: translate3d(4vw, 0, 0); }
 }
 

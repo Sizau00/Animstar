@@ -237,7 +237,13 @@ function showToast(message) {
 /* Abas Animes / Séries / Filmes: cada uma é uma página inicial
    própria (rota no histórico), com busca dentro do tipo. */
 function setupMediaTabs() {
-  document.querySelectorAll("[data-media-type]").forEach((tab) => {
+  // ATENÇÃO (bug v17→v18): o seletor precisa ser ".media-tab[...]".
+  // O <body> também tem data-media-type (é ele que escolhe o fundo
+  // animado da aba); com "[data-media-type]" puro, o body entrava na
+  // lista e ganhava o clique das abas — aí TODO clique na página
+  // borbulhava até o body e navegava para a home (ou rolava a tela,
+  // se já estivesse nela), impedindo abrir perfil/lista/etc.
+  document.querySelectorAll(".media-tab[data-media-type]").forEach((tab) => {
     tab.addEventListener("click", () => {
       const type = MEDIA_TYPES[tab.dataset.mediaType];
       if (!type || !type.available) return;
@@ -253,7 +259,7 @@ function setupMediaTabs() {
 /* Deixa a aba, o hero e a busca combinando com o tipo ativo. */
 function syncMediaTypeUI() {
   const type = activeMedia();
-  document.querySelectorAll("[data-media-type]").forEach((tab) => {
+  document.querySelectorAll(".media-tab[data-media-type]").forEach((tab) => {
     const isActive = tab.dataset.mediaType === type.id;
     tab.classList.toggle("is-active", isActive);
     tab.setAttribute("aria-pressed", String(isActive));
@@ -1399,6 +1405,7 @@ let pendingOpenStats = false;
 let pendingOpenProfile = false;
 let pendingOpenFriends = false;
 let authHashCaptured = false; // voltou do link de confirmação de e-mail
+let sessionRestored = false; // restoreSession terminou (evita corrida com o resumo do nível)
 let myActivities = null; // registros de watch_activity (null = não carregado)
 let activityTableAvailable = null; // null = ainda não sabemos (SQL v3)
 const cardButtons = []; // { button, snapshot, mediaType } p/ atualizar "na lista"
@@ -1490,25 +1497,41 @@ async function supabaseFetch(path, { method = "GET", body = null, useAuth = fals
   }
 }
 
-/* Renova o token se ele estiver vencido ou perto de vencer. */
-async function ensureFreshSession() {
+/* Renova o token se ele estiver vencido ou perto de vencer.
+   Single-flight: várias chamadas ao mesmo tempo (restaurar a
+   sessão, resumo do nível, lista...) compartilham UMA renovação.
+   O refresh_token do Supabase é de uso único — renovar em
+   paralelo com o mesmo token fazia uma das chamadas falhar e
+   podia derrubar a sessão boa que a outra tinha acabado de salvar. */
+let sessionRefreshPromise = null;
+async function ensureFreshSession({ force = false } = {}) {
   if (!session) return false;
   const now = Math.floor(Date.now() / 1000);
-  if (session.expires_at && session.expires_at - now > 60) return true;
+  if (!force && session.expires_at && session.expires_at - now > 60) return true;
   if (!session.refresh_token) return false;
-  try {
-    const data = await supabaseFetch("/auth/v1/token?grant_type=refresh_token", {
-      method: "POST",
-      body: { refresh_token: session.refresh_token },
-    });
-    const renewed = sessionFromAuthResponse(data);
-    if (!renewed) return false;
-    if (!renewed.user) renewed.user = session.user;
-    saveSession(renewed);
-    return true;
-  } catch {
-    return false;
-  }
+  if (sessionRefreshPromise) return sessionRefreshPromise;
+  const refreshToken = session.refresh_token;
+  const previousUser = session.user;
+  sessionRefreshPromise = (async () => {
+    try {
+      const data = await supabaseFetch("/auth/v1/token?grant_type=refresh_token", {
+        method: "POST",
+        body: { refresh_token: refreshToken },
+      });
+      const renewed = sessionFromAuthResponse(data);
+      if (!renewed) return false;
+      if (!renewed.user) renewed.user = previousUser;
+      // Só grava se ninguém trocou a sessão no meio do caminho
+      // (ex.: a pessoa entrou com outra conta enquanto renovava).
+      if (session && session.refresh_token === refreshToken) saveSession(renewed);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      sessionRefreshPromise = null;
+    }
+  })();
+  return sessionRefreshPromise;
 }
 
 /* Chamada ao banco (PostgREST) já logado; tenta renovar 1x se der 401. */
@@ -1518,7 +1541,9 @@ async function restFetch(path, options = {}) {
     return await supabaseFetch(path, { ...options, useAuth: true });
   } catch (error) {
     if (error.status === 401 && session?.refresh_token) {
-      const renewed = await ensureFreshSession().catch(() => false);
+      // Token recusado mesmo "dentro do prazo" (revogado/expirado
+      // no servidor): força uma renovação de verdade e tenta 1x.
+      const renewed = await ensureFreshSession({ force: true }).catch(() => false);
       if (renewed) return supabaseFetch(path, { ...options, useAuth: true });
     }
     throw error;
@@ -1643,7 +1668,7 @@ function updateAuthUI() {
     chip.setAttribute("aria-label",
       `Abrir meu perfil (${profileDisplayName()}${info ? `, nível ${info.name}` : ""})`);
     chip.hidden = false;
-    if (!info && !levelSummaryCache.has(user.id) && !levelSummaryPending.has(user.id)) {
+    if (sessionRestored && !info && !levelSummaryCache.has(user.id) && !levelSummaryPending.has(user.id)) {
       ensureLevelInfos([user.id]).then(() => updateAuthUI()).catch(() => {});
     }
     button.textContent = "Sair";
@@ -2138,7 +2163,8 @@ async function showProfileView({ scroll = true } = {}) {
     try {
       await loadMyProfile();
       renderProfile();
-    } catch {
+    } catch (error) {
+      if (error?.status === 401) { expireSessionAndAskLogin(); return; }
       setProfileMessage("Não consegui carregar seu perfil agora. Verifique sua internet e tente de novo.");
     }
   }
@@ -2309,7 +2335,7 @@ function openAuthModal(mode = "login", message = null) {
   setAuthMode(mode);
   if (message) setAuthMessage(message, true);
   openModal("auth");
-  setTimeout(() => document.getElementById("auth-email").focus(), 50);
+  setTimeout(() => document.getElementById("auth-email").focus({ preventScroll: true }), 50);
 }
 
 /* keepHistoryEntry: usado quando outro modal vai ocupar o
@@ -2322,6 +2348,7 @@ function closeAuthModal({ keepHistoryEntry = false } = {}) {
 
 /* Depois de entrar/criar conta com sessão ativa. */
 async function onSignedIn(welcomeMessage) {
+  sessionRestored = true;
   updateAuthUI();
   // Se vai abrir o modal de status, ele herda o passo do
   // histórico do modal de login (sem duplicar nem pular).
@@ -2504,6 +2531,15 @@ function captureSessionFromHash() {
 }
 
 async function restoreSession() {
+  try {
+    await restoreSessionInner();
+  } finally {
+    sessionRestored = true;
+    updateAuthUI();
+  }
+}
+
+async function restoreSessionInner() {
   const fromHash = authHashCaptured;
   if (!session) session = loadStoredSession();
   if (!session) {
@@ -2511,12 +2547,17 @@ async function restoreSession() {
     startPresence();
     return;
   }
+  const tokenBefore = session.refresh_token;
   const fresh = await ensureFreshSession();
-  if (!fresh && session.expires_at && session.expires_at < Math.floor(Date.now() / 1000)) {
+  if (!fresh && session?.refresh_token === tokenBefore
+      && session.expires_at && session.expires_at < Math.floor(Date.now() / 1000)) {
+    // Sessão vencida de verdade (e ninguém salvou uma nova no
+    // meio do caminho): avisa com clareza em vez de o clique
+    // simplesmente não responder.
     saveSession(null);
     updateAuthUI();
     startPresence();
-    handleAuthRouteWithoutUser();
+    handleAuthRouteWithoutUser("Sua sessão expirou. Entre de novo para continuar de onde parou.");
     return;
   }
   if (!session.user) {
@@ -2528,7 +2569,7 @@ async function restoreSession() {
       saveSession(null);
       updateAuthUI();
       startPresence();
-      handleAuthRouteWithoutUser();
+      handleAuthRouteWithoutUser("Sua sessão expirou. Entre de novo para continuar de onde parou.");
       return;
     }
   }
@@ -3061,7 +3102,8 @@ async function showMyListView({ scroll = true } = {}) {
     try {
       await loadMyItems();
       refreshCardButtons();
-    } catch {
+    } catch (error) {
+      if (error?.status === 401) { expireSessionAndAskLogin(); return; }
       state.replaceChildren();
       const errorBox = document.createElement("div");
       errorBox.className = "state__box state__box--error";
@@ -6551,11 +6593,11 @@ function updateDrawerActive() {
 function openDrawer() {
   updateDrawerActive();
   openModal("drawer");
-  setTimeout(() => document.getElementById("drawer-search-input").focus(), 60);
+  setTimeout(() => document.getElementById("drawer-search-input").focus({ preventScroll: true }), 60);
 }
 function closeDrawer() {
   closeModal("drawer");
-  document.getElementById("menu-btn").focus();
+  document.getElementById("menu-btn").focus({ preventScroll: true });
 }
 function setupDrawer() {
   document.getElementById("menu-btn").addEventListener("click", openDrawer);
@@ -7319,6 +7361,7 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
     return;
   }
 
+  try {
   switch (route.name) {
     case "search":
       if (route.query) {
@@ -7392,6 +7435,19 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
     default:
       showHomeView(scroll, route.mediaType || "anime");
   }
+  } catch (error) {
+    // Uma tela quebrando não pode travar o site inteiro nem
+    // jogar a pessoa de volta para a home sem explicação.
+    console.error("ANIMSTAR: falha ao abrir a tela", route.name, error);
+    const sectionId = { list: "minha-lista", profile: "perfil", stats: "estatisticas",
+      friends: "amigos" }[route.name];
+    if (sectionId) {
+      hideAllViews();
+      currentView = route.name;
+      document.getElementById(sectionId).hidden = false;
+    }
+    showToast("Ops! Algo travou ao abrir esta tela. Toque de novo para tentar. ✦");
+  }
   updateHelpButton();
   if (restoreScrollY !== null) applyPendingScroll();
 }
@@ -7444,8 +7500,18 @@ function goBackOrHome() {
   }
 }
 
+/* Sessão caiu no meio do uso (401 sem renovação): limpa e
+   pede login com explicação, em vez de tela morta. */
+function expireSessionAndAskLogin() {
+  saveSession(null);
+  myProfile = null;
+  myItemsLoaded = false;
+  updateAuthUI();
+  handleAuthRouteWithoutUser("Sua sessão expirou. Entre de novo para continuar de onde parou.");
+}
+
 /* Sessão não restaurou e a tela atual pede login. */
-function handleAuthRouteWithoutUser() {
+function handleAuthRouteWithoutUser(message = "Entre ou crie sua conta grátis para ver esta tela.") {
   if (AUTH_VIEWS.includes(currentView) && !currentUser()) {
     const route = { name: currentView };
     history.replaceState(
@@ -7458,7 +7524,9 @@ function handleAuthRouteWithoutUser() {
     if (route.name === "list") pendingOpenList = true;
     if (route.name === "profile") pendingOpenProfile = true;
     if (route.name === "stats") pendingOpenStats = true;
-    openAuthModal("login", "Entre ou crie sua conta grátis para ver esta tela.");
+    openAuthModal("login", message);
+  } else if (message.includes("expirou")) {
+    showToast("Sua sessão expirou. Toque em Entrar para continuar. ✦");
   }
 }
 
@@ -8191,13 +8259,19 @@ function levelInfoFromMinutes(minutes) {
 }
 
 function myLevelInfo() {
-  if (!currentUser()) return null;
-  if (myItemsLoaded) {
-    const minutes = [...myItems.values()].reduce(
-      (sum, item) => sum + (itemWatchMinutes(item) || 0), 0);
-    return levelInfoFromMinutes(minutes);
+  // O nível é enfeite: se algo falhar aqui, o chip do topo e a
+  // navegação continuam funcionando, só sem emoji/barrinha.
+  try {
+    if (!currentUser()) return null;
+    if (myItemsLoaded) {
+      const minutes = [...myItems.values()].reduce(
+        (sum, item) => sum + (itemWatchMinutes(item) || 0), 0);
+      return levelInfoFromMinutes(minutes);
+    }
+    return levelSummaryCache.get(currentUser().id) || null;
+  } catch {
+    return null;
   }
-  return levelSummaryCache.get(currentUser().id) || null;
 }
 
 function createLevelEmoji(userId, knownInfo = null) {
@@ -8238,6 +8312,7 @@ async function ensureLevelInfos(userIds) {
     .filter((id) => !levelSummaryCache.has(id) && !levelSummaryPending.has(id));
   if (!wanted.length) { fillLevelEmojiPlaceholders(); return; }
   const job = (async () => {
+   try {
     let summaries = null;
     try {
       const path = "/rest/v1/rpc/profile_achievements_summaries";
@@ -8261,9 +8336,17 @@ async function ensureLevelInfos(userIds) {
       levelSummaryCache.set(id, row
         ? levelInfoFromMinutes(row.minutes)
         : null);
-      levelSummaryPending.delete(id);
     });
     fillLevelEmojiPlaceholders();
+   } catch {
+    // Resumo indisponível: fica sem emoji, sem travar nada e
+    // sem tentar de novo em loop (cache guarda o "não sei").
+    wanted.forEach((id) => {
+      if (!levelSummaryCache.has(id)) levelSummaryCache.set(id, null);
+    });
+   } finally {
+    wanted.forEach((id) => levelSummaryPending.delete(id));
+   }
   })();
   wanted.forEach((id) => levelSummaryPending.set(id, job));
   return job;
@@ -9863,7 +9946,8 @@ async function renderStats() {
   }
   try {
     if (!myItemsLoaded) await loadMyItems();
-  } catch {
+  } catch (error) {
+    if (error?.status === 401) { expireSessionAndAskLogin(); return; }
     if (token !== statsToken || currentView !== "stats") return;
     state.replaceChildren();
     setError(state, () => renderStats(), MEDIA_TYPES.anime);
@@ -10146,7 +10230,10 @@ async function renderStats() {
 }
 
 /* ---------- Início ---------- */
+let initDone = false;
 function init() {
+  if (initDone) return; // handlers duplicados quebram a navegação
+  initDone = true;
   makeStars();
   setupMediaTabs();
   setupSurprise();
