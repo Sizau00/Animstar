@@ -7,7 +7,13 @@
   <meta name="theme-color" content="#070b1f">
   <title>ANIMSTAR — animes, séries e filmes</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%AD%90%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="styles.css?v=20">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
+  <link rel="stylesheet" href="styles.css?v=21">
 </head>
 <body data-media-type="anime">
   <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
@@ -489,6 +495,7 @@
 
   <footer class="footer">
     <p class="online-count" id="online-count" hidden></p>
+    <button type="button" class="btn btn--amber btn--small install-app" id="install-app" hidden>📲 Instalar aplicativo</button>
     <p><strong>ANIMSTAR</strong> — feito para fãs de animes, séries e filmes, estrela por estrela. ✦</p>
     <p class="footer__small">
       Dados e capas de animes: <a href="https://kitsu.io" target="_blank" rel="noopener noreferrer">Kitsu</a>.
@@ -625,6 +632,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=20"></script>
+  <script src="app.js?v=21"></script>
 </body>
 </html>

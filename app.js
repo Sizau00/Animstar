@@ -3857,7 +3857,7 @@ async function fetchAnimeDetail(externalId) {
   const params = new URLSearchParams({
     include: "genres,animeProductions.producer,animeStaff.person",
     "fields[anime]":
-      "canonicalTitle,titles,synopsis,startDate,endDate,status,episodeCount,episodeLength,averageRating,ageRating,ageRatingGuide,subtype,posterImage,coverImage",
+      "canonicalTitle,titles,synopsis,startDate,endDate,status,episodeCount,episodeLength,averageRating,ageRating,ageRatingGuide,subtype,posterImage,coverImage,youtubeVideoId",
     "fields[genres]": "name",
     "fields[animeProductions]": "role,producer",
     "fields[producers]": "name",
@@ -3942,14 +3942,218 @@ const MOVIE_STATUS_PT = {
   Canceled: "Cancelado",
 };
 
+
+/* ---------- Onde assistir + trailer (v21, itens 53–54) ----------
+   Séries/filmes: TMDB watch/providers (região BR) e videos.
+   Anime: trailer da Kitsu (youtubeVideoId); "onde assistir" só
+   quando o mesmo título existe na TMDB com correspondência
+   confiável (nome exato + ano + gênero animação) — sem
+   confiança, a tela diz honestamente que não sabe. Nunca
+   inventamos disponibilidade. */
+// WATCH_PURE_START
+function normalizeTitleKey(value) {
+  return String(value || "")
+    .normalize("NFD").replace(/[̀-ͯ]/g, "")
+    .toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+/* Escolhe o melhor trailer do YouTube: oficial > trailer >
+   teaser, português > qualquer idioma, mais recente. */
+function pickTrailer(videos) {
+  const list = (videos || []).filter(
+    (v) => v && v.site === "YouTube" && v.key && /^(Trailer|Teaser)$/.test(v.type || ""));
+  if (!list.length) return null;
+  const score = (v) =>
+    (v.official ? 8 : 0)
+    + (v.type === "Trailer" ? 4 : 0)
+    + (v.iso_639_1 === "pt" ? 2 : 0);
+  const best = [...list].sort((a, b) =>
+    score(b) - score(a)
+    || String(b.published_at || "").localeCompare(String(a.published_at || "")))[0];
+  return { youtubeId: best.key, name: best.name || "Trailer oficial" };
+}
+
+const WATCH_GROUPS = [
+  ["flatrate", "Incluso na assinatura"],
+  ["free", "Grátis"],
+  ["ads", "Grátis com anúncios"],
+  ["rent", "Alugar"],
+  ["buy", "Comprar"],
+];
+
+function normalizeWatchProviders(br) {
+  if (!br || typeof br !== "object") return null;
+  const groups = [];
+  for (const [key, label] of WATCH_GROUPS) {
+    const providers = (br[key] || [])
+      .filter((p) => p && p.provider_name)
+      .sort((a, b) => (a.display_priority ?? 99) - (b.display_priority ?? 99))
+      .map((p) => ({
+        name: p.provider_name,
+        logo: p.logo_path ? `${TMDB_CONFIG.image}/w92${p.logo_path}` : null,
+      }));
+    if (providers.length) groups.push({ key, label, providers });
+  }
+  if (!groups.length) return null;
+  return { link: typeof br.link === "string" ? br.link : null, groups };
+}
+
+/* Correspondência confiável anime (Kitsu) → TMDB: nome exato
+   (normalizado) entre os títulos conhecidos, gênero animação
+   (16) e ano a no máximo 1 de distância; precisa ser único. */
+function matchAnimeOnTmdb(results, titles, year) {
+  const keys = new Set((titles || []).map(normalizeTitleKey).filter(Boolean));
+  if (!keys.size) return null;
+  const matches = (results || []).filter((r) => {
+    if (!r || !(r.genre_ids || []).includes(16)) return false;
+    const names = [r.name, r.title, r.original_name, r.original_title]
+      .map(normalizeTitleKey).filter(Boolean);
+    if (!names.some((n) => keys.has(n))) return false;
+    const date = r.first_air_date || r.release_date || "";
+    const resultYear = Number(date.slice(0, 4)) || null;
+    if (year && resultYear && Math.abs(resultYear - year) > 1) return false;
+    return true;
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+// WATCH_PURE_END
+
+const animeWatchCache = new Map(); // kitsu id → watchProviders|null
+
+async function fetchAnimeWatchProviders(snapshot, attrs) {
+  const cacheKey = String(snapshot.externalId);
+  if (animeWatchCache.has(cacheKey)) return animeWatchCache.get(cacheKey);
+  let result = null;
+  try {
+    const isMovie = attrs?.subtype === "movie";
+    const titles = [attrs?.canonicalTitle, attrs?.titles?.en, snapshot.title];
+    const year = Number(String(attrs?.startDate || "").slice(0, 4)) || null;
+    const query = titles.find(Boolean);
+    if (query) {
+      const search = await tmdbFetch(`search/${isMovie ? "movie" : "tv"}`, {
+        query, include_adult: "false",
+      });
+      const match = matchAnimeOnTmdb(search.results, titles, year);
+      if (match) {
+        const data = await tmdbFetch(
+          `${isMovie ? "movie" : "tv"}/${match.id}/watch/providers`, { language: "pt-BR" });
+        result = normalizeWatchProviders(data.results?.BR);
+      }
+    }
+  } catch { result = null; }
+  animeWatchCache.set(cacheKey, result);
+  return result;
+}
+
+/* Seção "Onde assistir" com as logos dos streamings (BR). */
+function buildWatchSection(watchProviders, { honestEmpty = false } = {}) {
+  const section = document.createElement("section");
+  section.className = "detail__watch";
+  const title = document.createElement("h3");
+  title.className = "detail__subtitle";
+  title.textContent = "Onde assistir";
+  section.appendChild(title);
+
+  if (!watchProviders) {
+    if (!honestEmpty) return null;
+    const note = document.createElement("p");
+    note.className = "detail__source-note";
+    note.textContent = "Não temos informação confiável de onde este título está disponível no Brasil agora.";
+    section.appendChild(note);
+    return section;
+  }
+
+  watchProviders.groups.forEach((group) => {
+    const row = document.createElement("div");
+    row.className = "watch-group";
+    const label = document.createElement("span");
+    label.className = "watch-group__label";
+    label.textContent = group.label;
+    row.appendChild(label);
+    const chips = document.createElement("div");
+    chips.className = "watch-group__chips";
+    group.providers.forEach((provider) => {
+      const chip = document.createElement(watchProviders.link ? "a" : "span");
+      chip.className = "watch-chip";
+      if (watchProviders.link) {
+        chip.href = watchProviders.link;
+        chip.target = "_blank";
+        chip.rel = "noopener noreferrer";
+        chip.title = `Ver onde assistir: ${provider.name}`;
+      }
+      if (provider.logo) {
+        const img = document.createElement("img");
+        img.src = provider.logo;
+        img.alt = "";
+        img.loading = "lazy";
+        img.width = 28;
+        img.height = 28;
+        chip.appendChild(img);
+      }
+      const name = document.createElement("span");
+      name.textContent = provider.name;
+      chip.appendChild(name);
+      chips.appendChild(chip);
+    });
+    row.appendChild(chips);
+    section.appendChild(row);
+  });
+
+  const note = document.createElement("p");
+  note.className = "detail__source-note";
+  note.textContent = "Disponibilidade no Brasil via TMDB (dados JustWatch) — pode mudar a qualquer momento.";
+  section.appendChild(note);
+  return section;
+}
+
+/* Trailer leve: miniatura + botão play; o iframe do YouTube
+   (domínio sem cookies) só entra quando a pessoa toca. */
+function buildTrailerSection(trailer) {
+  if (!trailer?.youtubeId || !/^[\w-]{6,20}$/.test(trailer.youtubeId)) return null;
+  const section = document.createElement("section");
+  section.className = "detail__trailer";
+  const title = document.createElement("h3");
+  title.className = "detail__subtitle";
+  title.textContent = "Trailer";
+  section.appendChild(title);
+
+  const frame = document.createElement("div");
+  frame.className = "trailer-frame";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "trailer-frame__button";
+  button.setAttribute("aria-label", `Assistir ao trailer: ${trailer.name || "Trailer oficial"}`);
+  const thumb = document.createElement("img");
+  thumb.src = `https://i.ytimg.com/vi/${trailer.youtubeId}/hqdefault.jpg`;
+  thumb.alt = "";
+  thumb.loading = "lazy";
+  const play = document.createElement("span");
+  play.className = "trailer-frame__play";
+  play.setAttribute("aria-hidden", "true");
+  play.textContent = "▶";
+  button.append(thumb, play);
+  button.addEventListener("click", () => {
+    const iframe = document.createElement("iframe");
+    iframe.src = `https://www.youtube-nocookie.com/embed/${trailer.youtubeId}?autoplay=1&rel=0`;
+    iframe.title = trailer.name || "Trailer oficial";
+    iframe.allow = "accelerometer; autoplay; encrypted-media; picture-in-picture";
+    iframe.allowFullscreen = true;
+    iframe.referrerPolicy = "strict-origin-when-cross-origin";
+    frame.replaceChildren(iframe);
+  });
+  frame.appendChild(button);
+  section.appendChild(frame);
+  return section;
+}
+
 async function fetchTmdbDetail(mediaType, externalId) {
   const cacheKey = `${mediaType.id}:${externalId}`;
   if (tmdbDetailCache.has(cacheKey)) return tmdbDetailCache.get(cacheKey);
   const path = `${mediaType.tmdbPath}/${encodeURIComponent(externalId)}`;
   const data = await tmdbFetch(path, {
     append_to_response: mediaType.id === "movie"
-      ? "credits,release_dates"
-      : "credits,content_ratings",
+      ? "credits,release_dates,videos,watch/providers"
+      : "credits,content_ratings,videos,watch/providers",
   });
 
   let overview = (data.overview || "").trim();
@@ -3960,6 +4164,16 @@ async function fetchTmdbDetail(mediaType, externalId) {
       overview = (fallback.overview || "").trim();
       if (overview) overviewLanguage = "en";
     } catch { /* fica sem sinopse, com aviso na tela */ }
+  }
+
+  // Trailer (item 54): prefere oficial em português; sem um bom
+  // em pt-BR, busca os vídeos em inglês (trailer original).
+  let trailer = pickTrailer(data.videos?.results);
+  if (!trailer) {
+    try {
+      const en = await tmdbFetch(path, { language: "en-US", append_to_response: "videos" });
+      trailer = pickTrailer(en.videos?.results);
+    } catch { /* sem trailer: a seção some, sem erro */ }
   }
 
   const cast = (data.credits?.cast || []).slice(0, 8).map((person) => ({
@@ -4002,6 +4216,8 @@ async function fetchTmdbDetail(mediaType, externalId) {
     companies: (data.production_companies || []).map((c) => c.name).filter(Boolean),
     cast,
     tagline: (data.tagline || "").trim() || null,
+    trailer,
+    watchProviders: normalizeWatchProviders(data["watch/providers"]?.results?.BR),
   };
 
   if (mediaType.id === "series") {
@@ -5028,7 +5244,7 @@ function renderTmdbDetail(detail, failed = false) {
       const start = formatDate(detail.firstAirDate);
       const year = detail.firstAirDate ? detail.firstAirDate.slice(0, 4) : null;
       facts.append(
-        detailFact("Estreia", start ? `${start}${year ? ` (${year})` : ""}` : null),
+        detailFact("Estreia", start),
         detailFact("Status", detail.statusLabel),
         detailFact("Temporadas e episódios",
           detail.totalSeasons || detail.totalEpisodes
@@ -5054,7 +5270,7 @@ function renderTmdbDetail(detail, failed = false) {
         ? value.toLocaleString("pt-BR", { style: "currency", currency: "USD", maximumFractionDigits: 0 })
         : null;
       facts.append(
-        detailFact("Lançamento", release ? `${release}${year ? ` (${year})` : ""}` : null),
+        detailFact("Lançamento", release),
         detailFact("Status", detail.statusLabel),
         detailFact("Duração", detail.runtime ? formatWatchTime(detail.runtime) : null),
         detailFact("Nota na TMDB", ratingText),
@@ -5078,6 +5294,11 @@ function renderTmdbDetail(detail, failed = false) {
       note.textContent = "A TMDB ainda não tem a sinopse em português deste título — por isso ela veio em inglês e foi traduzida automaticamente.";
       info.appendChild(note);
     }
+
+    const watchSection = buildWatchSection(detail.watchProviders, { honestEmpty: true });
+    if (watchSection) info.appendChild(watchSection);
+    const trailerSection = buildTrailerSection(detail.trailer);
+    if (trailerSection) info.appendChild(trailerSection);
 
     if (mediaType.id === "series" && detail.seasons?.length) {
       const seasonsTitle = document.createElement("h3");
@@ -5229,7 +5450,7 @@ function renderDetail(detail, failed = false) {
     const facts = document.createElement("dl");
     facts.className = "detail__facts";
     facts.append(
-      detailFact("Lançamento", start ? `${start}${year ? ` (${year})` : ""}` : null),
+      detailFact("Lançamento", start),
       detailFact("Status de exibição", AIRING_STATUS_PT[attrs.status] || attrs.status || null),
       detailFact("Episódios",
         attrs.episodeCount
@@ -5250,6 +5471,26 @@ function renderDetail(detail, failed = false) {
     info.appendChild(facts);
 
     buildSynopsisSection(info, { text: attrs.synopsis, language: "en" }, snapshot, detailState.mediaType, "Kitsu");
+
+    // Onde assistir (v21): só com correspondência confiável na
+    // TMDB; enquanto busca, um aviso discreto no lugar.
+    const watchSlot = document.createElement("div");
+    watchSlot.id = "detalhes-onde-assistir";
+    const watchLoading = document.createElement("p");
+    watchLoading.className = "detail__source-note";
+    watchLoading.textContent = "Procurando onde assistir no Brasil…";
+    watchSlot.appendChild(watchLoading);
+    info.appendChild(watchSlot);
+    const watchToken = detailState;
+    fetchAnimeWatchProviders(snapshot, attrs).then((providers) => {
+      if (detailState !== watchToken || !watchSlot.isConnected) return;
+      const section = buildWatchSection(providers, { honestEmpty: true });
+      watchSlot.replaceChildren(...(section ? [section] : []));
+    }).catch(() => { watchSlot.replaceChildren(); });
+
+    const trailerSection = buildTrailerSection(
+      attrs.youtubeVideoId ? { youtubeId: attrs.youtubeVideoId, name: "Trailer oficial" } : null);
+    if (trailerSection) info.appendChild(trailerSection);
   }
 
   const relationsArea = document.createElement("div");
@@ -10238,6 +10479,45 @@ async function renderStats() {
 
 /* ---------- Início ---------- */
 let initDone = false;
+
+/* ---------- Aplicativo instalável (PWA, v21 item 56) ----------
+   O service worker guarda só a casca do site (HTML/CSS/JS,
+   ícones e imagens do fundo) para abrir rápido e como app.
+   Ele NUNCA intercepta Supabase/Kitsu/TMDB/YouTube — login,
+   listas e dados sempre vêm da rede, fresquinhos. */
+let deferredInstallPrompt = null;
+
+function setupPwa() {
+  if ("serviceWorker" in navigator
+      && (location.protocol === "https:" || location.hostname === "localhost")) {
+    navigator.serviceWorker.register("sw.js").catch(() => {
+      /* sem service worker o site funciona igual, só não instala */
+    });
+  }
+  const button = document.getElementById("install-app");
+  if (!button) return;
+  const standalone = window.matchMedia("(display-mode: standalone)").matches
+    || window.navigator.standalone === true;
+  if (standalone) return; // já é o aplicativo aberto
+  window.addEventListener("beforeinstallprompt", (event) => {
+    event.preventDefault();
+    deferredInstallPrompt = event;
+    button.hidden = false;
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    button.hidden = true;
+    showToast("✦ ANIMSTAR instalado! Ele está na sua tela inicial.");
+  });
+  button.addEventListener("click", async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    try { await deferredInstallPrompt.userChoice; } catch { /* pessoa desistiu */ }
+    deferredInstallPrompt = null;
+    button.hidden = true;
+  });
+}
+
 function init() {
   if (initDone) return; // handlers duplicados quebram a navegação
   initDone = true;
@@ -10258,6 +10538,7 @@ function init() {
   setupRatings();
   setupFriends();
   setupPresence();
+  setupPwa();
   setupRouter();
 
   // Pular para o conteúdo sem mexer no endereço (rota).

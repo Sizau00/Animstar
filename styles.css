@@ -1490,3 +1490,42 @@ body[data-media-type="movie"] .sky-scene--movie { display: block; }
   outline: none; border-color: var(--cyan);
   box-shadow: 0 0 0 3px rgba(34, 211, 238, .3);
 }
+
+/* Onde assistir + trailer (v21, itens 53–54) */
+.detail__watch, .detail__trailer { max-width: 46rem; }
+.watch-group { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; margin: 0.55rem 0; }
+.watch-group__label {
+  flex: none; min-width: 10.5rem; color: var(--cyan-soft);
+  font-size: 0.8rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em;
+}
+.watch-group__chips { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.watch-chip {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  padding: 0.35rem 0.75rem 0.35rem 0.4rem; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--border);
+  color: var(--text); font-weight: 700; font-size: 0.9rem; text-decoration: none;
+}
+a.watch-chip:hover { border-color: rgba(103, 232, 249, 0.7); }
+.watch-chip img { width: 28px; height: 28px; border-radius: 7px; object-fit: cover; background: #fff; }
+.trailer-frame {
+  position: relative; max-width: 40rem; aspect-ratio: 16 / 9;
+  border-radius: var(--radius); overflow: hidden;
+  border: 1px solid var(--border); background: #000;
+}
+.trailer-frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.trailer-frame__button {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  padding: 0; border: 0; background: none; cursor: pointer; display: block;
+}
+.trailer-frame__button img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.trailer-frame__play {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 4.2rem; height: 4.2rem; border-radius: 50%;
+  display: grid; place-items: center; font-size: 1.5rem; color: #1a1205;
+  background: var(--amber); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+}
+.trailer-frame__button:hover .trailer-frame__play { transform: translate(-50%, -50%) scale(1.07); }
+.install-app { margin: 0.4rem 0 0.2rem; }
+@media (max-width: 560px) {
+  .watch-group__label { min-width: 0; width: 100%; }
+}

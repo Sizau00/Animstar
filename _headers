@@ -1,4 +1,5 @@
-# Cabeçalhos de segurança do ANIMSTAR (rodada v16).
+# Cabeçalhos de segurança do ANIMSTAR (v16; v21 liberou a
+# miniatura e o player do trailer do YouTube e o PWA).
 # O Cloudflare lê este arquivo no repositório e aplica os
 # cabeçalhos em todas as páginas do site. Ele precisa ir para
 # o GitHub junto com index.html, styles.css e app.js.
@@ -20,7 +21,7 @@
 # nova de dados/imagem, ela precisa ser adicionada aqui também,
 # senão o navegador bloqueia.
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://media.kitsu.app https://image.tmdb.org https://www.themoviedb.org; connect-src 'self' https://kitsu.io https://api.themoviedb.org https://djcfebghjmawdhdzddlh.supabase.co wss://djcfebghjmawdhdzddlh.supabase.co https://api.mymemory.translated.net; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://media.kitsu.app https://image.tmdb.org https://www.themoviedb.org https://i.ytimg.com; connect-src 'self' https://kitsu.io https://api.themoviedb.org https://djcfebghjmawdhdzddlh.supabase.co wss://djcfebghjmawdhdzddlh.supabase.co https://api.mymemory.translated.net; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://www.youtube-nocookie.com; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
