@@ -266,6 +266,13 @@ function syncMediaTypeUI() {
   if (eyebrow) eyebrow.textContent = type.eyebrow;
   const subtitle = document.getElementById("hero-subtitle");
   if (subtitle) subtitle.textContent = type.subtitle;
+  // Fundo animado acompanha a aba aberta (v17, item 43).
+  document.body.dataset.mediaType = type.id;
+  const surpriseHint = document.getElementById("surprise-hint");
+  if (surpriseHint) {
+    surpriseHint.textContent =
+      `Um ${type.singular} aleatório, com maior chance do que você costuma assistir.`;
+  }
 }
 
 /* Seções da página inicial de cada tipo, carregadas uma vez
@@ -654,6 +661,66 @@ function sortCatalogEntries(entries, sort) {
       return list.sort((a, b) => num(b.popularity) - num(a.popularity) || byTitle(a, b));
   }
 }
+
+/* Sorteio "Me surpreenda" (v17, item 42): afinidade por
+   gênero a partir do que a pessoa já assistiu, pesando mais
+   o tipo da aba aberta e os títulos que ela avaliou bem.
+   Visitante (ou lista vazia) sorteia por popularidade/nota. */
+// SURPRISE_PURE_START
+function genreAffinity(items, mediaTypeId) {
+  const affinity = new Map();
+  (items || []).forEach((item) => {
+    const watched = (Number(item.watched) || 0) > 0 || item.status === "completed";
+    if (!watched) return;
+    let weight = item.mediaType === mediaTypeId ? 1 : 0.45;
+    const rating = Number(item.rating);
+    if (Number.isFinite(rating) && rating >= 1 && rating <= 10) {
+      weight *= rating >= 8 ? 1.8 : rating >= 6 ? 1.15 : rating <= 4 ? 0.35 : 0.8;
+    }
+    if (item.status === "dropped") weight *= 0.3;
+    [...new Set((item.genres || []).map((g) => String(g || "").trim()).filter(Boolean))]
+      .forEach((genre) => affinity.set(genre, (affinity.get(genre) || 0) + weight));
+  });
+  return affinity;
+}
+
+function topAffinityGenres(affinity, limit = 3) {
+  return [...(affinity || new Map()).entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "pt-BR"))
+    .slice(0, limit)
+    .map(([genre]) => genre);
+}
+
+function surpriseCandidateWeight(candidate, affinity) {
+  const popularity = Math.min(1, Math.max(0, Number(candidate?.popularityScore) || 0));
+  const vote = Number(candidate?.vote);
+  const voteScore = Number.isFinite(vote) && vote > 0
+    ? Math.min(1, Math.max(0, (vote - 5) / 5)) : 0.25;
+  let weight = 0.3 + popularity * 1.15 + voteScore * 1.25;
+  const maxAffinity = Math.max(0, ...(affinity ? affinity.values() : []));
+  if (maxAffinity > 0) {
+    const matched = [...new Set(candidate?.genres || [])]
+      .reduce((sum, genre) => sum + (affinity.get(genre) || 0), 0);
+    // Gênero que a pessoa ama pode mais que triplicar a chance,
+    // sem zerar a surpresa dos outros gêneros.
+    weight *= 1 + 2.4 * Math.min(1, matched / maxAffinity);
+  }
+  return weight;
+}
+
+function pickWeightedSurprise(candidates, affinity, random = Math.random) {
+  const list = (candidates || []).filter(Boolean);
+  if (!list.length) return null;
+  const weights = list.map((candidate) => surpriseCandidateWeight(candidate, affinity));
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  let roll = random() * total;
+  for (let i = 0; i < list.length; i += 1) {
+    roll -= weights[i];
+    if (roll <= 0) return list[i];
+  }
+  return list[list.length - 1];
+}
+// SURPRISE_PURE_END
 // V12_PURE_END
 
 /* Gêneros navegáveis. Anime: categorias da Kitsu (filter
@@ -930,13 +997,13 @@ function itemWatchMinutes(item) {
 function isMissingColumnError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST204" || error?.code === "42703" ||
-    /episode_duration_minutes|season_counts|genres|age_rating|list_visibility/.test(message) && /column|schema cache/i.test(message);
+    /episode_duration_minutes|season_counts|genres|age_rating|list_visibility|parent_id/.test(message) && /column|schema cache/i.test(message);
 }
 
 function isMissingTableError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST205" || error?.code === "42P01" ||
-    (error?.status === 404 && /comments|watch_activity|friendships|relation|table|schema cache/i.test(message));
+    (error?.status === 404 && /comments|comment_likes|watch_activity|friendships|relation|table|schema cache/i.test(message));
 }
 
 /* Garante duração (e, p/ série, episódios por temporada) dos
@@ -1546,13 +1613,39 @@ function updateAuthUI() {
   const chip = document.getElementById("user-chip");
   const button = document.getElementById("auth-top");
   if (user) {
+    const info = myLevelInfo();
+    const texts = document.createElement("span");
+    texts.className = "user-chip__texts";
     const name = document.createElement("span");
     name.className = "user-chip__name";
     name.textContent = profileDisplayName();
-    chip.replaceChildren(createAvatar(), name);
-    chip.title = "Meu perfil";
-    chip.setAttribute("aria-label", `Abrir meu perfil (${profileDisplayName()})`);
+    if (info) name.appendChild(createLevelEmoji(user.id, info));
+    texts.appendChild(name);
+    if (info) {
+      const bar = document.createElement("span");
+      bar.className = "user-chip__level-bar";
+      bar.setAttribute("role", "progressbar");
+      bar.setAttribute("aria-label", info.nextName
+        ? `Nível ${info.name}: progresso até ${info.nextName}`
+        : `Nível ${info.name} (máximo)`);
+      bar.setAttribute("aria-valuemin", "0");
+      bar.setAttribute("aria-valuemax", "100");
+      bar.setAttribute("aria-valuenow", String(Math.round(info.progress * 100)));
+      const fill = document.createElement("span");
+      fill.style.width = `${Math.max(3, Math.round(info.progress * 100))}%`;
+      bar.appendChild(fill);
+      texts.appendChild(bar);
+    }
+    chip.replaceChildren(createAvatar(), texts);
+    chip.title = info
+      ? `Meu perfil · nível ${info.number} — ${info.name}${info.nextName ? ` (faltam ~${Math.ceil(info.hoursToNext).toLocaleString("pt-BR")}h para ${info.nextName})` : ""}`
+      : "Meu perfil";
+    chip.setAttribute("aria-label",
+      `Abrir meu perfil (${profileDisplayName()}${info ? `, nível ${info.name}` : ""})`);
     chip.hidden = false;
+    if (!info && !levelSummaryCache.has(user.id) && !levelSummaryPending.has(user.id)) {
+      ensureLevelInfos([user.id]).then(() => updateAuthUI()).catch(() => {});
+    }
     button.textContent = "Sair";
   } else {
     chip.hidden = true;
@@ -1904,7 +1997,10 @@ function renderProfile() {
   } else {
     avatarBox.textContent = profileDisplayName().charAt(0).toUpperCase() || "✦";
   }
-  document.getElementById("perfil-nome-exibicao").textContent = profileDisplayName();
+  const profileNameEl = document.getElementById("perfil-nome-exibicao");
+  profileNameEl.textContent = profileDisplayName();
+  const ownLevel = myLevelInfo();
+  if (ownLevel) profileNameEl.appendChild(createLevelEmoji(user.id, ownLevel));
   document.getElementById("perfil-username-exibicao").textContent =
     `@${myProfile?.username || "—"}`;
   document.getElementById("perfil-email").textContent = user.email || "";
@@ -2379,6 +2475,7 @@ function setupAuth() {
     else if (activeModal === "help") closeHelp();
     else if (activeModal === "ratings") closeRatingsBoard();
     else if (activeModal === "drawer") closeDrawer();
+    else if (activeModal === "surprise") closeSurprise();
   });
 }
 
@@ -2481,8 +2578,10 @@ async function loadMyItems() {
     if ((rows || []).some((row) => "genres" in row || "age_rating" in row)) {
       genresColumnAvailable = true;
     }
+    updateAuthUI();
     ensureItemDurations([...myItems.values()])
       .then(() => {
+        updateAuthUI();
         if (currentView === "list") renderMyList();
         if (currentView === "stats") showStatsView({ scroll: false });
         if (detailState) renderDetailListArea();
@@ -2504,6 +2603,7 @@ function refreshCardButtons() {
     }
     updateCardButton(entry);
   }
+  if (currentUser()) updateAuthUI();
 }
 
 function updateCardButton({ button, snapshot, mediaType }) {
@@ -2527,6 +2627,52 @@ function updateCardButton({ button, snapshot, mediaType }) {
    um item que já está na lista (existingItem + patch). */
 let pickerTarget = null;
 // { snapshot, mediaType, existingItem?, patch? }
+let pickerRating = null; // nota escolhida na janelinha (v17, item 50)
+
+/* Seletor de nota 1–10 reutilizável (janelinha de adicionar e
+   página do título): tocar na nota marca; "sem nota" limpa. */
+function createRatingPicker(initialRating, onChange) {
+  let selected = initialRating === null || initialRating === undefined
+    ? null : Number(initialRating);
+  const wrap = document.createElement("div");
+  wrap.className = "status-rating__buttons";
+  wrap.setAttribute("role", "group");
+  wrap.setAttribute("aria-label", "Escolher sua nota de 1 a 10");
+  const buttons = [];
+  const paint = () => buttons.forEach((button) => {
+    const value = button.dataset.rating === "" ? null : Number(button.dataset.rating);
+    const active = value === selected;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  const addButton = (label, value) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "status-rating__btn";
+    button.dataset.rating = value === null ? "" : String(value);
+    button.textContent = label;
+    button.setAttribute("aria-label", value === null ? "Sem nota" : `Nota ${value} de 10`);
+    button.addEventListener("click", () => {
+      selected = value;
+      paint();
+      onChange(selected);
+    });
+    buttons.push(button);
+    wrap.appendChild(button);
+  };
+  addButton("sem nota", null);
+  for (let value = 1; value <= 10; value += 1) addButton(`★ ${value}`, value);
+  paint();
+  return wrap;
+}
+
+function renderStatusRating() {
+  const box = document.getElementById("status-rating-buttons");
+  if (!box) return;
+  box.replaceChildren(
+    ...createRatingPicker(pickerRating, (value) => { pickerRating = value; }).childNodes
+  );
+}
 
 function completionDatePatch(completion) {
   if (completion?.when === "now") {
@@ -2551,8 +2697,12 @@ function resetStatusPickerPanels() {
   message.textContent = "";
 }
 
-function openStatusPicker(snapshot, mediaType, { existingItem = null, patch = null } = {}) {
+function openStatusPicker(snapshot, mediaType,
+  { existingItem = null, patch = null, initialRating = undefined } = {}) {
   pickerTarget = { snapshot, mediaType, existingItem, patch };
+  pickerRating = initialRating !== undefined
+    ? initialRating
+    : (patch?.rating ?? existingItem?.rating ?? null);
   document.getElementById("status-title").textContent = existingItem
     ? "Quando você assistiu?"
     : `Onde ${mediaType.article === "uma" ? "essa" : "esse"} ${mediaType.singular} entra?`;
@@ -2565,12 +2715,14 @@ function openStatusPicker(snapshot, mediaType, { existingItem = null, patch = nu
       : !mediaType.statuses.includes(baseStatus);
   });
   resetStatusPickerPanels();
+  renderStatusRating();
   openModal("status");
 }
 
 function closeStatusPicker() {
   document.getElementById("status-modal").hidden = true;
   pickerTarget = null;
+  pickerRating = null;
   resetStatusPickerPanels();
   closeModal("status");
 }
@@ -2593,7 +2745,7 @@ function requestAddToList(snapshot, mediaType) {
    Série/filme vindo de um card ainda não tem duração/totais:
    buscamos o detalhe na TMDB antes de gravar, para o progresso
    e o tempo já nascerem certos. */
-async function addSnapshotToList(snapshot, mediaType, status, completion = null) {
+async function addSnapshotToList(snapshot, mediaType, status, completion = null, rating = null) {
   if (mediaType.source === "tmdb" && !snapshot.metaLoaded) {
     try {
       const detail = await fetchTmdbDetail(mediaType, snapshot.externalId);
@@ -2651,6 +2803,7 @@ async function addSnapshotToList(snapshot, mediaType, status, completion = null)
     total_seasons: snapshot.totalSeasons || null,
     ...completionDatePatch(completion),
   };
+  if (rating !== null && rating !== undefined) payload.rating = Number(rating);
   if (snapshot.episodeDurationMinutes) {
     payload.episode_duration_minutes = snapshot.episodeDurationMinutes;
     durationCache.set(durationCacheKey(mediaType.source, snapshot.externalId),
@@ -2737,11 +2890,11 @@ async function savePickerChoice(status, completion = null) {
   try {
     if (existingItem) {
       const ok = await updateListItem(existingItem,
-        { ...patch, status, ...completionDatePatch(completion) },
+        { ...patch, status, rating: pickerRating, ...completionDatePatch(completion) },
         { completion });
       if (!ok) throw new Error("update-failed");
     } else {
-      await addSnapshotToList(snapshot, mediaType, status, completion);
+      await addSnapshotToList(snapshot, mediaType, status, completion, pickerRating);
     }
     closeStatusPicker();
     showToast(completion?.when === "now"
@@ -4090,6 +4243,7 @@ function openDetail(snapshot, mediaType = MEDIA_TYPES.anime) {
 }
 
 function showDetailView(snapshot, mediaType = MEDIA_TYPES.anime, { scroll = true } = {}) {
+  document.body.dataset.mediaType = mediaType.id;
   detailState = {
     snapshot,
     mediaType,
@@ -4193,8 +4347,17 @@ function renderDetailListArea() {
   if (!saved) {
     const text = document.createElement("p");
     text.className = "detail__list-text";
-    text.textContent = `${mediaType.article === "uma" ? "Esta" : "Este"} ${mediaType.singular} ainda não está na sua lista. Escolha a pasta:`;
+    text.textContent = `${mediaType.article === "uma" ? "Esta" : "Este"} ${mediaType.singular} ainda não está na sua lista. Dê sua nota (se quiser) e escolha a pasta:`;
     area.appendChild(text);
+    let detailRating = null;
+    const ratingBox = document.createElement("div");
+    ratingBox.className = "status-rating detail__rating-picker";
+    const ratingLabel = document.createElement("p");
+    ratingLabel.className = "status-rating__label";
+    ratingLabel.textContent = "Sua nota (opcional)";
+    ratingBox.append(ratingLabel,
+      createRatingPicker(null, (value) => { detailRating = value; }));
+    area.appendChild(ratingBox);
     const options = document.createElement("div");
     options.className = "detail__status-options";
     // Correção 29: "Já assisti" pergunta quando foi.
@@ -4214,15 +4377,14 @@ function renderDetailListArea() {
       button.textContent = label;
       button.addEventListener("click", async () => {
         if (choice.startsWith("completed")) {
-          openStatusPicker(snapshot, mediaType);
-          // Abre já no passo certo: agora salva direto pelo
-          // modal; faz tempo mostra as datas opcionais.
-          addToList(choice);
+          // A janelinha pergunta "agora ou faz tempo?" e já
+          // leva a nota escolhida aqui (v17, item 50).
+          openStatusPicker(snapshot, mediaType, { initialRating: detailRating });
           return;
         }
         options.querySelectorAll("button").forEach((b) => { b.disabled = true; });
         try {
-          await addSnapshotToList(snapshot, mediaType, choice);
+          await addSnapshotToList(snapshot, mediaType, choice, null, detailRating);
           showToast(`✦ “${snapshot.title}” entrou na sua lista: ${label}.`);
         } catch (error) {
           console.error("ANIMSTAR: falha ao adicionar pelos detalhes", error);
@@ -5110,9 +5272,35 @@ async function fetchCommentAuthors(userIds) {
   return authors;
 }
 
-function createCommentElement(comment, author) {
+/* Likes (v17, item 49): a contagem vem de uma função do
+   banco que devolve só números — quem curtiu não é público.
+   Antes do SQL v9, o botão aparece desligado com aviso. */
+async function fetchCommentLikeCounts(commentIds) {
+  const ids = [...new Set((commentIds || []).filter(Boolean))];
+  if (!ids.length) return { available: true, counts: new Map() };
+  try {
+    const path = "/rest/v1/rpc/comment_like_counts";
+    const options = { method: "POST", body: { target_comment_ids: ids } };
+    const data = currentUser()
+      ? await restFetch(path, options)
+      : await supabaseFetch(path, options);
+    const counts = new Map();
+    Object.entries(data || {}).forEach(([id, row]) => {
+      counts.set(id, {
+        count: Number(row?.count) || 0,
+        liked: row?.liked === true,
+      });
+    });
+    return { available: true, counts };
+  } catch {
+    return { available: false, counts: new Map() };
+  }
+}
+
+function createCommentElement(comment, author, context = {}) {
+  const isReply = Boolean(comment.parent_id);
   const li = document.createElement("li");
-  li.className = "comment";
+  li.className = `comment${isReply ? " comment--reply" : ""}`;
 
   const head = document.createElement("div");
   head.className = "comment__head";
@@ -5127,6 +5315,7 @@ function createCommentElement(comment, author) {
     const authorEl = document.createElement("span");
     authorEl.className = "comment__author";
     authorEl.textContent = name;
+    authorEl.appendChild(createLevelEmoji(author.id));
     const username = document.createElement("span");
     username.className = "comment__username";
     username.textContent = `@${author.username}`;
@@ -5138,6 +5327,7 @@ function createCommentElement(comment, author) {
     const authorEl = document.createElement("span");
     authorEl.className = "comment__author";
     authorEl.textContent = name;
+    if (author?.id) authorEl.appendChild(createLevelEmoji(author.id));
     head.appendChild(authorEl);
   }
   const date = document.createElement("span");
@@ -5172,36 +5362,199 @@ function createCommentElement(comment, author) {
     li.appendChild(body);
   }
 
+  const actions = document.createElement("div");
+  actions.className = "comment__actions";
+
+  // Like: um por pessoa, tocar de novo tira.
+  const likeState = context.likeCounts?.get(comment.id) || { count: 0, liked: false };
+  const likeButton = document.createElement("button");
+  likeButton.type = "button";
+  likeButton.className = `comment__action${likeState.liked ? " is-liked" : ""}`;
+  const paintLike = () => {
+    likeButton.textContent = context.likesAvailable
+      ? `${likeState.liked ? "♥" : "♡"} ${likeState.count.toLocaleString("pt-BR")}`
+      : "♡ Curtir";
+    likeButton.setAttribute("aria-pressed", String(likeState.liked));
+    likeButton.setAttribute("aria-label", context.likesAvailable
+      ? `${likeState.liked ? "Tirar like" : "Dar like"} (${likeState.count} ${likeState.count === 1 ? "like" : "likes"})`
+      : "Likes ligam depois da atualização do banco (SQL v9)");
+  };
+  paintLike();
+  if (!context.likesAvailable) {
+    likeButton.disabled = true;
+    likeButton.title = "Likes e respostas ligam depois da atualização do banco (SQL v9).";
+  }
+  likeButton.addEventListener("click", async () => {
+    if (!currentUser()) {
+      openAuthModal("login", "Entre ou crie sua conta grátis para dar like nos comentários.");
+      return;
+    }
+    likeButton.disabled = true;
+    const wasLiked = likeState.liked;
+    likeState.liked = !wasLiked;
+    likeState.count = Math.max(0, likeState.count + (wasLiked ? -1 : 1));
+    likeButton.classList.toggle("is-liked", likeState.liked);
+    paintLike();
+    try {
+      if (wasLiked) {
+        await restFetch(
+          `/rest/v1/comment_likes?comment_id=eq.${comment.id}&user_id=eq.${currentUser().id}`,
+          { method: "DELETE" });
+      } else {
+        await restFetch("/rest/v1/comment_likes", {
+          method: "POST",
+          body: { comment_id: comment.id, user_id: currentUser().id },
+          prefer: "return=representation",
+        });
+      }
+    } catch (error) {
+      console.error("ANIMSTAR: falha ao dar like", error);
+      likeState.liked = wasLiked;
+      likeState.count = Math.max(0, likeState.count + (wasLiked ? 1 : -1));
+      likeButton.classList.toggle("is-liked", likeState.liked);
+      paintLike();
+      showToast(isMissingTableError(error)
+        ? "Os likes estão quase lá: falta rodar a atualização do banco (SQL v9)."
+        : /limite/i.test(error.message || "")
+          ? "Você deu likes demais em pouco tempo. Espere um pouquinho. ✦"
+          : "Não consegui registrar o like agora. Verifique sua internet e tente de novo.");
+    } finally {
+      likeButton.disabled = false;
+    }
+  });
+  actions.appendChild(likeButton);
+
+  // Responder: um nível só, embaixo do comentário original.
+  let replyForm = null;
+  if (!isReply) {
+    const replyButton = document.createElement("button");
+    replyButton.type = "button";
+    replyButton.className = "comment__action";
+    replyButton.textContent = "↩ Responder";
+    replyButton.addEventListener("click", () => {
+      if (!currentUser()) {
+        openAuthModal("login", "Entre ou crie sua conta grátis para responder comentários.");
+        return;
+      }
+      if (replyForm) {
+        replyForm.hidden = !replyForm.hidden;
+        if (!replyForm.hidden) replyForm.querySelector("textarea")?.focus();
+        return;
+      }
+      replyForm = document.createElement("form");
+      replyForm.className = "comment-form comment-reply-form";
+      const textarea = document.createElement("textarea");
+      textarea.rows = 2;
+      textarea.maxLength = COMMENT_MAX;
+      textarea.placeholder = `Responder a ${name}…`;
+      textarea.setAttribute("aria-label", `Responder ao comentário de ${name}`);
+      const row = document.createElement("div");
+      row.className = "comment-form__row";
+      const spoilerLabel = document.createElement("label");
+      spoilerLabel.className = "comment-form__spoiler";
+      const spoilerBox = document.createElement("input");
+      spoilerBox.type = "checkbox";
+      spoilerLabel.append(spoilerBox, document.createTextNode("Contém spoiler"));
+      const counter = document.createElement("span");
+      counter.className = "comment-form__count";
+      counter.textContent = `0/${COMMENT_MAX}`;
+      textarea.addEventListener("input", () => {
+        counter.textContent = `${textarea.value.length}/${COMMENT_MAX}`;
+      });
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "btn btn--ghost btn--small";
+      cancel.textContent = "Cancelar";
+      cancel.addEventListener("click", () => { replyForm.hidden = true; });
+      const submit = document.createElement("button");
+      submit.type = "submit";
+      submit.className = "btn btn--amber btn--small";
+      submit.textContent = "Responder";
+      row.append(spoilerLabel, counter, cancel, submit);
+      const message = document.createElement("p");
+      message.className = "auth-message";
+      message.hidden = true;
+      replyForm.append(textarea, row, message);
+      replyForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const body = textarea.value.trim();
+        if (!body) {
+          message.textContent = "Escreva alguma coisa antes de responder. ✦";
+          message.hidden = false;
+          return;
+        }
+        submit.disabled = true;
+        submit.textContent = "Enviando…";
+        message.hidden = true;
+        try {
+          await restFetch("/rest/v1/comments", {
+            method: "POST",
+            body: {
+              user_id: currentUser().id,
+              media_type: comment.media_type,
+              source: comment.source,
+              external_id: String(comment.external_id),
+              body,
+              is_spoiler: spoilerBox.checked,
+              parent_id: comment.id,
+            },
+            prefer: "return=representation",
+          });
+          showToast("✦ Resposta publicada!");
+          renderComments();
+        } catch (error) {
+          console.error("ANIMSTAR: falha ao responder comentário", error);
+          message.textContent = isMissingTableError(error) || isMissingColumnError(error)
+            || /parent_id/i.test(error.message || "")
+            ? "As respostas estão quase lá: falta rodar a atualização do banco (SQL v9)."
+            : /limite/i.test(error.message || "")
+              ? "Você comentou bastante em pouco tempo. Espere alguns minutos e tente de novo. ✦"
+              : "Não consegui publicar agora. Verifique sua internet e tente de novo.";
+          message.hidden = false;
+          submit.disabled = false;
+          submit.textContent = "Responder";
+        }
+      });
+      li.appendChild(replyForm);
+      textarea.focus();
+    });
+    actions.appendChild(replyButton);
+  }
+
   const isOwnComment = currentUser() && comment.user_id === currentUser().id;
   if (isOwnComment || isAdmin()) {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "comment__delete";
     remove.textContent = isOwnComment
-      ? "Apagar meu comentário"
-      : "Apagar comentário (moderação)";
+      ? (isReply ? "Apagar minha resposta" : "Apagar meu comentário")
+      : "Apagar (moderação)";
     remove.addEventListener("click", async () => {
       if (!window.confirm(isOwnComment
-        ? "Apagar seu comentário?"
-        : "Apagar o comentário desta pessoa? (moderação do dono)")) return;
+        ? (isReply ? "Apagar sua resposta?" : "Apagar seu comentário e as respostas dele?")
+        : "Apagar este comentário? (moderação do dono)")) return;
       remove.disabled = true;
       try {
         await restFetch(`/rest/v1/comments?id=eq.${comment.id}`, { method: "DELETE" });
-        li.remove();
-        showToast("Comentário apagado.");
-        const title = document.getElementById("comentarios-title");
-        const list = document.getElementById("comentarios-lista");
-        if (title && list) {
-          const count = list.children.length;
-          title.textContent = `💬 Comentários${count ? ` (${count})` : ""}`;
-        }
+        showToast(isReply ? "Resposta apagada." : "Comentário apagado.");
+        renderComments();
       } catch (error) {
         console.error("ANIMSTAR: falha ao apagar comentário", error);
         remove.disabled = false;
         showToast("Não consegui apagar agora. Verifique sua internet e tente de novo.");
       }
     });
-    li.appendChild(remove);
+    actions.appendChild(remove);
+  }
+  li.appendChild(actions);
+
+  const replies = context.repliesByParent?.get(comment.id) || [];
+  if (!isReply && replies.length) {
+    const list = document.createElement("ul");
+    list.className = "comment__replies";
+    replies.forEach((reply) =>
+      list.appendChild(createCommentElement(reply, context.authors?.get(reply.user_id), context)));
+    li.appendChild(list);
   }
   return li;
 }
@@ -5318,25 +5671,67 @@ async function renderComments() {
       `&media_type=eq.${encodeURIComponent(mediaType.id)}` +
       `&source=eq.${encodeURIComponent(mediaType.source)}` +
       `&external_id=eq.${encodeURIComponent(String(snapshot.externalId))}` +
-      `&order=created_at.desc&limit=50`;
-    const comments = await publicRestFetch(query);
+      `&order=created_at.desc&limit=100`;
+    let comments = await publicRestFetch(query);
     if (!stillHere()) return;
-    const authors = await fetchCommentAuthors((comments || []).map((c) => c.user_id));
+    comments = comments || [];
+    let likes = await fetchCommentLikeCounts(comments.map((c) => c.id));
     if (!stillHere()) return;
+    if (likes.available && comments.length) {
+      // Com o SQL v9, garante as respostas dos comentários
+      // principais mesmo se a primeira página vier cheia.
+      const topIds = comments.filter((c) => !c.parent_id).map((c) => c.id);
+      if (topIds.length) {
+        try {
+          const replies = await publicRestFetch(
+            `/rest/v1/comments?select=*&parent_id=in.(${topIds.join(",")})`
+            + "&order=created_at.asc&limit=200");
+          const known = new Set(comments.map((c) => c.id));
+          (replies || []).forEach((reply) => {
+            if (!known.has(reply.id)) comments.push(reply);
+          });
+          likes = await fetchCommentLikeCounts(comments.map((c) => c.id));
+        } catch { /* respostas já vieram na primeira busca */ }
+      }
+    }
+    if (!stillHere()) return;
+    const authors = await fetchCommentAuthors(comments.map((c) => c.user_id));
+    if (!stillHere()) return;
+    ensureLevelInfos(comments.map((c) => c.user_id)).catch(() => {});
     listWrap.replaceChildren();
-    title.textContent = `💬 Comentários${comments?.length ? ` (${comments.length})` : ""}`;
-    if (!comments?.length) {
+    title.textContent = `💬 Comentários${comments.length ? ` (${comments.length})` : ""}`;
+    if (!comments.length) {
       const empty = document.createElement("p");
       empty.className = "comments__empty";
       empty.textContent = `Nenhum comentário ainda — seja a primeira estrela a falar ${mediaType.article === "uma" ? "desta" : "deste"} ${mediaType.singular}. ✦`;
       listWrap.appendChild(empty);
       return;
     }
+    if (!likes.available) {
+      const note = document.createElement("p");
+      note.className = "comments__note";
+      note.textContent = "✦ Likes e respostas ligam depois da atualização do banco (SQL v9).";
+      listWrap.appendChild(note);
+    }
+    const repliesByParent = new Map();
+    comments.filter((c) => c.parent_id).forEach((reply) => {
+      const listForParent = repliesByParent.get(reply.parent_id) || [];
+      listForParent.push(reply);
+      repliesByParent.set(reply.parent_id, listForParent);
+    });
+    repliesByParent.forEach((listForParent) =>
+      listForParent.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))));
+    const context = {
+      authors,
+      repliesByParent,
+      likeCounts: likes.counts,
+      likesAvailable: likes.available,
+    };
     const list = document.createElement("ul");
     list.className = "comments__list";
     list.id = "comentarios-lista";
-    comments.forEach((comment) =>
-      list.appendChild(createCommentElement(comment, authors.get(comment.user_id))));
+    comments.filter((c) => !c.parent_id).forEach((comment) =>
+      list.appendChild(createCommentElement(comment, authors.get(comment.user_id), context)));
     listWrap.appendChild(list);
   } catch (error) {
     if (!stillHere()) return;
@@ -5551,6 +5946,261 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
     console.error(`ANIMSTAR: falha ao carregar ${mediaType.label.toLowerCase()}`, error);
     setError(state, () => loadSection({ gridId, stateId, params, emptyMessage, mediaType }), mediaType);
   }
+}
+
+/* ---------- Sorteio "Me surpreenda" (v17, item 42) ----------
+   Aperta o botão e cai um título da aba aberta. Logado: o
+   sorteio pesa para os gêneros que a pessoa mais assiste e
+   avalia bem, e nunca joga título que já está na lista dela.
+   Visitante: popularidade + nota da fonte. Séries/filmes
+   respeitam a regra das vitrines (sem turcos/árabes). */
+let surpriseToken = 0;
+let lastSurpriseKey = null;
+
+async function fetchSurprisePool(mediaType, affinity) {
+  const topGenres = topAffinityGenres(affinity, 3);
+  const candidates = [];
+  const seen = new Set();
+  const pushCandidate = (entry, genres, popularityScore) => {
+    const snapshot = entrySnapshot(entry, mediaType);
+    const key = itemKey(mediaType.id, mediaType.source, snapshot.externalId);
+    if (seen.has(key)) return;
+    seen.add(key);
+    snapshot.genres = genres?.length ? genres : snapshot.genres;
+    candidates.push({
+      entry,
+      snapshot,
+      genres: snapshot.genres || [],
+      vote: snapshot.vote,
+      popularityScore,
+      key,
+    });
+  };
+
+  if (mediaType.id === "anime") {
+    const fields =
+      "canonicalTitle,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide,genres";
+    const offsets = [0, 20, 40, 60, 100, 160];
+    const randomOffset = () => offsets[Math.floor(Math.random() * offsets.length)];
+    const requests = [{
+      sort: "-userCount", "page[limit]": "20",
+      "page[offset]": String(randomOffset()),
+      include: "genres", "fields[anime]": fields, "fields[genres]": "name",
+    }];
+    topGenres.forEach((genreName) => {
+      const genre = ANIME_GENRES.find((g) => g.name === genreName);
+      if (!genre) return;
+      requests.push({
+        sort: "-userCount", "page[limit]": "20",
+        "page[offset]": String(randomOffset()),
+        "filter[categories]": genre.id,
+        include: "genres", "fields[anime]": fields, "fields[genres]": "name",
+      });
+    });
+    const pages = await Promise.allSettled(requests.map((params) => fetchAnimePage(params)));
+    pages.forEach((result) => {
+      if (result.status !== "fulfilled") return;
+      const genreNames = new Map(
+        (result.value.included || [])
+          .filter((item) => item.type === "genres")
+          .map((item) => [String(item.id), GENRE_PT[item.attributes?.name] || item.attributes?.name])
+      );
+      result.value.items.forEach((entry, index) => {
+        const genres = (entry.relationships?.genres?.data || [])
+          .map((rel) => genreNames.get(String(rel.id))).filter(Boolean);
+        const users = Number(entry.attributes?.userCount) || 0;
+        const popularityScore = Math.min(1,
+          Math.max(0.15, Math.log10(users + 10) / 5.5) - index * 0.008);
+        pushCandidate(entry, genres, popularityScore);
+      });
+    });
+    return candidates;
+  }
+
+  const randomPage = (max) => String(1 + Math.floor(Math.random() * max));
+  const requests = [{
+    sort_by: "popularity.desc", "vote_count.gte": "100", page: randomPage(8),
+  }];
+  topGenres.forEach((genreName) => {
+    const genre = genresForType(mediaType.id).find((g) => g.name === genreName);
+    if (!genre) return;
+    requests.push({
+      sort_by: "popularity.desc", "vote_count.gte": "50",
+      with_genres: String(genre.id), page: randomPage(5),
+    });
+  });
+  const pages = await Promise.allSettled(requests.map((params) =>
+    tmdbFetch(`discover/${mediaType.tmdbPath}`, { ...params, include_adult: "false" })));
+  pages.forEach((result) => {
+    if (result.status !== "fulfilled") return;
+    // Mesma regra das vitrines: turcos/árabes fora do sorteio.
+    filterTmdbVitrine(result.value.results || []).forEach((entry, index) => {
+      const popularity = Number(entry.popularity) || 0;
+      const popularityScore = Math.min(1,
+        Math.max(0.15, Math.log10(popularity + 10) / 3.2) - index * 0.008);
+      pushCandidate(entry, tmdbGenreNames(mediaType.id, entry.genre_ids), popularityScore);
+    });
+  });
+  return candidates;
+}
+
+function renderSurpriseLoading(mediaType) {
+  document.getElementById("surprise-title").textContent =
+    `Sorteando ${mediaType.article} ${mediaType.singular}…`;
+  const content = document.getElementById("surprise-content");
+  const box = document.createElement("div");
+  box.className = "surprise-loading";
+  const spinner = document.createElement("div");
+  spinner.className = "spinner";
+  spinner.setAttribute("aria-hidden", "true");
+  const text = document.createElement("p");
+  text.textContent = currentUser()
+    ? "Olhando o que você costuma assistir para pesar o sorteio…"
+    : "Misturando popularidade e nota para sortear…";
+  box.append(spinner, text);
+  content.replaceChildren(box);
+}
+
+function renderSurpriseResult(candidate, mediaType, affinity) {
+  const { snapshot } = candidate;
+  document.getElementById("surprise-title").textContent = "Caiu este aqui! ✦";
+  const content = document.getElementById("surprise-content");
+  const wrap = document.createElement("div");
+  wrap.className = "surprise-result";
+  wrap.appendChild(createPosterWrap({
+    title: snapshot.title,
+    candidates: snapshot.posterCandidates,
+    ageRating: snapshot.ageRating,
+    onOpen: () => openDetail(snapshot, mediaType),
+  }));
+  const info = document.createElement("div");
+  const title = document.createElement("h3");
+  title.className = "surprise-result__title";
+  title.textContent = snapshot.title;
+  info.appendChild(title);
+  const meta = document.createElement("p");
+  meta.className = "surprise-result__meta";
+  const metaParts = [];
+  if (snapshot.vote) {
+    metaParts.push(`★ ${Number(snapshot.vote).toLocaleString("pt-BR",
+      { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`);
+  }
+  const date = formatDate(snapshot.releaseDate);
+  if (date) metaParts.push(date);
+  if (snapshot.totalEpisodes) metaParts.push(`${snapshot.totalEpisodes} ep.`);
+  meta.textContent = metaParts.join(" · ") || mediaType.label;
+  info.appendChild(meta);
+  if (candidate.genres.length) {
+    const genres = document.createElement("div");
+    genres.className = "surprise-result__genres";
+    candidate.genres.slice(0, 5).forEach((genre) => {
+      const chip = document.createElement("span");
+      chip.className = "genre-chip";
+      chip.textContent = genre;
+      genres.appendChild(chip);
+    });
+    info.appendChild(genres);
+  }
+  const matched = candidate.genres.filter((genre) => (affinity?.get(genre) || 0) > 0);
+  const why = document.createElement("p");
+  why.className = "surprise-result__why";
+  why.textContent = matched.length
+    ? `🎲 Sorteado com peso do seu gosto: você assiste bastante ${matched.slice(0, 3).join(", ")}.`
+    : currentUser()
+      ? "🎲 Sorteio ponderado pelo seu gosto, popularidade e nota — e fora da sua lista."
+      : "🎲 Sorteio por popularidade e nota. Entre na conta para pesar pelo seu gosto!";
+  info.appendChild(why);
+  const actions = document.createElement("div");
+  actions.className = "surprise-result__actions";
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "btn btn--amber btn--small";
+  add.textContent = "+ Minha lista";
+  add.addEventListener("click", () => requestAddToList(snapshot, mediaType));
+  const again = document.createElement("button");
+  again.type = "button";
+  again.className = "btn btn--cyan btn--small";
+  again.textContent = "🎲 Sortear outro";
+  again.addEventListener("click", () => drawSurprise());
+  const details = document.createElement("button");
+  details.type = "button";
+  details.className = "btn btn--ghost btn--small";
+  details.textContent = "Ver detalhes";
+  details.addEventListener("click", () => openDetail(snapshot, mediaType));
+  actions.append(add, again, details);
+  info.appendChild(actions);
+  wrap.appendChild(info);
+  content.replaceChildren(wrap);
+  again.focus();
+}
+
+function renderSurpriseError(mediaType) {
+  document.getElementById("surprise-title").textContent = "Ops! O sorteio tropeçou";
+  const content = document.getElementById("surprise-content");
+  const box = document.createElement("div");
+  box.className = "surprise-loading";
+  const text = document.createElement("p");
+  text.textContent =
+    `Não consegui buscar ${mediaType.label.toLowerCase()} agora. Verifique sua internet e tente de novo.`;
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.className = "btn btn--amber";
+  retry.textContent = "🎲 Tentar de novo";
+  retry.addEventListener("click", () => drawSurprise());
+  box.append(text, retry);
+  content.replaceChildren(box);
+}
+
+async function drawSurprise() {
+  const mediaType = activeMedia();
+  const token = ++surpriseToken;
+  renderSurpriseLoading(mediaType);
+  try {
+    let affinity = new Map();
+    if (currentUser()) {
+      if (!myItemsLoaded) await loadMyItems().catch(() => {});
+      const watched = [...myItems.values()]
+        .filter((item) => episodesWatched(item) > 0 || item.status === "completed");
+      // Completa gêneros que faltam, sem travar o sorteio.
+      await Promise.race([
+        ensureItemDurations(watched).catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]);
+      affinity = genreAffinity(normalizedMyItems(), mediaType.id);
+    }
+    const pool = await fetchSurprisePool(mediaType, affinity);
+    if (token !== surpriseToken || activeModal !== "surprise") return;
+    const available = pool.filter((candidate) => !myItems.has(candidate.key));
+    const withoutLast = available.filter((candidate) => candidate.key !== lastSurpriseKey);
+    const chosen = pickWeightedSurprise(
+      withoutLast.length ? withoutLast : available, affinity);
+    if (!chosen) throw new Error("sorteio sem candidatos");
+    lastSurpriseKey = chosen.key;
+    renderSurpriseResult(chosen, mediaType, affinity);
+  } catch (error) {
+    console.error("ANIMSTAR: falha no sorteio", error);
+    if (token === surpriseToken && activeModal === "surprise") {
+      renderSurpriseError(mediaType);
+    }
+  }
+}
+
+function openSurprise() {
+  openModal("surprise");
+  drawSurprise();
+}
+
+function closeSurprise() {
+  surpriseToken += 1;
+  closeModal("surprise");
+}
+
+function setupSurprise() {
+  document.getElementById("surprise-btn").addEventListener("click", openSurprise);
+  document.getElementById("surprise-close").addEventListener("click", closeSurprise);
+  document.getElementById("surprise-modal").addEventListener("click", (event) => {
+    if (event.target.id === "surprise-modal") closeSurprise();
+  });
 }
 
 /* ---------- Temporada completa + arquivo de temporadas ----------
@@ -6895,7 +7545,7 @@ function setupRouter() {
 /* ---------- Modais como passo do histórico ---------- */
 const MODAL_IDS = {
   auth: "auth-modal", status: "status-modal", help: "help-modal",
-  ratings: "ratings-modal", drawer: "drawer",
+  ratings: "ratings-modal", drawer: "drawer", surprise: "surprise-modal",
 };
 let activeModal = null;
 let suppressNextPop = false;
@@ -6979,25 +7629,28 @@ function closeModal(name) {
    o aviso "quase lá" e nada quebra. */
 
 // SOCIAL_PURE_START
-/* Níveis pelo tempo assistido estimado (horas). */
+/* Níveis pelo tempo assistido estimado (horas). Tempos da
+   v17 (item 44): o Sizau vai cadastrar tudo que assistiu na
+   vida, então subir de nível virou conquista de verdade. */
 const ACHIEVEMENT_LEVELS = [
   { name: "Cadete", icon: "🌱", hours: 0 },
-  { name: "Explorador", icon: "🧭", hours: 5 },
-  { name: "Viajante Estelar", icon: "🚀", hours: 15 },
-  { name: "Navegador", icon: "🛰️", hours: 30 },
-  { name: "Capitão", icon: "⭐", hours: 60 },
-  { name: "Comandante", icon: "🌟", hours: 100 },
-  { name: "Almirante Estelar", icon: "☄️", hours: 200 },
-  { name: "Guardião da Galáxia", icon: "🛡️", hours: 400 },
-  { name: "Mestre das Constelações", icon: "✨", hours: 750 },
-  { name: "Lenda do ANIMSTAR", icon: "👑", hours: 1200 },
+  { name: "Explorador", icon: "🧭", hours: 25 },
+  { name: "Viajante Estelar", icon: "🚀", hours: 75 },
+  { name: "Navegador", icon: "🛰️", hours: 150 },
+  { name: "Capitão", icon: "⭐", hours: 300 },
+  { name: "Comandante", icon: "🌟", hours: 600 },
+  { name: "Almirante Estelar", icon: "☄️", hours: 1200 },
+  { name: "Guardião da Galáxia", icon: "🛡️", hours: 2500 },
+  { name: "Mestre das Constelações", icon: "✨", hours: 5000 },
+  { name: "Lenda do ANIMSTAR", icon: "👑", hours: 10000 },
 ];
 
 /* Medalhas por marcos. metric = campo das estatísticas:
    completed (títulos concluídos), hours (horas assistidas),
    episodes (episódios de animes/séries), activeDays (dias com
    tempo registrado), bestStreak (maior sequência de dias),
-   rated (títulos avaliados). */
+   rated (títulos avaliados), movies (filmes concluídos) e
+   totalTitles (títulos na lista). São 45 medalhas (v17). */
 const ACHIEVEMENT_MEDALS = [
   { id: "completed-1", icon: "🎬", metric: "completed", target: 1, title: "Primeira estrela", desc: "Conclua o primeiro título" },
   { id: "completed-10", icon: "🍿", metric: "completed", target: 10, title: "Maratonista iniciante", desc: "Conclua 10 títulos" },
@@ -7005,6 +7658,7 @@ const ACHIEVEMENT_MEDALS = [
   { id: "completed-50", icon: "🏅", metric: "completed", target: 50, title: "Veterano da tela", desc: "Conclua 50 títulos" },
   { id: "completed-100", icon: "🏆", metric: "completed", target: 100, title: "Centenário", desc: "Conclua 100 títulos" },
   { id: "completed-250", icon: "💎", metric: "completed", target: 250, title: "Lenda da maratona", desc: "Conclua 250 títulos" },
+  { id: "completed-500", icon: "🌌", metric: "completed", target: 500, title: "Guardião do catálogo", desc: "Conclua 500 títulos" },
   { id: "hours-1", icon: "⏱️", metric: "hours", target: 1, title: "Primeira hora", desc: "Assista a 1 hora no total" },
   { id: "hours-10", icon: "🌙", metric: "hours", target: 10, title: "Noite de maratona", desc: "Assista a 10 horas no total" },
   { id: "hours-50", icon: "🔭", metric: "hours", target: 50, title: "Observador dedicado", desc: "Assista a 50 horas no total" },
@@ -7012,22 +7666,37 @@ const ACHIEVEMENT_MEDALS = [
   { id: "hours-250", icon: "🪐", metric: "hours", target: 250, title: "Orbital", desc: "Assista a 250 horas no total" },
   { id: "hours-500", icon: "🌠", metric: "hours", target: 500, title: "Cometa", desc: "Assista a 500 horas no total" },
   { id: "hours-1000", icon: "👑", metric: "hours", target: 1000, title: "Mil horas de constelação", desc: "Assista a 1.000 horas no total" },
+  { id: "hours-2500", icon: "🚀", metric: "hours", target: 2500, title: "Viajante do tempo", desc: "Assista a 2.500 horas no total" },
+  { id: "hours-5000", icon: "🌟", metric: "hours", target: 5000, title: "Eterno espectador", desc: "Assista a 5.000 horas no total" },
   { id: "episodes-10", icon: "▶️", metric: "episodes", target: 10, title: "Aquecendo", desc: "Veja 10 episódios" },
   { id: "episodes-100", icon: "📺", metric: "episodes", target: 100, title: "Cem episódios", desc: "Veja 100 episódios" },
   { id: "episodes-500", icon: "🔥", metric: "episodes", target: 500, title: "Quinhentos e contando", desc: "Veja 500 episódios" },
   { id: "episodes-1000", icon: "💫", metric: "episodes", target: 1000, title: "Mil episódios", desc: "Veja 1.000 episódios" },
   { id: "episodes-2500", icon: "🌟", metric: "episodes", target: 2500, title: "One Piece mode", desc: "Veja 2.500 episódios" },
+  { id: "episodes-5000", icon: "🏴‍☠️", metric: "episodes", target: 5000, title: "Rei dos episódios", desc: "Veja 5.000 episódios" },
   { id: "days-3", icon: "📅", metric: "activeDays", target: 3, title: "Três dias de tela", desc: "Tempo registrado em 3 dias diferentes" },
   { id: "days-7", icon: "🗓️", metric: "activeDays", target: 7, title: "Uma semana de tela", desc: "Tempo registrado em 7 dias diferentes" },
   { id: "days-30", icon: "🌕", metric: "activeDays", target: 30, title: "Um mês de tela", desc: "Tempo registrado em 30 dias diferentes" },
   { id: "days-100", icon: "☀️", metric: "activeDays", target: 100, title: "Cem dias de tela", desc: "Tempo registrado em 100 dias diferentes" },
+  { id: "days-365", icon: "🌍", metric: "activeDays", target: 365, title: "Um ano de tela", desc: "Tempo registrado em 365 dias diferentes" },
   { id: "streak-3", icon: "✦", metric: "bestStreak", target: 3, title: "Sequência de 3 dias", desc: "Assista em 3 dias seguidos" },
   { id: "streak-7", icon: "⭐", metric: "bestStreak", target: 7, title: "Semana perfeita", desc: "Assista em 7 dias seguidos" },
   { id: "streak-14", icon: "🌟", metric: "bestStreak", target: 14, title: "Duas semanas seguidas", desc: "Assista em 14 dias seguidos" },
   { id: "streak-30", icon: "🏆", metric: "bestStreak", target: 30, title: "Mês perfeito", desc: "Assista em 30 dias seguidos" },
+  { id: "streak-60", icon: "🔥", metric: "bestStreak", target: 60, title: "Dois meses perfeitos", desc: "Assista em 60 dias seguidos" },
+  { id: "streak-100", icon: "💯", metric: "bestStreak", target: 100, title: "Cem dias sem falhar", desc: "Assista em 100 dias seguidos" },
   { id: "rated-1", icon: "★", metric: "rated", target: 1, title: "Primeira nota", desc: "Avalie o primeiro título" },
   { id: "rated-10", icon: "🎭", metric: "rated", target: 10, title: "Crítico em formação", desc: "Avalie 10 títulos" },
   { id: "rated-50", icon: "🖋️", metric: "rated", target: 50, title: "Crítico oficial", desc: "Avalie 50 títulos" },
+  { id: "rated-100", icon: "🎓", metric: "rated", target: 100, title: "Crítico mestre", desc: "Avalie 100 títulos" },
+  { id: "rated-250", icon: "🏛️", metric: "rated", target: 250, title: "Lenda da crítica", desc: "Avalie 250 títulos" },
+  { id: "movies-1", icon: "🎥", metric: "movies", target: 1, title: "Primeira sessão", desc: "Conclua o primeiro filme" },
+  { id: "movies-10", icon: "🍿", metric: "movies", target: 10, title: "Cinéfilo iniciante", desc: "Conclua 10 filmes" },
+  { id: "movies-25", icon: "🎞️", metric: "movies", target: 25, title: "Cinéfilo", desc: "Conclua 25 filmes" },
+  { id: "movies-50", icon: "🎬", metric: "movies", target: 50, title: "Cinéfilo dedicado", desc: "Conclua 50 filmes" },
+  { id: "movies-100", icon: "🏆", metric: "movies", target: 100, title: "Mestre do cinema", desc: "Conclua 100 filmes" },
+  { id: "movies-250", icon: "👑", metric: "movies", target: 250, title: "Lenda do cinema", desc: "Conclua 250 filmes" },
+  { id: "titles-500", icon: "📚", metric: "totalTitles", target: 500, title: "Biblioteca estelar", desc: "Tenha 500 títulos na sua lista" },
 ];
 
 /* Estatísticas base das conquistas. Campo null = "não sabemos"
@@ -7045,7 +7714,7 @@ function normalizeAchievementStats(stats) {
     hours: minutes / 60,
     completed: num(stats?.completed) || 0,
     episodes: num(stats?.episodes) || 0,
-    movies: num(stats?.movies) || 0,
+    movies: num(stats?.movies),
     rated: num(stats?.rated),
     activeDays: num(stats?.activeDays),
     bestStreak: num(stats?.bestStreak),
@@ -7413,68 +8082,191 @@ function buildAchievementsBox(stats, { own = false } = {}) {
   chips.textContent = chipTexts.join(" · ");
   box.appendChild(chips);
 
-  const earnedTitle = document.createElement("p");
-  earnedTitle.className = "achievements__subtitle";
-  earnedTitle.textContent = result.earnedMedals.length
-    ? `Medalhas conquistadas (${result.earnedMedals.length} de ${result.medals.length})`
-    : "Medalhas";
-  box.appendChild(earnedTitle);
+  // Medalhas recolhidas por padrão (v17, item 45): a tela do
+  // perfil fica curta e só expande quando a pessoa tocar.
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "achievements__toggle";
+  toggle.setAttribute("aria-expanded", "false");
+  const toggleLabel = document.createElement("span");
+  toggleLabel.textContent = result.earnedMedals.length
+    ? `🏅 Medalhas conquistadas (${result.earnedMedals.length} de ${result.medals.length})`
+    : `🏅 Medalhas (0 de ${result.medals.length})`;
+  const toggleHint = document.createElement("small");
+  toggleHint.textContent = "ver ▾";
+  toggle.append(toggleLabel, toggleHint);
+  const panel = document.createElement("div");
+  panel.className = "achievements__medals";
+  panel.hidden = true;
+  toggle.addEventListener("click", () => {
+    panel.hidden = !panel.hidden;
+    toggle.setAttribute("aria-expanded", String(!panel.hidden));
+    toggleHint.textContent = panel.hidden ? "ver ▾" : "esconder ▴";
+  });
+  box.append(toggle, panel);
 
-  if (result.earnedMedals.length) {
-    const grid = document.createElement("ul");
-    grid.className = "medal-grid";
-    result.earnedMedals.forEach((medal) => {
-      const li = document.createElement("li");
-      li.className = "medal medal--earned";
-      const medalIcon = document.createElement("span");
-      medalIcon.className = "medal__icon";
-      medalIcon.setAttribute("aria-hidden", "true");
-      medalIcon.textContent = medal.icon;
-      const medalTitle = document.createElement("span");
-      medalTitle.className = "medal__title";
-      medalTitle.textContent = medal.title;
-      const medalDesc = document.createElement("span");
-      medalDesc.className = "medal__desc";
-      medalDesc.textContent = medal.desc;
-      li.append(medalIcon, medalTitle, medalDesc);
-      grid.appendChild(li);
-    });
-    box.appendChild(grid);
-  } else {
+    const earnedTitle = document.createElement("p");
+    earnedTitle.className = "achievements__subtitle";
+    earnedTitle.textContent = result.earnedMedals.length
+      ? `Medalhas conquistadas (${result.earnedMedals.length} de ${result.medals.length})`
+      : "Medalhas";
+    panel.appendChild(earnedTitle);
+
+    if (result.earnedMedals.length) {
+      const grid = document.createElement("ul");
+      grid.className = "medal-grid";
+      result.earnedMedals.forEach((medal) => {
+        const li = document.createElement("li");
+        li.className = "medal medal--earned";
+        const medalIcon = document.createElement("span");
+        medalIcon.className = "medal__icon";
+        medalIcon.setAttribute("aria-hidden", "true");
+        medalIcon.textContent = medal.icon;
+        const medalTitle = document.createElement("span");
+        medalTitle.className = "medal__title";
+        medalTitle.textContent = medal.title;
+        const medalDesc = document.createElement("span");
+        medalDesc.className = "medal__desc";
+        medalDesc.textContent = medal.desc;
+        li.append(medalIcon, medalTitle, medalDesc);
+        grid.appendChild(li);
+      });
+      panel.appendChild(grid);
+    } else {
+      const note = document.createElement("p");
+      note.className = "profile-box__note";
+      note.textContent = own
+        ? "Nenhuma medalha ainda — conclua um título ou veja alguns episódios e a primeira aparece aqui. ✦"
+        : "Nenhuma medalha ainda.";
+      panel.appendChild(note);
+    }
+
+    if (result.nextMedals.length) {
+      const nextTitle = document.createElement("p");
+      nextTitle.className = "achievements__subtitle";
+      nextTitle.textContent = own ? "Próximas medalhas (quase lá!)" : "Próximas medalhas";
+      panel.appendChild(nextTitle);
+      const list = document.createElement("ul");
+      list.className = "medal-next";
+      result.nextMedals.slice(0, 4).forEach((medal) => {
+        const li = document.createElement("li");
+        const name = document.createElement("span");
+        name.textContent = `${medal.icon} ${medal.title} — ${medal.desc.toLowerCase()}`;
+        const progress = document.createElement("strong");
+        progress.textContent = formatMedalCurrent(medal);
+        li.append(name, progress);
+        list.appendChild(li);
+      });
+      panel.appendChild(list);
+    }
+
     const note = document.createElement("p");
     note.className = "profile-box__note";
-    note.textContent = own
-      ? "Nenhuma medalha ainda — conclua um título ou veja alguns episódios e a primeira aparece aqui. ✦"
-      : "Nenhuma medalha ainda.";
-    box.appendChild(note);
-  }
-
-  if (result.nextMedals.length) {
-    const nextTitle = document.createElement("p");
-    nextTitle.className = "achievements__subtitle";
-    nextTitle.textContent = own ? "Próximas medalhas (quase lá!)" : "Próximas medalhas";
-    box.appendChild(nextTitle);
-    const list = document.createElement("ul");
-    list.className = "medal-next";
-    result.nextMedals.slice(0, 4).forEach((medal) => {
-      const li = document.createElement("li");
-      const name = document.createElement("span");
-      name.textContent = `${medal.icon} ${medal.title} — ${medal.desc.toLowerCase()}`;
-      const progress = document.createElement("strong");
-      progress.textContent = formatMedalCurrent(medal);
-      li.append(name, progress);
-      list.appendChild(li);
-    });
-    box.appendChild(list);
-  }
-
-  const note = document.createElement("p");
-  note.className = "profile-box__note";
-  note.textContent =
-    "O nível sobe com o tempo assistido estimado (episódios × duração média). "
-    + "As medalhas contam títulos concluídos, horas, episódios, dias com tempo registrado, sequência de dias e notas dadas.";
-  box.appendChild(note);
+    note.textContent =
+      "O nível sobe com o tempo assistido estimado (episódios × duração média). "
+      + "As medalhas contam títulos concluídos, horas, episódios, dias com tempo registrado, sequência de dias, notas dadas, filmes concluídos e tamanho da lista.";
+    panel.appendChild(note);
   return box;
+}
+
+/* ---------- Emoji do nível ao lado do nome (v17, item 46) ----------
+   O nível vem do tempo assistido estimado. Para outra pessoa,
+   usamos o resumo agregado público das conquistas (SQL v7/v9):
+   só o total de minutos, nunca os títulos de quem escondeu a
+   lista. Sem resumo (antes do SQL), nenhum emoji é inventado:
+   o espaço ao lado do nome simplesmente fica vazio. */
+const levelSummaryCache = new Map(); // userId -> {icon,name,progress,nextName} | null
+const levelSummaryPending = new Map(); // userId -> Promise
+
+function levelInfoFromMinutes(minutes) {
+  const result = computeAchievements({ minutes: Number(minutes) || 0 });
+  return {
+    icon: result.level.icon,
+    name: result.level.name,
+    number: result.level.number,
+    progress: result.progress,
+    nextName: result.nextLevel?.name || null,
+    hoursToNext: result.hoursToNext,
+  };
+}
+
+function myLevelInfo() {
+  if (!currentUser()) return null;
+  if (myItemsLoaded) {
+    const minutes = [...myItems.values()].reduce(
+      (sum, item) => sum + (itemWatchMinutes(item) || 0), 0);
+    return levelInfoFromMinutes(minutes);
+  }
+  return levelSummaryCache.get(currentUser().id) || null;
+}
+
+function createLevelEmoji(userId, knownInfo = null) {
+  const span = document.createElement("span");
+  span.className = "level-emoji";
+  if (knownInfo) {
+    span.textContent = knownInfo.icon;
+    span.title = `Nível ${knownInfo.number} — ${knownInfo.name}`;
+    span.setAttribute("aria-label", `nível ${knownInfo.name}`);
+  } else if (userId) {
+    span.dataset.levelFor = userId;
+    const cached = levelSummaryCache.get(userId);
+    if (cached) {
+      span.textContent = cached.icon;
+      span.title = `Nível ${cached.number} — ${cached.name}`;
+      span.setAttribute("aria-label", `nível ${cached.name}`);
+    }
+  }
+  return span;
+}
+
+function fillLevelEmojiPlaceholders() {
+  document.querySelectorAll("[data-level-for]").forEach((span) => {
+    const info = levelSummaryCache.get(span.dataset.levelFor);
+    if (!info) return;
+    span.textContent = info.icon;
+    span.title = `Nível ${info.number} — ${info.name}`;
+    span.setAttribute("aria-label", `nível ${info.name}`);
+    delete span.dataset.levelFor;
+  });
+}
+
+/* Busca o nível de várias pessoas de uma vez (SQL v9). Antes
+   dele, cai para a função individual do SQL v7; se nenhuma
+   existir, fica sem emoji — sem inventar dado de ninguém. */
+async function ensureLevelInfos(userIds) {
+  const wanted = [...new Set((userIds || []).filter(Boolean))]
+    .filter((id) => !levelSummaryCache.has(id) && !levelSummaryPending.has(id));
+  if (!wanted.length) { fillLevelEmojiPlaceholders(); return; }
+  const job = (async () => {
+    let summaries = null;
+    try {
+      const path = "/rest/v1/rpc/profile_achievements_summaries";
+      const options = { method: "POST", body: { target_user_ids: wanted } };
+      const data = currentUser()
+        ? await restFetch(path, options)
+        : await supabaseFetch(path, options);
+      if (data && typeof data === "object" && !Array.isArray(data)) {
+        summaries = data;
+      }
+    } catch { /* SQL v9 ainda não rodou: tenta o caminho do v7 */ }
+    if (!summaries) {
+      summaries = {};
+      await Promise.all(wanted.map(async (id) => {
+        const summary = await fetchAchievementsSummary(id).catch(() => null);
+        if (summary) summaries[id] = summary;
+      }));
+    }
+    wanted.forEach((id) => {
+      const row = summaries[id];
+      levelSummaryCache.set(id, row
+        ? levelInfoFromMinutes(row.minutes)
+        : null);
+      levelSummaryPending.delete(id);
+    });
+    fillLevelEmojiPlaceholders();
+  })();
+  wanted.forEach((id) => levelSummaryPending.set(id, job));
+  return job;
 }
 
 /* ---------- Ações de amizade ---------- */
@@ -7605,6 +8397,8 @@ function createPersonRow(profile, { showOnline = false } = {}) {
   const name = document.createElement("span");
   name.className = "person-row__name";
   name.textContent = personDisplayName(profile);
+  name.appendChild(createLevelEmoji(profile.id));
+  ensureLevelInfos([profile.id]).catch(() => {});
   const username = document.createElement("span");
   username.className = "person-row__username";
   username.textContent = `@${profile.username}`;
@@ -8053,6 +8847,14 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
   const name = document.createElement("p");
   name.className = "profile-head__name";
   name.textContent = personDisplayName(profile);
+  if (summary) {
+    const info = levelInfoFromMinutes(summary.minutes);
+    levelSummaryCache.set(profile.id, info);
+    name.appendChild(createLevelEmoji(profile.id, info));
+  } else {
+    name.appendChild(createLevelEmoji(profile.id));
+    ensureLevelInfos([profile.id]).catch(() => {});
+  }
   const usernameEl = document.createElement("p");
   usernameEl.className = "profile-head__username";
   usernameEl.textContent = `@${profile.username}`;
@@ -8131,6 +8933,8 @@ const HELP_CONTENT = {
         "O botão ☰ ao lado da logo abre o menu com busca rápida e toda a navegação. Animes, Séries e Filmes do menu abrem o catálogo completo daquele tipo — todos os títulos da fonte, do mais popular ao menos popular, reordenáveis por nota, nome ou data e filtráveis por gênero. A página inicial continua sendo a vitrine."],
       ["Mais populares e selo de idade",
         "Tocando em “Mais populares” (ou nas seções de séries e filmes) você cai no catálogo completo já ordenado por popularidade. O selinho no canto de cada capa é a classificação indicativa da fonte — sem dado na fonte, sem selo inventado."],
+      ["🎲 Me surpreenda",
+        "O botão dourado abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. Visitante sorteia por popularidade e nota."],
       ["Voltar do celular",
         "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
     ],
@@ -8193,7 +8997,7 @@ const HELP_CONTENT = {
       ["Temporada anterior e próxima",
         "Se o anime tiver outras temporadas, os botões “Temporada anterior” e “Próxima temporada” levam direto para a página delas, sem precisar pesquisar. Cada temporada é um item próprio na sua lista. Filmes, OVAs e histórias paralelas aparecem em “Relacionados”."],
       ["Comentários e spoiler",
-        "Quem está logado pode comentar. Se o comentário tiver spoiler, marque a caixinha: ele aparece borrado e só revela quando a pessoa toca nele. Tocando no nome de quem comentou, você abre o perfil público da pessoa."],
+        "Quem está logado pode comentar, dar like (tocar de novo tira o like) e responder comentários — a resposta fica embaixo da original. Se tiver spoiler, marque a caixinha: aparece borrado e só revela quando a pessoa toca. O emoji ao lado do nome é o nível da pessoa. Tocando no nome, você abre o perfil público dela."],
       ["Voltar",
         "O botão Voltar e o voltar do celular retornam para onde você estava, mantendo sua posição na tela anterior."],
     ],
@@ -8208,7 +9012,7 @@ const HELP_CONTENT = {
       ["Estatísticas",
         "O tempo assistido mora na tela de Estatísticas: Hoje, Semana, Mês, Ano e Total geral. Toque no botão azul para abrir."],
       ["Conquistas: nível e medalhas",
-        "Seu nível espacial (Cadete, Explorador, Capitão… até Lenda do ANIMSTAR) sobe com o tempo assistido estimado, e a barra mostra quanto falta para o próximo. As medalhas premiam títulos concluídos, horas, episódios, dias com tempo registrado, sequência de dias seguidos e notas dadas — as próximas aparecem com o que falta."],
+        "Seu nível espacial (Cadete 0h, Explorador 25h, Viajante Estelar 75h, Navegador 150h, Capitão 300h, Comandante 600h, Almirante Estelar 1.200h, Guardião da Galáxia 2.500h, Mestre das Constelações 5.000h e Lenda do ANIMSTAR 10.000h) sobe com o tempo assistido estimado. O emoji do nível aparece ao lado do seu nome e a barrinha no topo mostra o progresso. São 45 medalhas — elas ficam recolhidas no perfil e expandem ao tocar."],
       ["Quem pode ver minha lista",
         "Você escolhe aqui no perfil: lista pública (qualquer pessoa), só amigos (padrão — só quem você aceitou) ou só você. Nome, foto, @, nível e medalhas aparecem no seu perfil público para todo mundo; os títulos da lista, só para quem você escolher. Seu e-mail nunca aparece."],
       ["Amigos",
@@ -9345,6 +10149,7 @@ async function renderStats() {
 function init() {
   makeStars();
   setupMediaTabs();
+  setupSurprise();
   setupSearch();
   setupAuth();
   setupStatusPicker();

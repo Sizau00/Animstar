@@ -1283,3 +1283,186 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 1rem 3rem; }
 .public-list__item:hover { border-color: rgba(103, 232, 249, 0.65); }
 .public-list__meta { color: var(--muted); font-size: 0.88rem; white-space: nowrap; }
 .field select.list-select { width: 100%; }
+
+/* ---------- v17: sorteio, fundo animado, nível, likes ---------- */
+
+/* Fundo animado por aba: arte SVG original atrás de tudo.
+   pointer-events:none em toda a camada (.sky já garante) e
+   opacidade baixa para nunca brigar com a leitura. */
+.sky-scene { position: absolute; inset: 0; display: none; }
+body[data-media-type="anime"] .sky-scene--anime,
+body[data-media-type="series"] .sky-scene--series,
+body[data-media-type="movie"] .sky-scene--movie { display: block; }
+.sky-art {
+  position: absolute; pointer-events: none; user-select: none;
+  filter: drop-shadow(0 10px 24px rgba(2, 4, 18, 0.45));
+  will-change: transform;
+}
+.sky-art--rocket {
+  width: clamp(150px, 24vw, 270px); top: 13vh; left: 0; opacity: 0.88;
+  animation: sky-rocket-cross 42s linear infinite;
+}
+.sky-art--laika {
+  width: clamp(92px, 14vw, 158px); top: 24vh; right: 3vw; opacity: 0.82;
+  animation: sky-float 7s ease-in-out infinite;
+}
+.sky-art--tv {
+  width: clamp(118px, 18vw, 205px); left: 2.5vw; bottom: 15vh; opacity: 0.8;
+  animation: sky-float 8s ease-in-out infinite;
+}
+.sky-art--popcorn {
+  width: clamp(78px, 11vw, 128px); right: 4vw; top: 20vh; opacity: 0.8;
+  animation: sky-float 6.5s ease-in-out infinite reverse;
+}
+.sky-art--rocky {
+  width: clamp(140px, 21vw, 235px); right: 2.5vw; bottom: 12vh; opacity: 0.86;
+  animation: sky-float 9s ease-in-out infinite;
+}
+.sky-art--reel {
+  width: clamp(82px, 12vw, 140px); left: 3.5vw; top: 18vh; opacity: 0.72;
+  animation: sky-spin-slow 26s linear infinite;
+}
+.rocket-flame { transform-origin: 54px 105px; animation: sky-flame .55s ease-in-out infinite alternate; }
+.rocket-rider { animation: sky-bob 2.8s ease-in-out infinite; }
+@keyframes sky-rocket-cross {
+  0% { transform: translate3d(-115%, 0, 0) rotate(-2deg); }
+  45% { transform: translate3d(42vw, -3.2vh, 0) rotate(1.5deg); }
+  100% { transform: translate3d(calc(100vw + 20%), 1.5vh, 0) rotate(-1deg); }
+}
+@keyframes sky-float {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(-2deg); }
+  50% { transform: translate3d(0, -18px, 0) rotate(2.5deg); }
+}
+@keyframes sky-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes sky-flame {
+  from { transform: scaleX(.82); opacity: .75; }
+  to { transform: scaleX(1.14); opacity: 1; }
+}
+@keyframes sky-spin-slow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@media (max-width: 640px) {
+  .sky-art--rocket { top: 10vh; opacity: .62; }
+  .sky-art--laika { top: 17vh; right: -18px; opacity: .58; }
+  .sky-art--tv { left: -28px; bottom: 10vh; opacity: .55; }
+  .sky-art--popcorn { right: -14px; top: 15vh; opacity: .55; }
+  .sky-art--rocky { right: -34px; bottom: 8vh; opacity: .6; }
+  .sky-art--reel { left: -24px; top: 14vh; opacity: .5; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sky-art, .rocket-flame, .rocket-rider { animation: none !important; }
+  .sky-art--rocket { transform: translate3d(4vw, 0, 0); }
+}
+
+/* Botão e modal do sorteio */
+.surprise-btn { margin-top: 0.9rem; box-shadow: 0 0 22px rgba(251, 191, 36, 0.28); }
+.surprise-hint { margin: 0.45rem auto 0; color: var(--muted); font-size: .9rem; font-weight: 650; }
+.modal--surprise { width: min(100%, 34rem); }
+.surprise-result {
+  display: grid; grid-template-columns: minmax(118px, 42%) 1fr;
+  gap: 1rem; align-items: start;
+}
+.surprise-result .card__poster-wrap { border-radius: 14px; overflow: hidden; }
+.surprise-result__title { margin: 0; font-size: 1.35rem; line-height: 1.2; overflow-wrap: anywhere; }
+.surprise-result__meta { color: var(--cyan-soft); font-weight: 800; margin: .45rem 0; }
+.surprise-result__genres { display: flex; flex-wrap: wrap; gap: .4rem; margin: .6rem 0; }
+.surprise-result__why { color: var(--muted); font-weight: 650; margin: .6rem 0 0; }
+.surprise-result__actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: 1rem; }
+.surprise-result__actions .btn { flex: 1 1 auto; }
+.surprise-loading { display: grid; justify-items: center; gap: .8rem; padding: 1.4rem 0; color: var(--muted); font-weight: 750; text-align: center; }
+@media (max-width: 520px) {
+  .surprise-result { grid-template-columns: minmax(104px, 38%) 1fr; gap: .8rem; }
+  .surprise-result__title { font-size: 1.12rem; }
+}
+
+/* Nota direto na janelinha de adicionar */
+.status-rating {
+  margin: 0 0 .9rem; padding: .8rem;
+  background: rgba(251, 191, 36, .08);
+  border: 1px solid rgba(251, 191, 36, .38); border-radius: 14px;
+}
+.status-rating__label { margin: 0 0 .55rem; font-weight: 850; }
+.status-rating__label span { color: var(--muted); font-weight: 650; }
+.status-rating__buttons { display: flex; flex-wrap: wrap; gap: .38rem; }
+.status-rating__btn {
+  appearance: none; cursor: pointer; font: inherit; font-weight: 850;
+  min-width: 2.25rem; padding: .42rem .5rem; border-radius: 999px;
+  color: var(--muted); background: rgba(7, 11, 31, .55);
+  border: 1px solid var(--border);
+}
+.status-rating__btn:hover { color: #fff; border-color: rgba(251, 191, 36, .7); }
+.status-rating__btn.is-active {
+  color: #231600; background: linear-gradient(92deg, var(--amber), var(--amber-strong));
+  border-color: transparent;
+}
+.status-rating__btn:disabled { opacity: .6; cursor: wait; }
+.detail__rating-picker { margin: .8rem 0; }
+
+/* Emoji do nível ao lado do nome + barra no topo */
+.level-emoji { font-size: .95em; margin-left: .32rem; white-space: nowrap; }
+.user-chip { max-width: 15rem; }
+.user-chip__texts { display: grid; gap: .18rem; min-width: 0; text-align: left; }
+.user-chip__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-chip__level-bar {
+  display: block; width: 6.4rem; max-width: 100%; height: .34rem;
+  border-radius: 999px; background: rgba(124, 140, 255, .28); overflow: hidden;
+}
+.user-chip__level-bar > span {
+  display: block; height: 100%; border-radius: 999px;
+  background: linear-gradient(92deg, var(--amber), var(--cyan));
+}
+@media (max-width: 560px) {
+  /* Nome some no celular, mas avatar + barrinha do nível ficam. */
+  .user-chip { padding: .18rem .45rem .18rem .18rem; }
+  .user-chip__name { display: none; }
+  .user-chip__level-bar { width: 2.35rem; }
+}
+
+/* Medalhas recolhidas por padrão */
+.achievements__toggle {
+  width: 100%; appearance: none; cursor: pointer; font: inherit;
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  text-align: left; color: var(--text); font-weight: 850;
+  background: rgba(251, 191, 36, .09);
+  border: 1px solid rgba(251, 191, 36, .42); border-radius: 14px;
+  padding: .8rem .95rem; margin-top: .9rem;
+}
+.achievements__toggle:hover { background: rgba(251, 191, 36, .16); }
+.achievements__toggle small { color: var(--cyan-soft); font-weight: 800; white-space: nowrap; }
+.achievements__medals { margin-top: .8rem; }
+.achievements__medals[hidden] { display: none; }
+
+/* Likes e respostas nos comentários */
+.comment__actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .65rem; }
+.comment__action {
+  appearance: none; cursor: pointer; font: inherit; font-weight: 800;
+  font-size: .86rem; color: var(--muted); background: rgba(124, 140, 255, .1);
+  border: 1px solid var(--border); border-radius: 999px; padding: .34rem .78rem;
+}
+.comment__action:hover { color: #fff; background: rgba(34, 211, 238, .16); }
+.comment__action.is-liked {
+  color: #231600; background: linear-gradient(92deg, #fda4af, var(--amber));
+  border-color: transparent;
+}
+.comment__action:disabled { opacity: .6; cursor: wait; }
+.comment__delete { margin-top: 0; }
+.comment__replies {
+  list-style: none; margin: .8rem 0 0; padding: 0 0 0 .9rem;
+  display: grid; gap: .65rem;
+  border-left: 3px solid rgba(103, 232, 249, .38);
+}
+.comment--reply { background: rgba(139, 92, 246, .1); }
+.comment-reply-form { margin-top: .75rem; }
+.comment-reply-form textarea {
+  width: 100%; font: inherit; color: var(--text); resize: vertical;
+  background: rgba(7, 11, 31, .65); border: 1px solid var(--border);
+  border-radius: 12px; padding: .7rem .85rem;
+}
+.comment-reply-form textarea:focus {
+  outline: none; border-color: var(--cyan);
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, .3);
+}

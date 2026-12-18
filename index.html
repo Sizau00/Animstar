@@ -9,7 +9,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%AD%90%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body data-media-type="anime">
   <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
 
   <!-- Céu estrelado decorativo (gerado em parte pelo CSS, parte pelo JS) -->
@@ -17,6 +17,112 @@
     <div class="nebula nebula--violet"></div>
     <div class="nebula nebula--cyan"></div>
     <div class="stars" id="stars"></div>
+
+    <!-- Fundo animado por aba (v17): arte original desenhada
+         em SVG no próprio código, sem imagem externa. Fica
+         atrás de tudo, sem capturar clique e some para quem
+         prefere menos movimento (prefers-reduced-motion). -->
+    <div class="sky-scene sky-scene--anime" aria-hidden="true">
+      <svg class="sky-art sky-art--rocket" viewBox="0 0 300 170" focusable="false">
+        <defs>
+          <linearGradient id="rocket-body" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#f8fafc"/><stop offset="1" stop-color="#a5b4fc"/>
+          </linearGradient>
+          <linearGradient id="rocket-flame" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stop-color="#f59e0b"/><stop offset=".55" stop-color="#fbbf24"/><stop offset="1" stop-color="#67e8f9" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <path class="rocket-flame" d="M54 105 L6 88 L24 105 L6 124 Z" fill="url(#rocket-flame)"/>
+        <path d="M70 82 Q150 52 238 92 Q252 99 238 108 Q150 140 70 124 Q52 104 70 82Z" fill="url(#rocket-body)"/>
+        <path d="M218 78 Q252 94 238 108 Q224 100 218 78Z" fill="#f59e0b"/>
+        <path d="M82 84 L52 55 Q86 58 102 76Z" fill="#8b5cf6"/>
+        <path d="M84 122 L54 151 Q88 148 104 130Z" fill="#22d3ee"/>
+        <circle cx="190" cy="100" r="17" fill="#0ea5e9" stroke="#fbbf24" stroke-width="5"/>
+        <path d="M105 76 Q145 64 180 78" fill="none" stroke="#8b5cf6" stroke-width="6" stroke-linecap="round"/>
+        <!-- espadachim chibi de cabelo verde, arte original inspirada -->
+        <g class="rocket-rider">
+          <path d="M126 78 L104 48 M136 80 L126 42 M146 80 L154 44" stroke="#e2e8f0" stroke-width="5" stroke-linecap="round"/>
+          <path d="M126 78 L104 48 M136 80 L126 42 M146 80 L154 44" stroke="#334155" stroke-width="1.6" stroke-linecap="round"/>
+          <circle cx="137" cy="62" r="24" fill="#f2c49b"/>
+          <path d="M114 58 L108 34 L126 45 L132 24 L143 43 L158 28 L157 50 L166 42 L160 64 Q137 48 114 58Z" fill="#22c55e"/>
+          <path d="M113 55 Q137 43 161 55 L159 65 Q137 54 115 65Z" fill="#14532d"/>
+          <circle cx="128" cy="66" r="2.6" fill="#1e293b"/><circle cx="147" cy="66" r="2.6" fill="#1e293b"/>
+          <path d="M131 76 Q138 80 145 75" fill="none" stroke="#7c2d12" stroke-width="2.4" stroke-linecap="round"/>
+          <circle cx="113" cy="72" r="3" fill="#fbbf24"/><circle cx="113" cy="80" r="3" fill="#fbbf24"/>
+          <path d="M121 84 Q137 76 154 84 L160 104 L116 104Z" fill="#166534"/>
+          <path d="M154 88 Q176 78 184 62" fill="none" stroke="#f2c49b" stroke-width="8" stroke-linecap="round"/>
+        </g>
+        <path d="M34 145 q10-8 20 0 M226 34 q8-7 16 0" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="round" opacity=".7"/>
+      </svg>
+      <svg class="sky-art sky-art--laika" viewBox="0 0 190 190" focusable="false">
+        <circle cx="95" cy="82" r="62" fill="rgba(103,232,249,.10)" stroke="rgba(165,243,252,.75)" stroke-width="4"/>
+        <path d="M58 48 Q30 62 42 96 Q58 88 64 66Z" fill="#92400e"/>
+        <path d="M132 48 Q160 62 148 96 Q132 88 126 66Z" fill="#92400e"/>
+        <ellipse cx="95" cy="88" rx="43" ry="40" fill="#f8fafc"/>
+        <path d="M62 62 Q82 42 108 55 Q92 76 68 78Z" fill="#b45309"/>
+        <circle cx="79" cy="86" r="5" fill="#1e293b"/><circle cx="112" cy="86" r="5" fill="#1e293b"/>
+        <ellipse cx="96" cy="104" rx="10" ry="7" fill="#1e293b"/>
+        <path d="M96 111 Q96 120 86 121 M96 111 Q97 120 106 120" stroke="#7c2d12" stroke-width="3" fill="none" stroke-linecap="round"/>
+        <path d="M68 132 Q95 120 122 132 L132 168 L58 168Z" fill="#e2e8f0"/>
+        <rect x="82" y="140" width="27" height="18" rx="5" fill="#22d3ee"/>
+        <circle cx="89" cy="149" r="3" fill="#f59e0b"/><circle cx="101" cy="149" r="3" fill="#8b5cf6"/>
+        <path d="M62 140 Q38 132 30 112 M128 140 Q154 130 160 108" stroke="#e2e8f0" stroke-width="13" fill="none" stroke-linecap="round"/>
+        <path d="M48 36 Q70 20 102 24" stroke="rgba(255,255,255,.75)" stroke-width="6" fill="none" stroke-linecap="round"/>
+      </svg>
+    </div>
+
+    <div class="sky-scene sky-scene--series" aria-hidden="true">
+      <svg class="sky-art sky-art--tv" viewBox="0 0 240 210" focusable="false">
+        <path d="M84 48 L48 8 M142 48 L184 12" stroke="#a5b4fc" stroke-width="6" stroke-linecap="round"/>
+        <circle cx="46" cy="8" r="8" fill="#fbbf24"/><circle cx="186" cy="12" r="8" fill="#22d3ee"/>
+        <rect x="38" y="48" width="164" height="122" rx="24" fill="#1e1b4b" stroke="#8b5cf6" stroke-width="5"/>
+        <rect x="56" y="66" width="128" height="86" rx="16" fill="#0ea5e9"/>
+        <path d="M56 128 Q92 92 120 118 Q150 84 184 112 L184 152 L56 152Z" fill="#312e81" opacity=".65"/>
+        <circle cx="96" cy="102" r="7" fill="#fff"/><circle cx="144" cy="102" r="7" fill="#fff"/>
+        <path d="M104 126 Q120 138 137 126" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/>
+        <path d="M112 78 L138 92 L112 106Z" fill="#fbbf24" opacity=".9"/>
+        <path d="M42 104 Q8 96 4 70 M198 104 Q232 96 236 70" stroke="#a78bfa" stroke-width="13" fill="none" stroke-linecap="round"/>
+        <path d="M82 170 L68 198 M158 170 L174 198" stroke="#a5b4fc" stroke-width="9" stroke-linecap="round"/>
+        <ellipse cx="64" cy="202" rx="17" ry="7" fill="#f59e0b"/><ellipse cx="178" cy="202" rx="17" ry="7" fill="#f59e0b"/>
+      </svg>
+      <svg class="sky-art sky-art--popcorn" viewBox="0 0 170 190" focusable="false">
+        <circle cx="52" cy="48" r="24" fill="#fef3c7"/><circle cx="86" cy="34" r="28" fill="#fff7ed"/>
+        <circle cx="120" cy="50" r="24" fill="#fef3c7"/><circle cx="70" cy="62" r="22" fill="#fde68a"/>
+        <circle cx="104" cy="64" r="22" fill="#fff7ed"/>
+        <path d="M38 76 L132 76 L118 176 L54 176Z" fill="#f8fafc"/>
+        <path d="M58 76 L72 176 L88 176 L82 76Z M104 76 L104 176 L118 176 L124 76Z" fill="#e11d48"/>
+        <circle cx="72" cy="116" r="5" fill="#1e293b"/><circle cx="101" cy="116" r="5" fill="#1e293b"/>
+        <path d="M76 134 Q87 142 98 134" stroke="#7c2d12" stroke-width="4" fill="none" stroke-linecap="round"/>
+        <path d="M40 112 Q12 104 8 82 M130 112 Q158 102 162 78" stroke="#fda4af" stroke-width="10" fill="none" stroke-linecap="round"/>
+      </svg>
+    </div>
+
+    <div class="sky-scene sky-scene--movie" aria-hidden="true">
+      <svg class="sky-art sky-art--rocky" viewBox="0 0 260 220" focusable="false">
+        <!-- alienígena de pedra de cinco membros, arte original inspirada -->
+        <path d="M92 118 L42 164 L24 142 M112 132 L82 196 L54 190 M132 136 L132 204 L104 210 M154 130 L190 190 L218 178 M168 112 L224 138 L238 112" fill="none" stroke="#78716c" stroke-width="17" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M92 118 L42 164 L24 142 M112 132 L82 196 L54 190 M132 136 L132 204 L104 210 M154 130 L190 190 L218 178 M168 112 L224 138 L238 112" fill="none" stroke="#a8a29e" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M76 92 L96 48 L142 34 L184 62 L190 112 L158 142 L102 140 L70 118Z" fill="#8d8378"/>
+        <path d="M96 48 L126 82 L102 140 L70 118 L76 92Z" fill="#a79b8d"/>
+        <path d="M142 34 L184 62 L158 142 L126 82Z" fill="#6f655b"/>
+        <path d="M96 48 L142 34 L126 82Z" fill="#c4b8a8"/>
+        <path d="M92 96 l18 10 M150 76 l20 14 M116 118 l24-8" stroke="#57534e" stroke-width="5" stroke-linecap="round"/>
+        <circle cx="112" cy="88" r="5" fill="#fbbf24"/><circle cx="151" cy="102" r="4" fill="#67e8f9"/>
+        <path d="M178 66 Q214 42 226 12" fill="none" stroke="#a8a29e" stroke-width="15" stroke-linecap="round"/>
+        <path d="M226 12 l-14 4 M226 12 l-4 15 M226 12 l12 8" stroke="#d6d3d1" stroke-width="7" stroke-linecap="round"/>
+        <path d="M54 42 q10-10 22-4 M34 66 q8-8 18-4" stroke="#fbbf24" stroke-width="4" fill="none" stroke-linecap="round"/>
+      </svg>
+      <svg class="sky-art sky-art--reel" viewBox="0 0 190 190" focusable="false">
+        <circle cx="95" cy="95" r="76" fill="#1e293b" stroke="#fbbf24" stroke-width="6"/>
+        <circle cx="95" cy="95" r="18" fill="#fbbf24"/>
+        <circle cx="95" cy="48" r="17" fill="#0f172a" stroke="#67e8f9" stroke-width="4"/>
+        <circle cx="139" cy="80" r="17" fill="#0f172a" stroke="#67e8f9" stroke-width="4"/>
+        <circle cx="122" cy="132" r="17" fill="#0f172a" stroke="#67e8f9" stroke-width="4"/>
+        <circle cx="68" cy="132" r="17" fill="#0f172a" stroke="#67e8f9" stroke-width="4"/>
+        <circle cx="51" cy="80" r="17" fill="#0f172a" stroke="#67e8f9" stroke-width="4"/>
+        <path d="M150 150 Q178 164 172 188 L138 188 Q146 168 150 150Z" fill="#312e81" stroke="#8b5cf6" stroke-width="4"/>
+      </svg>
+    </div>
   </div>
 
   <header class="topbar">
@@ -97,6 +203,8 @@
         >
         <button type="submit" class="btn btn--cyan">Buscar</button>
       </form>
+      <button type="button" class="btn btn--amber surprise-btn" id="surprise-btn">🎲 Me surpreenda</button>
+      <p class="surprise-hint" id="surprise-hint">Um título aleatório da aba aberta, com a sua cara.</p>
       <button type="button" class="btn btn--ghost search__back" id="resultados-voltar" hidden>← Voltar para a página inicial</button>
     </section>
 
@@ -519,6 +627,10 @@
       <p class="modal__eyebrow">✦ Adicionar à minha lista</p>
       <h2 class="modal__title" id="status-title">Onde entra na sua lista?</h2>
       <p class="modal__anime" id="status-anime-name"></p>
+      <div class="status-rating" id="status-rating">
+        <p class="status-rating__label">Sua nota <span>(opcional)</span></p>
+        <div class="status-rating__buttons" id="status-rating-buttons" role="group" aria-label="Escolher sua nota de 1 a 10"></div>
+      </div>
       <div class="status-options" id="status-options">
         <button type="button" class="status-option" data-add-status="watching">▶ Assistindo</button>
         <button type="button" class="status-option" data-add-status="want">☆ Quero ver</button>
@@ -551,6 +663,17 @@
         </div>
       </div>
       <p class="auth-message" id="status-message" role="alert" hidden></p>
+    </div>
+  </div>
+
+  <!-- Sorteio "Me surpreenda" (v17): título aleatório da aba
+       aberta, ponderado pelo gosto da pessoa quando logada. -->
+  <div class="modal-backdrop" id="surprise-modal" hidden>
+    <div class="modal modal--surprise" role="dialog" aria-modal="true" aria-labelledby="surprise-title">
+      <button type="button" class="modal__close" id="surprise-close" aria-label="Fechar sorteio">×</button>
+      <p class="modal__eyebrow">🎲 Me surpreenda</p>
+      <h2 class="modal__title" id="surprise-title">Sorteando…</h2>
+      <div id="surprise-content" aria-live="polite"></div>
     </div>
   </div>
 
