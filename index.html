@@ -63,6 +63,7 @@
       <button type="button" class="drawer__item" data-drawer-route="list"><span aria-hidden="true">★</span> Minha lista</button>
       <button type="button" class="drawer__item" data-drawer-route="stats"><span aria-hidden="true">📊</span> Estatísticas</button>
       <button type="button" class="drawer__item" data-drawer-route="profile"><span aria-hidden="true">◉</span> Perfil</button>
+      <button type="button" class="drawer__item" data-drawer-route="friends"><span aria-hidden="true">👥</span> Amigos <span class="drawer__badge" id="drawer-friends-badge" hidden></span></button>
       <p class="drawer__section">Conta</p>
       <button type="button" class="drawer__item" data-drawer-route="auth" id="drawer-auth"><span aria-hidden="true">→</span> <span id="drawer-auth-label">Entrar</span></button>
     </nav>
@@ -156,11 +157,12 @@
         </div>
 
         <p class="profile-stats" id="perfil-stats"></p>
+        <div id="perfil-conquistas"></div>
         <div id="perfil-recentes"></div>
         <div id="perfil-avaliacoes"></div>
         <div id="perfil-generos"></div>
-        <p class="online-count online-count--profile" id="perfil-online" hidden></p>
         <button type="button" class="btn btn--cyan profile-stats-btn" id="perfil-estatisticas">📊 Ver minhas estatísticas</button>
+        <button type="button" class="btn btn--ghost profile-stats-btn" id="perfil-amigos">👥 Meus amigos</button>
 
         <form id="perfil-form" novalidate>
           <div class="field">
@@ -184,6 +186,15 @@
             <span class="field__hint" id="perfil-username-hint">De 3 a 30 caracteres: letras, números, ponto, hífen ou _. Precisa ser único.</span>
           </label>
           <label class="field">
+            <span>Quem pode ver minha lista</span>
+            <select id="perfil-visibilidade" class="list-select">
+              <option value="friends">Só amigos — quem você aceitou como amigo (padrão)</option>
+              <option value="public">Pública — qualquer pessoa pode ver</option>
+              <option value="private">Só eu — ninguém mais vê</option>
+            </select>
+            <span class="field__hint">Vale para o seu perfil público. Nome, foto, @, nível e medalhas aparecem para todo mundo; os títulos da lista, só para quem você escolher aqui. Seu e-mail nunca aparece.</span>
+          </label>
+          <label class="field">
             <span>E-mail da conta</span>
             <input id="perfil-email-input" type="email" readonly>
           </label>
@@ -192,6 +203,38 @@
         </form>
       </div>
       <button type="button" class="btn btn--ghost search__back" id="perfil-voltar">← Voltar para a página inicial</button>
+    </section>
+
+    <!-- Amigos: buscar pessoas, pedidos e quem está online -->
+    <section class="section" id="amigos" hidden aria-labelledby="amigos-title">
+      <div class="section__head">
+        <h2 class="section__title" id="amigos-title">Amigos</h2>
+        <p class="section__season">sua constelação de pessoas ✦</p>
+      </div>
+      <div id="amigos-convite" hidden>
+        <p class="comments__note">Entre na sua conta para adicionar amigos, ver quem está online agora e visitar o perfil das pessoas.</p>
+        <button type="button" class="btn btn--amber" id="amigos-entrar">Entrar / criar conta grátis</button>
+      </div>
+      <div id="amigos-app" hidden>
+        <p class="auth-message" id="amigos-aviso" role="status" hidden></p>
+        <form class="search friends-search" id="amigos-busca-form" role="search">
+          <label class="visually-hidden" for="amigos-busca-input">Buscar pessoa pelo @ ou nome</label>
+          <input id="amigos-busca-input" type="search" placeholder="Buscar pessoa pelo @ ou nome… ex.: @sizau"
+                 autocomplete="off" enterkeyhint="search">
+          <button type="submit" class="btn btn--cyan">Buscar</button>
+        </form>
+        <div id="amigos-resultados"></div>
+        <div id="amigos-pedidos"></div>
+        <div id="amigos-lista"></div>
+        <div id="amigos-enviados"></div>
+      </div>
+      <button type="button" class="btn btn--ghost search__back" id="amigos-voltar">← Voltar</button>
+    </section>
+
+    <!-- Perfil público de outra pessoa (#/perfil/@username) -->
+    <section class="section profile" id="perfil-publico" hidden aria-label="Perfil público">
+      <button type="button" class="btn btn--ghost detail__back" id="perfil-publico-voltar">← Voltar</button>
+      <div id="perfil-publico-conteudo"></div>
     </section>
 
     <!-- Estatísticas: tempo assistido por período + extras.

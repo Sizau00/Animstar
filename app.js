@@ -346,17 +346,69 @@ async function tmdbFetch(path, params = {}) {
   }
 }
 
+/* ---------- v14 (item 38): vitrine sem títulos turcos/árabes ----------
+   Regra simples, escrita aqui de propósito:
+   - Vale SÓ para as vitrines da página inicial de Séries/Filmes
+     (em alta, populares, nos cinemas agora).
+   - Esconde quem tiver original_language "tr" (turco) ou "ar"
+     (árabe) — a TMDB informa esse campo em cada título da lista.
+     Usamos o idioma original (e não o país de origem) para não
+     esconder coproduções só por causa de um país parceiro.
+   - Busca e catálogo completo NÃO passam por esta regra:
+     título turco/árabe continua achável digitando o nome na
+     busca ou navegando pelo catálogo/gêneros.
+   - Como esconder pode deixar a vitrine curta, buscamos as
+     páginas seguintes até completar o limite (máx. 5 páginas). */
+// TMDB_VITRINE_PURE_START
+const TMDB_VITRINE_HIDDEN_LANGUAGES = new Set(["tr", "ar"]);
+const TMDB_VITRINE_MAX_PAGES = 5;
+function isHiddenFromTmdbVitrine(entry) {
+  const lang = String(entry?.original_language || "").trim().toLowerCase();
+  return TMDB_VITRINE_HIDDEN_LANGUAGES.has(lang);
+}
+function filterTmdbVitrine(entries) {
+  return (entries || []).filter((entry) => !isHiddenFromTmdbVitrine(entry));
+}
+// TMDB_VITRINE_PURE_END
+
 /* Lista da TMDB (em alta, populares, busca): só os primeiros
-   resultados, como nas seções de anime. */
+   resultados, como nas seções de anime. Nas vitrines (sem
+   busca), aplica a regra do item 38 e completa com páginas
+   seguintes; busca/catálogo seguem sem filtro, como antes. */
 async function fetchTmdbItems({ endpoint, query = null, region = null, limit = 18, page = null, extra = null }) {
-  const params = { ...(extra || {}) };
-  if (query) params.query = query;
-  if (region) params.region = region;
-  if (page) params.page = String(page);
-  if (query || endpoint.startsWith("discover/")) params.include_adult = "false";
-  const json = await tmdbFetch(endpoint, params);
-  const results = Array.isArray(json.results) ? json.results : [];
-  return results.slice(0, limit);
+  const baseParams = { ...(extra || {}) };
+  if (query) baseParams.query = query;
+  if (region) baseParams.region = region;
+  if (query || endpoint.startsWith("discover/")) baseParams.include_adult = "false";
+
+  const isVitrine = !query && !page && !endpoint.startsWith("discover/");
+  if (!isVitrine) {
+    const params = { ...baseParams };
+    if (page) params.page = String(page);
+    const json = await tmdbFetch(endpoint, params);
+    const results = Array.isArray(json.results) ? json.results : [];
+    return results.slice(0, limit);
+  }
+
+  const collected = [];
+  const seen = new Set();
+  for (let pageNum = 1;
+       pageNum <= TMDB_VITRINE_MAX_PAGES && collected.length < limit;
+       pageNum += 1) {
+    const json = await tmdbFetch(endpoint, { ...baseParams, page: String(pageNum) });
+    const results = Array.isArray(json.results) ? json.results : [];
+    if (!results.length) break;
+    for (const entry of filterTmdbVitrine(results)) {
+      const key = String(entry.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      collected.push(entry);
+      if (collected.length >= limit) break;
+    }
+    const totalPages = Number(json.total_pages);
+    if (Number.isFinite(totalPages) && pageNum >= totalPages) break;
+  }
+  return collected;
 }
 
 const tmdbPosterUrl = (posterPath, size = "w342") =>
@@ -878,13 +930,13 @@ function itemWatchMinutes(item) {
 function isMissingColumnError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST204" || error?.code === "42703" ||
-    /episode_duration_minutes|season_counts|genres|age_rating/.test(message) && /column|schema cache/i.test(message);
+    /episode_duration_minutes|season_counts|genres|age_rating|list_visibility/.test(message) && /column|schema cache/i.test(message);
 }
 
 function isMissingTableError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST205" || error?.code === "42P01" ||
-    (error?.status === 404 && /comments|watch_activity|relation|table|schema cache/i.test(message));
+    (error?.status === 404 && /comments|watch_activity|friendships|relation|table|schema cache/i.test(message));
 }
 
 /* Garante duração (e, p/ série, episódios por temporada) dos
@@ -1278,6 +1330,7 @@ let pendingAdd = null; // { snapshot, mediaType } aguardando login
 let pendingOpenList = false;
 let pendingOpenStats = false;
 let pendingOpenProfile = false;
+let pendingOpenFriends = false;
 let authHashCaptured = false; // voltou do link de confirmação de e-mail
 let myActivities = null; // registros de watch_activity (null = não carregado)
 let activityTableAvailable = null; // null = ainda não sabemos (SQL v3)
@@ -1708,6 +1761,7 @@ function buildRecentBox(normalized) {
 
 let profileExtrasToken = 0;
 async function renderProfileExtras() {
+  const achievementsBox = document.getElementById("perfil-conquistas");
   const recentBox = document.getElementById("perfil-recentes");
   const ratingsBox = document.getElementById("perfil-avaliacoes");
   const genresBox = document.getElementById("perfil-generos");
@@ -1716,6 +1770,11 @@ async function renderProfileExtras() {
   const paint = (activities) => {
     if (token !== profileExtrasToken || currentView !== "profile") return;
     const normalized = normalizedMyItems(activities || []);
+    if (achievementsBox) {
+      achievementsBox.replaceChildren(buildAchievementsBox(
+        achievementStatsFromItems([...myItems.values()], activities || null),
+        { own: true }));
+    }
     recentBox.replaceChildren(buildRecentBox(normalized));
     ratingsBox.replaceChildren(buildRatingAveragesBox(normalized));
     genresBox.replaceChildren(buildTopGenresBox(normalized));
@@ -1843,6 +1902,8 @@ function renderProfile() {
   document.getElementById("perfil-display-name").value = myProfile?.display_name || "";
   document.getElementById("perfil-username").value = myProfile?.username || "";
   document.getElementById("perfil-foto-remover").hidden = !previewUrl;
+  document.getElementById("perfil-visibilidade").value =
+    normalizeListVisibility(myProfile?.list_visibility);
 
   const all = [...myItems.values()];
   const byType = Object.values(MEDIA_TYPES).map(
@@ -2026,6 +2087,9 @@ async function handleProfileSubmit(event) {
     display_name: displayName || null,
   };
   if (pendingAvatarDataUrl !== undefined) patch.avatar_url = pendingAvatarDataUrl;
+  const visibility = document.getElementById("perfil-visibilidade").value;
+  const visibilityColumnReady = Boolean(myProfile && "list_visibility" in myProfile);
+  if (visibilityColumnReady) patch.list_visibility = normalizeListVisibility(visibility);
   save.disabled = true;
   save.textContent = "Salvando…";
   setProfileMessage(null);
@@ -2047,7 +2111,9 @@ async function handleProfileSubmit(event) {
     pendingAvatarDataUrl = undefined;
     updateAuthUI();
     renderProfile();
-    setProfileMessage("Perfil salvo! ✦", true);
+    setProfileMessage(visibilityColumnReady
+      ? "Perfil salvo! ✦"
+      : "Perfil salvo! ✦ A escolha de quem vê sua lista liga depois da atualização do banco (SQL v7).", true);
     showToast("✦ Perfil atualizado.");
   } catch (error) {
     console.error("ANIMSTAR: falha ao salvar perfil", error);
@@ -2068,6 +2134,7 @@ function setupProfile() {
   document.getElementById("user-chip").addEventListener("click", openProfile);
   document.getElementById("perfil-voltar").addEventListener("click", () => goBackOrHome());
   document.getElementById("perfil-estatisticas").addEventListener("click", openStats);
+  document.getElementById("perfil-amigos").addEventListener("click", openFriends);
   document.getElementById("perfil-form").addEventListener("submit", handleProfileSubmit);
   document.getElementById("perfil-foto-input").addEventListener("change", async (event) => {
     const file = event.target.files?.[0];
@@ -2148,6 +2215,7 @@ async function onSignedIn(welcomeMessage) {
   restartPresence(); // agora conta como usuário logado
   await loadMyProfile().catch(() => {});
   await loadMyItems().catch(() => {});
+  await loadFriendships(true).catch(() => {});
   refreshCardButtons();
   if (detailState) {
     renderDetailListArea();
@@ -2166,6 +2234,13 @@ async function onSignedIn(welcomeMessage) {
   } else if (pendingOpenList) {
     pendingOpenList = false;
     openMyList();
+  } else if (pendingOpenFriends) {
+    pendingOpenFriends = false;
+    openFriends();
+  } else if (currentView === "friends") {
+    showFriendsView({ scroll: false });
+  } else if (currentView === "publicProfile" && publicProfileData?.profile) {
+    showPublicProfileView(publicProfileData.profile.username, { scroll: false });
   } else if (currentView === "stats") {
     showStatsView({ scroll: false });
   }
@@ -2243,10 +2318,19 @@ async function signOut() {
   pendingOpenList = false;
   pendingOpenStats = false;
   pendingOpenProfile = false;
+  pendingOpenFriends = false;
+  friendships = [];
+  friendshipsLoaded = false;
+  friendsSearchResults = null;
+  updateFriendsBadge();
   updateAuthUI();
   refreshCardButtons();
   restartPresence(); // volta a contar como visitante
-  if (["list", "profile", "stats"].includes(currentView)) {
+  if (currentView === "friends") {
+    showFriendsView({ scroll: false });
+  } else if (currentView === "publicProfile" && publicProfileData?.profile) {
+    showPublicProfileView(publicProfileData.profile.username, { scroll: false });
+  } else if (["list", "profile", "stats"].includes(currentView)) {
     // Tela privada sem login não faz sentido: troca o passo
     // atual do histórico pela home (voltar não cai nela de novo).
     navigateTo({ name: "home" }, { replace: true });
@@ -2337,6 +2421,7 @@ async function restoreSession() {
   if (fromHash) showToast("✦ E-mail confirmado! Você já está dentro do ANIMSTAR.");
   await loadMyProfile().catch(() => {});
   await loadMyItems().catch(() => {});
+  await loadFriendships(true).catch(() => {});
   refreshCardButtons();
   // Se a pessoa abriu um link direto (detalhes/lista/perfil/
   // estatísticas), atualiza a tela agora que a conta carregou.
@@ -2349,6 +2434,10 @@ async function restoreSession() {
     renderProfile();
   } else if (currentView === "stats") {
     showStatsView({ scroll: false });
+  } else if (currentView === "friends") {
+    showFriendsView({ scroll: false });
+  } else if (currentView === "publicProfile" && publicProfileData?.profile) {
+    showPublicProfileView(publicProfileData.profile.username, { scroll: false });
   }
 }
 
@@ -2357,7 +2446,7 @@ async function loadMyItems() {
   if (!currentUser()) return;
   try {
     const rows = await restFetch(
-      "/rest/v1/user_list_items?select=*&order=created_at.desc"
+      `/rest/v1/user_list_items?select=*&user_id=eq.${currentUser().id}&order=created_at.desc`
     );
     myItems = new Map(
       (rows || []).map((row) => [itemKey(row.media_type, row.source, row.external_id), row])
@@ -2726,6 +2815,8 @@ function hideAllViews() {
   document.getElementById("temporada-completa").hidden = true;
   document.getElementById("generos").hidden = true;
   document.getElementById("catalogo").hidden = true;
+  document.getElementById("amigos").hidden = true;
+  document.getElementById("perfil-publico").hidden = true;
 }
 
 /* ---------- Minha lista: tela, filtros e edição ---------- */
@@ -4949,16 +5040,28 @@ function createCommentElement(comment, author) {
   const head = document.createElement("div");
   head.className = "comment__head";
   const name = author?.display_name?.trim() || author?.username || "Usuário ANIMSTAR";
-  head.appendChild(createAvatarFor(author, name, "avatar--small"));
-  const authorEl = document.createElement("span");
-  authorEl.className = "comment__author";
-  authorEl.textContent = name;
-  head.appendChild(authorEl);
   if (author?.username) {
+    // Nome/foto do autor abrem o perfil público da pessoa.
+    const authorBtn = document.createElement("button");
+    authorBtn.type = "button";
+    authorBtn.className = "comment__author-btn";
+    authorBtn.setAttribute("aria-label", `Ver perfil de ${name} (@${author.username})`);
+    authorBtn.appendChild(createAvatarFor(author, name, "avatar--small"));
+    const authorEl = document.createElement("span");
+    authorEl.className = "comment__author";
+    authorEl.textContent = name;
     const username = document.createElement("span");
     username.className = "comment__username";
     username.textContent = `@${author.username}`;
-    head.appendChild(username);
+    authorBtn.append(authorEl, username);
+    authorBtn.addEventListener("click", () => openPublicProfile(author.username));
+    head.appendChild(authorBtn);
+  } else {
+    head.appendChild(createAvatarFor(author, name, "avatar--small"));
+    const authorEl = document.createElement("span");
+    authorEl.className = "comment__author";
+    authorEl.textContent = name;
+    head.appendChild(authorEl);
   }
   const date = document.createElement("span");
   date.className = "comment__date";
@@ -5677,7 +5780,8 @@ function setupSeasonArchive() {
 function updateDrawerActive() {
   const activeByView = {
     list: "list", stats: "stats", profile: "profile",
-    season: "season", genres: "genres",
+    season: "season", genres: "genres", friends: "friends",
+    publicProfile: "friends",
   };
   if (currentView === "catalog") {
     // Catálogo completo ou por gênero: destaca o tipo dele.
@@ -5759,6 +5863,8 @@ function setupDrawer() {
           pendingOpenProfile = true;
           openAuthModal("login", "Entre ou crie sua conta grátis para ver seu perfil.");
         } else navigateTo({ name: "profile" });
+      } else if (route === "friends") {
+        navigateTo({ name: "friends" });
       } else if (route === "auth") {
         if (currentUser()) {
           closeDrawer();
@@ -6297,6 +6403,10 @@ function parseRoute(hash) {
     };
   }
   if (head === "minha-lista") return { name: "list" };
+  if (head === "amigos") return { name: "friends" };
+  if (head === "perfil" && arg) {
+    return { name: "publicProfile", username: arg.replace(/^@/, "") };
+  }
   if (head === "perfil") return { name: "profile" };
   if (head === "estatisticas") return { name: "stats" };
   if (head === "anime" && arg) return { name: "detail", mediaType: "anime", externalId: arg };
@@ -6361,6 +6471,10 @@ function routeHash(route) {
       return "#/minha-lista";
     case "profile":
       return "#/perfil";
+    case "friends":
+      return "#/amigos";
+    case "publicProfile":
+      return `#/perfil/@${encodeURIComponent(route.username || "")}`;
     case "stats":
       return "#/estatisticas";
     case "detail": {
@@ -6484,6 +6598,12 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
       break;
     case "profile":
       showProfileView({ scroll });
+      break;
+    case "friends":
+      showFriendsView({ scroll });
+      break;
+    case "publicProfile":
+      showPublicProfileView(route.username, { scroll });
       break;
     case "stats":
       showStatsView({ scroll });
@@ -6751,6 +6871,1165 @@ function closeModal(name) {
   }
 }
 
+
+/* ============================================================
+   v15 — Amigos, perfil público e Conquistas (itens 39 e 40)
+   ============================================================
+   39. Amigos: buscar pessoa pelo @ ou nome, enviar/aceitar/
+       recusar pedidos, ver quem está online agora (presença
+       Realtime que já existia: logado entra como "user:<id>",
+       visitante continua anônimo e só conta no rodapé) e
+       abrir o perfil público da pessoa (#/perfil/@username).
+       Privacidade da lista: cada pessoa escolhe no próprio
+       perfil quem vê a lista dela — pública, só amigos
+       (padrão seguro) ou só ela. Quem garante é o banco
+       (SQL v7, RLS); aqui a tela só respeita a escolha.
+   40. Conquistas: nível espacial + medalhas calculados dos
+       dados que já existem (tempo assistido estimado, títulos
+       concluídos, episódios, dias de atividade). Sem tabela
+       nova: no perfil dos outros, um resumo agregado do banco
+       (SQL v7) traz só os números — nunca os títulos de quem
+       escondeu a lista.
+   Antes do SQL v7: a busca de pessoas e o próprio nível já
+   funcionam; pedidos de amizade e o resumo dos outros mostram
+   o aviso "quase lá" e nada quebra. */
+
+// SOCIAL_PURE_START
+/* Níveis pelo tempo assistido estimado (horas). */
+const ACHIEVEMENT_LEVELS = [
+  { name: "Cadete", icon: "🌱", hours: 0 },
+  { name: "Explorador", icon: "🧭", hours: 5 },
+  { name: "Viajante Estelar", icon: "🚀", hours: 15 },
+  { name: "Navegador", icon: "🛰️", hours: 30 },
+  { name: "Capitão", icon: "⭐", hours: 60 },
+  { name: "Comandante", icon: "🌟", hours: 100 },
+  { name: "Almirante Estelar", icon: "☄️", hours: 200 },
+  { name: "Guardião da Galáxia", icon: "🛡️", hours: 400 },
+  { name: "Mestre das Constelações", icon: "✨", hours: 750 },
+  { name: "Lenda do ANIMSTAR", icon: "👑", hours: 1200 },
+];
+
+/* Medalhas por marcos. metric = campo das estatísticas:
+   completed (títulos concluídos), hours (horas assistidas),
+   episodes (episódios de animes/séries), activeDays (dias com
+   tempo registrado), bestStreak (maior sequência de dias),
+   rated (títulos avaliados). */
+const ACHIEVEMENT_MEDALS = [
+  { id: "completed-1", icon: "🎬", metric: "completed", target: 1, title: "Primeira estrela", desc: "Conclua o primeiro título" },
+  { id: "completed-10", icon: "🍿", metric: "completed", target: 10, title: "Maratonista iniciante", desc: "Conclua 10 títulos" },
+  { id: "completed-25", icon: "🎞️", metric: "completed", target: 25, title: "Colecionador", desc: "Conclua 25 títulos" },
+  { id: "completed-50", icon: "🏅", metric: "completed", target: 50, title: "Veterano da tela", desc: "Conclua 50 títulos" },
+  { id: "completed-100", icon: "🏆", metric: "completed", target: 100, title: "Centenário", desc: "Conclua 100 títulos" },
+  { id: "completed-250", icon: "💎", metric: "completed", target: 250, title: "Lenda da maratona", desc: "Conclua 250 títulos" },
+  { id: "hours-1", icon: "⏱️", metric: "hours", target: 1, title: "Primeira hora", desc: "Assista a 1 hora no total" },
+  { id: "hours-10", icon: "🌙", metric: "hours", target: 10, title: "Noite de maratona", desc: "Assista a 10 horas no total" },
+  { id: "hours-50", icon: "🔭", metric: "hours", target: 50, title: "Observador dedicado", desc: "Assista a 50 horas no total" },
+  { id: "hours-100", icon: "🌌", metric: "hours", target: 100, title: "Cem horas entre estrelas", desc: "Assista a 100 horas no total" },
+  { id: "hours-250", icon: "🪐", metric: "hours", target: 250, title: "Orbital", desc: "Assista a 250 horas no total" },
+  { id: "hours-500", icon: "🌠", metric: "hours", target: 500, title: "Cometa", desc: "Assista a 500 horas no total" },
+  { id: "hours-1000", icon: "👑", metric: "hours", target: 1000, title: "Mil horas de constelação", desc: "Assista a 1.000 horas no total" },
+  { id: "episodes-10", icon: "▶️", metric: "episodes", target: 10, title: "Aquecendo", desc: "Veja 10 episódios" },
+  { id: "episodes-100", icon: "📺", metric: "episodes", target: 100, title: "Cem episódios", desc: "Veja 100 episódios" },
+  { id: "episodes-500", icon: "🔥", metric: "episodes", target: 500, title: "Quinhentos e contando", desc: "Veja 500 episódios" },
+  { id: "episodes-1000", icon: "💫", metric: "episodes", target: 1000, title: "Mil episódios", desc: "Veja 1.000 episódios" },
+  { id: "episodes-2500", icon: "🌟", metric: "episodes", target: 2500, title: "One Piece mode", desc: "Veja 2.500 episódios" },
+  { id: "days-3", icon: "📅", metric: "activeDays", target: 3, title: "Três dias de tela", desc: "Tempo registrado em 3 dias diferentes" },
+  { id: "days-7", icon: "🗓️", metric: "activeDays", target: 7, title: "Uma semana de tela", desc: "Tempo registrado em 7 dias diferentes" },
+  { id: "days-30", icon: "🌕", metric: "activeDays", target: 30, title: "Um mês de tela", desc: "Tempo registrado em 30 dias diferentes" },
+  { id: "days-100", icon: "☀️", metric: "activeDays", target: 100, title: "Cem dias de tela", desc: "Tempo registrado em 100 dias diferentes" },
+  { id: "streak-3", icon: "✦", metric: "bestStreak", target: 3, title: "Sequência de 3 dias", desc: "Assista em 3 dias seguidos" },
+  { id: "streak-7", icon: "⭐", metric: "bestStreak", target: 7, title: "Semana perfeita", desc: "Assista em 7 dias seguidos" },
+  { id: "streak-14", icon: "🌟", metric: "bestStreak", target: 14, title: "Duas semanas seguidas", desc: "Assista em 14 dias seguidos" },
+  { id: "streak-30", icon: "🏆", metric: "bestStreak", target: 30, title: "Mês perfeito", desc: "Assista em 30 dias seguidos" },
+  { id: "rated-1", icon: "★", metric: "rated", target: 1, title: "Primeira nota", desc: "Avalie o primeiro título" },
+  { id: "rated-10", icon: "🎭", metric: "rated", target: 10, title: "Crítico em formação", desc: "Avalie 10 títulos" },
+  { id: "rated-50", icon: "🖋️", metric: "rated", target: 50, title: "Crítico oficial", desc: "Avalie 50 títulos" },
+];
+
+/* Estatísticas base das conquistas. Campo null = "não sabemos"
+   (ex.: dias de atividade de outra pessoa antes do SQL v7) —
+   medalha sem dado aparece como "sem dados", nunca inventada. */
+function normalizeAchievementStats(stats) {
+  const num = (value) => {
+    if (value === null || value === undefined) return null;
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const minutes = num(stats?.minutes) || 0;
+  return {
+    minutes,
+    hours: minutes / 60,
+    completed: num(stats?.completed) || 0,
+    episodes: num(stats?.episodes) || 0,
+    movies: num(stats?.movies) || 0,
+    rated: num(stats?.rated),
+    activeDays: num(stats?.activeDays),
+    bestStreak: num(stats?.bestStreak),
+    totalTitles: num(stats?.totalTitles),
+  };
+}
+
+function computeAchievements(stats) {
+  const s = normalizeAchievementStats(stats);
+  let levelIndex = 0;
+  ACHIEVEMENT_LEVELS.forEach((level, index) => {
+    if (s.hours >= level.hours) levelIndex = index;
+  });
+  const level = ACHIEVEMENT_LEVELS[levelIndex];
+  const nextLevel = ACHIEVEMENT_LEVELS[levelIndex + 1] || null;
+  const progress = nextLevel
+    ? Math.min(1, Math.max(0,
+        (s.hours - level.hours) / (nextLevel.hours - level.hours)))
+    : 1;
+  const medals = ACHIEVEMENT_MEDALS.map((medal) => {
+    const current = s[medal.metric];
+    const known = current !== null && current !== undefined;
+    return {
+      ...medal,
+      current: known ? current : null,
+      earned: known && current >= medal.target,
+      remaining: known ? Math.max(0, medal.target - current) : null,
+      ratio: known ? Math.min(1, current / medal.target) : null,
+    };
+  });
+  return {
+    stats: s,
+    level: { ...level, number: levelIndex + 1 },
+    nextLevel,
+    progress,
+    hoursToNext: nextLevel ? Math.max(0, nextLevel.hours - s.hours) : 0,
+    medals,
+    earnedMedals: medals.filter((m) => m.earned),
+    nextMedals: medals
+      .filter((m) => !m.earned && m.current !== null)
+      .sort((a, b) => b.ratio - a.ratio || a.target - b.target),
+  };
+}
+
+/* Dias com tempo registrado, a partir de watch_activity:
+   avanço do dia a dia conta no dia marcado; bloco com datas
+   conta nos dias informados (igual às Estatísticas); bloco
+   sem datas não inventa dia nenhum. */
+function activityActiveDateKeys(rows) {
+  const keys = new Set();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const parse = (key) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(key || ""));
+    return match
+      ? Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+      : null;
+  };
+  const format = (ms) => new Date(ms).toISOString().slice(0, 10);
+  (rows || []).forEach((row) => {
+    if (row.kind === "bulk" && row.period_start && row.period_end) {
+      const start = parse(row.period_start);
+      const end = parse(row.period_end);
+      if (start === null || end === null || end < start) return;
+      const days = Math.min(3660, Math.floor((end - start) / dayMs));
+      for (let i = 0; i <= days; i += 1) keys.add(format(start + i * dayMs));
+    } else if (row.kind !== "bulk" && row.activity_date) {
+      if (parse(row.activity_date) !== null) keys.add(String(row.activity_date));
+    }
+  });
+  return [...keys].sort();
+}
+
+function computeStreaks(dateKeys, todayKey) {
+  const keys = [...new Set(dateKeys || [])].sort();
+  if (!keys.length) return { activeDays: 0, bestStreak: 0, currentStreak: 0 };
+  const dayMs = 24 * 60 * 60 * 1000;
+  const toMs = (key) => {
+    const [y, m, d] = String(key).split("-").map(Number);
+    return Date.UTC(y, m - 1, d);
+  };
+  let best = 1;
+  let run = 1;
+  for (let i = 1; i < keys.length; i += 1) {
+    run = toMs(keys[i]) - toMs(keys[i - 1]) === dayMs ? run + 1 : 1;
+    if (run > best) best = run;
+  }
+  let current = 0;
+  if (todayKey) {
+    const set = new Set(keys);
+    let cursor = toMs(todayKey);
+    if (!set.has(todayKey)) cursor -= dayMs; // ontem ainda mantém a sequência
+    while (set.has(new Date(cursor).toISOString().slice(0, 10))) {
+      current += 1;
+      cursor -= dayMs;
+    }
+  }
+  return { activeDays: keys.length, bestStreak: best, currentStreak: current };
+}
+
+/* Estado da relação entre eu e outra pessoa, a partir das
+   linhas de friendships que envolvem nós dois. */
+function friendshipState(myId, otherId, rows) {
+  if (!myId || !otherId) return { state: "none", row: null };
+  if (myId === otherId) return { state: "self", row: null };
+  const row = (rows || []).find((r) =>
+    (r.requester_id === myId && r.addressee_id === otherId) ||
+    (r.requester_id === otherId && r.addressee_id === myId));
+  if (!row) return { state: "none", row: null };
+  if (row.status === "accepted") return { state: "friends", row };
+  return {
+    state: row.requester_id === myId ? "pending_sent" : "pending_received",
+    row,
+  };
+}
+
+function pendingReceivedCount(myId, rows) {
+  if (!myId) return 0;
+  return (rows || []).filter((r) =>
+    r.addressee_id === myId && r.status === "pending").length;
+}
+
+/* Visibilidade da lista: valor desconhecido/ausente (antes do
+   SQL v7) vira o padrão seguro "só amigos". */
+function normalizeListVisibility(value) {
+  return ["public", "friends", "private"].includes(value) ? value : "friends";
+}
+
+function canViewList({ viewerId, ownerId, visibility, isFriend }) {
+  if (viewerId && viewerId === ownerId) return true;
+  const mode = normalizeListVisibility(visibility);
+  if (mode === "public") return true;
+  if (mode === "friends") return Boolean(viewerId && isFriend);
+  return false;
+}
+
+/* Quem está online agora, pelo estado da presença Realtime:
+   logado entra com a chave "user:<id>" (e o id também vai no
+   payload); visitante é "visitor:<id temporário>" e nunca
+   aparece aqui — ele só conta no contador do rodapé. */
+function onlineUserIds(presenceState) {
+  const ids = new Set();
+  Object.entries(presenceState || {}).forEach(([key, value]) => {
+    if (key.startsWith("user:") && key.length > 5) ids.add(key.slice(5));
+    (value?.metas || []).forEach((meta) => {
+      if (meta?.user_id) ids.add(String(meta.user_id));
+    });
+  });
+  return ids;
+}
+// SOCIAL_PURE_END
+
+let friendships = [];
+let friendshipsLoaded = false;
+let friendshipsAvailable = null; // null = ainda não sabemos (SQL v7)
+let friendProfiles = new Map(); // id → perfil básico
+let friendsSearchResults = null; // null = ainda não buscou
+let friendsToken = 0;
+let publicProfileToken = 0;
+let publicProfileData = null; // { profile, items, summary }
+
+const LIST_VISIBILITY_LABELS = {
+  public: "Pública — qualquer pessoa pode ver",
+  friends: "Só amigos — quem você aceitou como amigo",
+  private: "Só eu — ninguém mais vê",
+};
+
+function personDisplayName(profile) {
+  return profile?.display_name?.trim() || profile?.username || "Usuário ANIMSTAR";
+}
+
+function memberSinceLabelFor(profile) {
+  const raw = profile?.created_at;
+  if (!raw) return null;
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return null;
+  const formatted = new Intl.DateTimeFormat("pt-BR", {
+    day: "numeric", month: "long", year: "numeric",
+  }).format(date);
+  return `✦ Membro desde ${formatted}`;
+}
+
+/* Perfis básicos (nome, @, foto, membro desde, privacidade).
+   Antes do SQL v7 a coluna list_visibility não existe: tenta
+   com ela e, se o banco reclamar, repete sem — sem quebrar. */
+async function fetchProfilesQuery(query) {
+  const full = "id,username,display_name,avatar_url,created_at,list_visibility";
+  const basic = "id,username,display_name,avatar_url,created_at";
+  try {
+    return await publicRestFetch(`/rest/v1/profiles?select=${full}&${query}`);
+  } catch (error) {
+    if (!isMissingColumnError(error)) throw error;
+    return publicRestFetch(`/rest/v1/profiles?select=${basic}&${query}`);
+  }
+}
+
+async function fetchProfilesByIds(ids) {
+  const wanted = [...new Set((ids || []).filter(Boolean))];
+  const missing = wanted.filter((id) => !friendProfiles.has(id));
+  if (missing.length) {
+    const rows = await fetchProfilesQuery(`id=in.(${missing.join(",")})`);
+    (rows || []).forEach((row) => friendProfiles.set(row.id, row));
+  }
+  return friendProfiles;
+}
+
+async function loadFriendships(force = false) {
+  if (!currentUser()) {
+    friendships = [];
+    friendshipsLoaded = false;
+    updateFriendsBadge();
+    return friendships;
+  }
+  if (friendshipsLoaded && !force) return friendships;
+  try {
+    const rows = await restFetch(
+      "/rest/v1/friendships?select=*&order=created_at.desc"
+    );
+    friendships = Array.isArray(rows) ? rows : [];
+    friendshipsAvailable = true;
+    friendshipsLoaded = true;
+    const otherIds = friendships.map((row) =>
+      row.requester_id === currentUser().id ? row.addressee_id : row.requester_id);
+    await fetchProfilesByIds(otherIds).catch(() => {});
+  } catch (error) {
+    if (isMissingTableError(error)) {
+      // SQL v7 ainda não rodou: amigos degradam com aviso honesto.
+      friendshipsAvailable = false;
+      friendships = [];
+      friendshipsLoaded = true;
+    } else {
+      console.error("ANIMSTAR: falha ao carregar amigos", error);
+    }
+  }
+  updateFriendsBadge();
+  return friendships;
+}
+
+function updateFriendsBadge() {
+  const badge = document.getElementById("drawer-friends-badge");
+  if (!badge) return;
+  const count = currentUser()
+    ? pendingReceivedCount(currentUser().id, friendships)
+    : 0;
+  badge.textContent = count ? String(count) : "";
+  badge.hidden = !count;
+  badge.setAttribute("aria-label",
+    count ? `${count} pedido(s) de amizade esperando` : "");
+}
+
+function openFriends() {
+  // Deslogado também pode abrir: vê o convite para entrar.
+  navigateTo({ name: "friends" });
+}
+
+function openPublicProfile(username) {
+  if (!username) return;
+  navigateTo({ name: "publicProfile", username: String(username).replace(/^@/, "") });
+}
+
+/* ---------- Conquistas: estatísticas e desenho ---------- */
+
+/* Estatísticas das conquistas a partir de itens da lista
+   (meus ou de outra pessoa, quando a lista é visível) e dos
+   registros de atividade, quando disponíveis. */
+function achievementStatsFromItems(items, activities) {
+  const list = items || [];
+  let minutes = 0;
+  let completed = 0;
+  let episodes = 0;
+  let movies = 0;
+  let rated = 0;
+  list.forEach((item) => {
+    const watchedMinutes = itemWatchMinutes(item);
+    if (watchedMinutes) minutes += watchedMinutes;
+    if (item.status === "completed") completed += 1;
+    if (item.media_type === "movie") {
+      if (item.status === "completed") movies += 1;
+    } else {
+      episodes += episodesWatched(item);
+    }
+    if (Number(item.rating) > 0) rated += 1;
+  });
+  const streaks = activities
+    ? computeStreaks(activityActiveDateKeys(activities), localDateKey(new Date()))
+    : null;
+  return {
+    minutes,
+    completed,
+    episodes,
+    movies,
+    rated,
+    totalTitles: list.length,
+    activeDays: streaks ? streaks.activeDays : null,
+    bestStreak: streaks ? streaks.bestStreak : null,
+  };
+}
+
+function formatMedalCurrent(medal) {
+  if (medal.current === null) return "sem dados ainda";
+  const current = medal.metric === "hours"
+    ? Math.floor(medal.current)
+    : Math.floor(medal.current);
+  const target = medal.target.toLocaleString("pt-BR");
+  return medal.earned
+    ? `${current.toLocaleString("pt-BR")} de ${target} ✓`
+    : `faltam ${Math.ceil(medal.remaining).toLocaleString("pt-BR")} (${current.toLocaleString("pt-BR")} de ${target})`;
+}
+
+function buildAchievementsBox(stats, { own = false } = {}) {
+  const result = computeAchievements(stats);
+  const { stats: s, level, nextLevel } = result;
+  const box = document.createElement("div");
+  box.className = "profile-box achievements";
+  const title = document.createElement("h3");
+  title.className = "profile-box__title";
+  title.textContent = "🏆 Conquistas";
+  box.appendChild(title);
+
+  const head = document.createElement("div");
+  head.className = "achievements__head";
+  const icon = document.createElement("span");
+  icon.className = "achievements__level-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.textContent = level.icon;
+  const headText = document.createElement("div");
+  const levelName = document.createElement("p");
+  levelName.className = "achievements__level";
+  levelName.textContent = `Nível ${level.number} — ${level.name}`;
+  const levelNote = document.createElement("p");
+  levelNote.className = "achievements__level-note";
+  levelNote.textContent = nextLevel
+    ? `${formatWatchTime(s.minutes)} assistidos (estimativa). Faltam cerca de ${Math.ceil(result.hoursToNext).toLocaleString("pt-BR")}h para virar ${nextLevel.name}.`
+    : `${formatWatchTime(s.minutes)} assistidos (estimativa). Nível máximo alcançado! 👑`;
+  headText.append(levelName, levelNote);
+  head.append(icon, headText);
+  box.appendChild(head);
+
+  const bar = document.createElement("span");
+  bar.className = "genre-rank__bar achievements__bar";
+  bar.setAttribute("role", "progressbar");
+  bar.setAttribute("aria-label", nextLevel
+    ? `Progresso até o nível ${nextLevel.name}`
+    : "Nível máximo");
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", "100");
+  bar.setAttribute("aria-valuenow", String(Math.round(result.progress * 100)));
+  const fill = document.createElement("span");
+  fill.style.width = `${Math.max(2, Math.round(result.progress * 100))}%`;
+  bar.appendChild(fill);
+  box.appendChild(bar);
+
+  const chips = document.createElement("p");
+  chips.className = "achievements__chips";
+  const chipTexts = [
+    `⏱ ${formatWatchTime(s.minutes)}`,
+    `✓ ${s.completed.toLocaleString("pt-BR")} ${s.completed === 1 ? "título concluído" : "títulos concluídos"}`,
+    `▶ ${s.episodes.toLocaleString("pt-BR")} episódios`,
+  ];
+  if (s.activeDays !== null) {
+    chipTexts.push(`📅 ${s.activeDays.toLocaleString("pt-BR")} ${s.activeDays === 1 ? "dia" : "dias"} de tela`);
+  }
+  if (s.bestStreak !== null && s.bestStreak > 1) {
+    chipTexts.push(`🔥 maior sequência: ${s.bestStreak} dias`);
+  }
+  chips.textContent = chipTexts.join(" · ");
+  box.appendChild(chips);
+
+  const earnedTitle = document.createElement("p");
+  earnedTitle.className = "achievements__subtitle";
+  earnedTitle.textContent = result.earnedMedals.length
+    ? `Medalhas conquistadas (${result.earnedMedals.length} de ${result.medals.length})`
+    : "Medalhas";
+  box.appendChild(earnedTitle);
+
+  if (result.earnedMedals.length) {
+    const grid = document.createElement("ul");
+    grid.className = "medal-grid";
+    result.earnedMedals.forEach((medal) => {
+      const li = document.createElement("li");
+      li.className = "medal medal--earned";
+      const medalIcon = document.createElement("span");
+      medalIcon.className = "medal__icon";
+      medalIcon.setAttribute("aria-hidden", "true");
+      medalIcon.textContent = medal.icon;
+      const medalTitle = document.createElement("span");
+      medalTitle.className = "medal__title";
+      medalTitle.textContent = medal.title;
+      const medalDesc = document.createElement("span");
+      medalDesc.className = "medal__desc";
+      medalDesc.textContent = medal.desc;
+      li.append(medalIcon, medalTitle, medalDesc);
+      grid.appendChild(li);
+    });
+    box.appendChild(grid);
+  } else {
+    const note = document.createElement("p");
+    note.className = "profile-box__note";
+    note.textContent = own
+      ? "Nenhuma medalha ainda — conclua um título ou veja alguns episódios e a primeira aparece aqui. ✦"
+      : "Nenhuma medalha ainda.";
+    box.appendChild(note);
+  }
+
+  if (result.nextMedals.length) {
+    const nextTitle = document.createElement("p");
+    nextTitle.className = "achievements__subtitle";
+    nextTitle.textContent = own ? "Próximas medalhas (quase lá!)" : "Próximas medalhas";
+    box.appendChild(nextTitle);
+    const list = document.createElement("ul");
+    list.className = "medal-next";
+    result.nextMedals.slice(0, 4).forEach((medal) => {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = `${medal.icon} ${medal.title} — ${medal.desc.toLowerCase()}`;
+      const progress = document.createElement("strong");
+      progress.textContent = formatMedalCurrent(medal);
+      li.append(name, progress);
+      list.appendChild(li);
+    });
+    box.appendChild(list);
+  }
+
+  const note = document.createElement("p");
+  note.className = "profile-box__note";
+  note.textContent =
+    "O nível sobe com o tempo assistido estimado (episódios × duração média). "
+    + "As medalhas contam títulos concluídos, horas, episódios, dias com tempo registrado, sequência de dias e notas dadas.";
+  box.appendChild(note);
+  return box;
+}
+
+/* ---------- Ações de amizade ---------- */
+
+async function performFriendAction(action, profile, button) {
+  if (!currentUser() || !profile) return;
+  const me = currentUser().id;
+  const { row } = friendshipState(me, profile.id, friendships);
+  if (action === "unfriend"
+      && !window.confirm(`Desfazer a amizade com ${personDisplayName(profile)}?`)) {
+    return;
+  }
+  if (button) button.disabled = true;
+  try {
+    if (action === "send") {
+      await restFetch("/rest/v1/friendships", {
+        method: "POST",
+        body: { requester_id: me, addressee_id: profile.id, status: "pending" },
+        prefer: "return=representation",
+      });
+      showToast(`✦ Pedido enviado para @${profile.username}!`);
+    } else if (action === "accept" && row) {
+      await restFetch(`/rest/v1/friendships?id=eq.${row.id}`, {
+        method: "PATCH",
+        body: { status: "accepted" },
+        prefer: "return=representation",
+      });
+      showToast(`✦ Agora você e @${profile.username} são amigos!`);
+    } else if (["decline", "cancel", "unfriend"].includes(action) && row) {
+      await restFetch(`/rest/v1/friendships?id=eq.${row.id}`, { method: "DELETE" });
+      showToast(action === "unfriend"
+        ? "Amizade desfeita."
+        : action === "cancel" ? "Pedido cancelado." : "Pedido recusado.");
+    }
+    await loadFriendships(true);
+    refreshFriendshipUI();
+  } catch (error) {
+    console.error("ANIMSTAR: falha na ação de amizade", error);
+    if (button) button.disabled = false;
+    if (isMissingTableError(error)) {
+      friendshipsAvailable = false;
+      showToast("Os amigos estão quase lá: falta rodar a atualização do banco (SQL v7).");
+      refreshFriendshipUI();
+    } else if (error.status === 409 || String(error.code) === "23505") {
+      await loadFriendships(true).catch(() => {});
+      refreshFriendshipUI();
+      showToast("Vocês já têm um pedido ou amizade entre vocês. ✦");
+    } else {
+      showToast("Não consegui fazer isso agora. Verifique sua internet e tente de novo.");
+    }
+  }
+}
+
+/* Botões conforme o estado da relação (adicionar / pedido
+   enviado / aceitar / já são amigos / é você). */
+function buildFriendshipActions(profile) {
+  const wrap = document.createElement("div");
+  wrap.className = "person-row__actions";
+  const me = currentUser()?.id;
+  if (!me) {
+    const login = document.createElement("button");
+    login.type = "button";
+    login.className = "btn btn--amber btn--small";
+    login.textContent = "Entrar para adicionar";
+    login.addEventListener("click", () => {
+      pendingOpenFriends = true;
+      openAuthModal("login", "Entre ou crie sua conta grátis para adicionar amigos.");
+    });
+    wrap.appendChild(login);
+    return wrap;
+  }
+  const { state } = friendshipState(me, profile.id, friendships);
+  const addButton = (label, action, className = "btn btn--cyan btn--small") => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = label;
+    button.addEventListener("click", () => performFriendAction(action, profile, button));
+    wrap.appendChild(button);
+    return button;
+  };
+  if (friendshipsAvailable === false && state !== "self") {
+    const soon = document.createElement("span");
+    soon.className = "person-row__state";
+    soon.textContent = "amigos em breve ✦";
+    wrap.appendChild(soon);
+    return wrap;
+  }
+  if (state === "self") {
+    const label = document.createElement("span");
+    label.className = "person-row__state";
+    label.textContent = "é você ✦";
+    wrap.appendChild(label);
+  } else if (state === "friends") {
+    const label = document.createElement("span");
+    label.className = "person-row__state person-row__state--friends";
+    label.textContent = "✓ amigos";
+    wrap.appendChild(label);
+    addButton("Desfazer", "unfriend", "btn btn--ghost btn--small");
+  } else if (state === "pending_sent") {
+    const label = document.createElement("span");
+    label.className = "person-row__state";
+    label.textContent = "pedido enviado";
+    wrap.appendChild(label);
+    addButton("Cancelar", "cancel", "btn btn--ghost btn--small");
+  } else if (state === "pending_received") {
+    addButton("Aceitar", "accept", "btn btn--amber btn--small");
+    addButton("Recusar", "decline", "btn btn--ghost btn--small");
+  } else {
+    addButton("+ Adicionar amigo", "send");
+  }
+  return wrap;
+}
+
+function createPersonRow(profile, { showOnline = false } = {}) {
+  const li = document.createElement("li");
+  li.className = "person-row";
+  const main = document.createElement("button");
+  main.type = "button";
+  main.className = "person-row__main";
+  main.setAttribute("aria-label",
+    `Ver perfil de ${personDisplayName(profile)} (@${profile.username})`);
+  main.appendChild(createAvatarFor(profile, personDisplayName(profile), "avatar--small"));
+  const texts = document.createElement("span");
+  texts.className = "person-row__texts";
+  const name = document.createElement("span");
+  name.className = "person-row__name";
+  name.textContent = personDisplayName(profile);
+  const username = document.createElement("span");
+  username.className = "person-row__username";
+  username.textContent = `@${profile.username}`;
+  texts.append(name, username);
+  if (showOnline) {
+    const online = onlineUserIds(presenceState).has(profile.id);
+    const status = document.createElement("span");
+    status.className = `person-row__online${online ? " is-online" : ""}`;
+    status.textContent = online ? "● online agora" : "○ offline";
+    texts.appendChild(status);
+  }
+  main.appendChild(texts);
+  main.addEventListener("click", () => openPublicProfile(profile.username));
+  li.append(main, buildFriendshipActions(profile));
+  return li;
+}
+
+function refreshFriendshipUI() {
+  if (currentView === "friends") updateFriendsSections();
+  if (currentView === "publicProfile" && publicProfileData?.profile) {
+    const actions = document.getElementById("pp-actions");
+    if (actions) {
+      actions.replaceChildren(
+        ...buildFriendshipActions(publicProfileData.profile).childNodes);
+    }
+  }
+}
+
+/* ---------- Tela Amigos ---------- */
+
+function friendsNotice() {
+  const box = document.getElementById("amigos-aviso");
+  if (!box) return;
+  if (friendshipsAvailable === false) {
+    box.textContent =
+      "✦ Os amigos estão quase lá! Falta só rodar a atualização do banco "
+      + "(arquivo supabase-schema-v7.sql) no Supabase. Por enquanto você já "
+      + "pode buscar pessoas e abrir o perfil delas; os pedidos ligam sozinhos depois.";
+    box.hidden = false;
+  } else {
+    box.hidden = true;
+    box.textContent = "";
+  }
+}
+
+function friendsSection(boxId, titleText, profiles, emptyText, { showOnline = false } = {}) {
+  const box = document.getElementById(boxId);
+  if (!box) return;
+  box.replaceChildren();
+  const title = document.createElement("h3");
+  title.className = "friends-subtitle";
+  title.textContent = titleText;
+  box.appendChild(title);
+  if (!profiles.length) {
+    const note = document.createElement("p");
+    note.className = "comments__note";
+    note.textContent = emptyText;
+    box.appendChild(note);
+    return;
+  }
+  const list = document.createElement("ul");
+  list.className = "person-list";
+  profiles.forEach((profile) =>
+    list.appendChild(createPersonRow(profile, { showOnline })));
+  box.appendChild(list);
+}
+
+function updateFriendsSections() {
+  friendsNotice();
+  const me = currentUser()?.id;
+  if (!me) return;
+  const profileOf = (row) => friendProfiles.get(
+    row.requester_id === me ? row.addressee_id : row.requester_id);
+  const received = friendships
+    .filter((r) => r.addressee_id === me && r.status === "pending")
+    .map(profileOf).filter(Boolean);
+  const sent = friendships
+    .filter((r) => r.requester_id === me && r.status === "pending")
+    .map(profileOf).filter(Boolean);
+  const online = onlineUserIds(presenceState);
+  const friends = friendships
+    .filter((r) => r.status === "accepted")
+    .map(profileOf).filter(Boolean)
+    .sort((a, b) =>
+      (online.has(b.id) - online.has(a.id))
+      || personDisplayName(a).localeCompare(personDisplayName(b), "pt-BR"));
+  const onlineCount = friends.filter((p) => online.has(p.id)).length;
+  friendsSection("amigos-pedidos",
+    `📩 Pedidos recebidos${received.length ? ` (${received.length})` : ""}`,
+    received,
+    "Nenhum pedido esperando. Quando alguém te adicionar, aparece aqui.");
+  friendsSection("amigos-lista",
+    `⭐ Meus amigos${friends.length ? ` (${friends.length})` : ""}`
+      + (onlineCount ? ` · ${onlineCount} online agora` : ""),
+    friends,
+    "Você ainda não tem amigos aqui. Busque pelo @ da pessoa ali em cima e envie o primeiro pedido! ✦",
+    { showOnline: true });
+  friendsSection("amigos-enviados",
+    `✉️ Pedidos enviados${sent.length ? ` (${sent.length})` : ""}`,
+    sent,
+    "Nenhum pedido enviado esperando resposta.");
+  if (friendsSearchResults) renderFriendsSearchResults();
+}
+
+function renderFriendsSearchResults() {
+  const box = document.getElementById("amigos-resultados");
+  if (!box) return;
+  box.replaceChildren();
+  if (!friendsSearchResults) return;
+  const title = document.createElement("h3");
+  title.className = "friends-subtitle";
+  title.textContent = "🔎 Resultado da busca";
+  box.appendChild(title);
+  if (!friendsSearchResults.length) {
+    const note = document.createElement("p");
+    note.className = "comments__note";
+    note.textContent =
+      "Ninguém encontrado com esse @ ou nome. Confira a escrita — o @ é o nome de usuário da pessoa no ANIMSTAR.";
+    box.appendChild(note);
+    return;
+  }
+  const list = document.createElement("ul");
+  list.className = "person-list";
+  friendsSearchResults.forEach((profile) =>
+    list.appendChild(createPersonRow(profile, { showOnline: true })));
+  box.appendChild(list);
+}
+
+async function searchPeople(term) {
+  // Limpa caracteres que quebram a sintaxe da busca do banco.
+  const clean = term.replace(/[%*(),\\"]/g, " ").trim();
+  if (clean.length < 2) return [];
+  const encoded = encodeURIComponent(clean);
+  const rows = await fetchProfilesQuery(
+    `or=(username.ilike.*${encoded}*,display_name.ilike.*${encoded}*)`
+    + "&order=username.asc&limit=20"
+  );
+  (rows || []).forEach((row) => friendProfiles.set(row.id, row));
+  return rows || [];
+}
+
+async function showFriendsView({ scroll = true } = {}) {
+  hideAllViews();
+  currentView = "friends";
+  detailState = null;
+  const section = document.getElementById("amigos");
+  section.hidden = false;
+  updateHelpButton();
+  if (scroll) section.scrollIntoView({ behavior: "smooth" });
+  const invite = document.getElementById("amigos-convite");
+  const app = document.getElementById("amigos-app");
+  if (!currentUser()) {
+    invite.hidden = false;
+    app.hidden = true;
+    return;
+  }
+  invite.hidden = true;
+  app.hidden = false;
+  const token = ++friendsToken;
+  updateFriendsSections();
+  await loadFriendships().catch(() => {});
+  if (token !== friendsToken || currentView !== "friends") return;
+  updateFriendsSections();
+}
+
+function setupFriends() {
+  document.getElementById("amigos-voltar")
+    .addEventListener("click", () => goBackOrHome());
+  document.getElementById("amigos-entrar").addEventListener("click", () => {
+    pendingOpenFriends = true;
+    openAuthModal("login", "Entre ou crie sua conta grátis para ver seus amigos.");
+  });
+  document.getElementById("amigos-busca-form")
+    .addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const input = document.getElementById("amigos-busca-input");
+      const term = input.value.trim().replace(/^@/, "");
+      if (term.length < 2) {
+        showToast("Digite pelo menos 2 letras do @ ou do nome. ✦");
+        return;
+      }
+      const box = document.getElementById("amigos-resultados");
+      box.replaceChildren();
+      const loading = document.createElement("p");
+      loading.className = "comments__note";
+      loading.textContent = "Buscando pessoas…";
+      box.appendChild(loading);
+      try {
+        friendsSearchResults = await searchPeople(term);
+        renderFriendsSearchResults();
+      } catch (error) {
+        console.error("ANIMSTAR: falha ao buscar pessoas", error);
+        box.replaceChildren();
+        const note = document.createElement("p");
+        note.className = "comments__note";
+        note.textContent = "Não consegui buscar agora. Verifique sua internet e tente de novo.";
+        box.appendChild(note);
+      }
+    });
+  document.getElementById("perfil-publico-voltar")
+    .addEventListener("click", () => goBackOrHome());
+}
+
+/* Presença mudou: atualiza os "online agora" sem recarregar. */
+function refreshOnlineIndicators() {
+  if (currentView === "friends" && currentUser()) updateFriendsSections();
+  if (currentView === "publicProfile" && publicProfileData?.profile) {
+    const el = document.getElementById("pp-online");
+    if (el) {
+      const online = onlineUserIds(presenceState).has(publicProfileData.profile.id);
+      el.textContent = online ? "● online agora" : "○ offline";
+      el.className = `person-row__online${online ? " is-online" : ""}`;
+    }
+  }
+}
+
+/* ---------- Perfil público (#/perfil/@username) ---------- */
+
+/* Resumo agregado das conquistas (SQL v7): só números, mesmo
+   quando a lista da pessoa está escondida. Antes do SQL v7 a
+   função não existe e devolvemos null, sem quebrar. */
+async function fetchAchievementsSummary(userId) {
+  try {
+    const path = "/rest/v1/rpc/profile_achievements_summary";
+    const options = { method: "POST", body: { target_user_id: userId } };
+    const data = currentUser()
+      ? await restFetch(path, options)
+      : await supabaseFetch(path, options);
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row || typeof row !== "object") return null;
+    return {
+      minutes: row.minutes,
+      completed: row.completed,
+      episodes: row.episodes,
+      movies: row.movies,
+      rated: row.rated,
+      totalTitles: row.total_titles,
+      activeDays: row.active_days,
+      bestStreak: row.best_streak,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildPublicListSection(profile, items, visible) {
+  const box = document.createElement("div");
+  box.className = "profile-box";
+  const title = document.createElement("h3");
+  title.className = "profile-box__title";
+  title.textContent = `★ Lista de ${personDisplayName(profile)}`;
+  box.appendChild(title);
+  if (!visible) {
+    const note = document.createElement("p");
+    note.className = "profile-box__note";
+    const mode = normalizeListVisibility(profile.list_visibility);
+    note.textContent = mode === "private"
+      ? "🔒 Esta lista é privada: só a própria pessoa vê os títulos dela. O nível e as medalhas continuam aqui em cima. ✦"
+      : "🔒 Esta lista é só para amigos. Envie um pedido de amizade — quando a pessoa aceitar, os títulos aparecem aqui.";
+    box.appendChild(note);
+    return box;
+  }
+  if (!items.length) {
+    const note = document.createElement("p");
+    note.className = "profile-box__note";
+    note.textContent = friendshipsAvailable === false
+      && profile.id !== currentUser()?.id
+      ? "A lista dos outros liga junto com a atualização do banco (SQL v7). Volte depois dela! ✦"
+      : "A lista ainda está vazia por aqui.";
+    box.appendChild(note);
+    return box;
+  }
+  const counts = Object.keys(STATUS_LABELS).map((status) =>
+    `${STATUS_LABELS[status]}: ${items.filter((i) => i.status === status).length}`);
+  const summary = document.createElement("p");
+  summary.className = "profile-box__note";
+  summary.textContent =
+    `${items.length} ${items.length === 1 ? "título" : "títulos"} · ${counts.join(" · ")}`;
+  box.appendChild(summary);
+
+  const recent = [...items]
+    .filter((item) => episodesWatched(item) > 0 || item.status === "completed")
+    .sort((a, b) => String(b.finished_at || b.updated_at || "")
+      .localeCompare(String(a.finished_at || a.updated_at || "")))
+    .slice(0, 5);
+  if (recent.length) {
+    const recentTitle = document.createElement("p");
+    recentTitle.className = "achievements__subtitle";
+    recentTitle.textContent = "🕐 Assistidos recentemente";
+    box.appendChild(recentTitle);
+    const row = document.createElement("div");
+    row.className = "recent-row";
+    recent.forEach((item) => {
+      const mediaType = MEDIA_TYPES[item.media_type] || MEDIA_TYPES.anime;
+      const snapshot = snapshotFromListItem(item);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "recent-card";
+      button.setAttribute("aria-label",
+        `Ver detalhes de ${item.title_snapshot} (${mediaType.singular})`);
+      const poster = createPosterWrap({
+        title: item.title_snapshot,
+        candidates: snapshot.posterCandidates,
+        ageRating: snapshot.ageRating,
+      });
+      const name = document.createElement("span");
+      name.className = "recent-card__title";
+      name.textContent = item.title_snapshot;
+      const type = document.createElement("span");
+      type.className = "recent-card__type";
+      type.textContent = mediaType.singular;
+      button.append(poster, name, type);
+      button.addEventListener("click", () => openDetail(snapshot, mediaType));
+      row.appendChild(button);
+    });
+    box.appendChild(row);
+  }
+
+  const listTitle = document.createElement("p");
+  listTitle.className = "achievements__subtitle";
+  listTitle.textContent = "Todos os títulos";
+  box.appendChild(listTitle);
+  const list = document.createElement("ul");
+  list.className = "public-list";
+  items.slice(0, 50).forEach((item) => {
+    const mediaType = MEDIA_TYPES[item.media_type] || MEDIA_TYPES.anime;
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "public-list__item";
+    const name = document.createElement("span");
+    name.className = "public-list__title";
+    name.textContent = item.title_snapshot;
+    const meta = document.createElement("span");
+    meta.className = "public-list__meta";
+    meta.textContent =
+      `${mediaType.singular} · ${STATUS_LABELS[item.status] || item.status}`
+      + (item.media_type !== "movie" && episodesWatched(item)
+        ? ` · ${progressText(item).toLowerCase()}` : "")
+      + (Number(item.rating) > 0
+        ? ` · ★ ${Number(item.rating).toLocaleString("pt-BR")}` : "");
+    button.append(name, meta);
+    button.addEventListener("click", () =>
+      openDetail(snapshotFromListItem(item), mediaType));
+    li.appendChild(button);
+    list.appendChild(li);
+  });
+  box.appendChild(list);
+  if (items.length > 50) {
+    const more = document.createElement("p");
+    more.className = "profile-box__note";
+    more.textContent = `…e mais ${items.length - 50} títulos na lista.`;
+    box.appendChild(more);
+  }
+  return box;
+}
+
+async function showPublicProfileView(username, { scroll = true } = {}) {
+  hideAllViews();
+  currentView = "publicProfile";
+  detailState = null;
+  const section = document.getElementById("perfil-publico");
+  section.hidden = false;
+  updateHelpButton();
+  if (scroll) section.scrollIntoView({ behavior: "smooth" });
+  const content = document.getElementById("perfil-publico-conteudo");
+  const token = ++publicProfileToken;
+  const stillHere = () =>
+    token === publicProfileToken && currentView === "publicProfile";
+  content.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "comments__note";
+  loading.textContent = "Carregando perfil…";
+  content.appendChild(loading);
+
+  let profile = null;
+  try {
+    const rows = await fetchProfilesQuery(
+      `username=eq.${encodeURIComponent(String(username).toLowerCase())}&limit=1`
+    );
+    profile = rows?.[0] || null;
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao abrir perfil público", error);
+  }
+  if (!stillHere()) return;
+  if (!profile) {
+    content.replaceChildren();
+    const note = document.createElement("p");
+    note.className = "comments__note";
+    note.textContent =
+      `Não encontrei ninguém com o @${username}. Confira a escrita ou busque a pessoa na tela Amigos.`;
+    const goFriends = document.createElement("button");
+    goFriends.type = "button";
+    goFriends.className = "btn btn--cyan btn--small";
+    goFriends.textContent = "Ir para Amigos";
+    goFriends.addEventListener("click", openFriends);
+    content.append(note, goFriends);
+    return;
+  }
+  friendProfiles.set(profile.id, profile);
+  if (currentUser()) await loadFriendships().catch(() => {});
+  if (!stillHere()) return;
+
+  const me = currentUser()?.id;
+  const { state } = friendshipState(me, profile.id, friendships);
+  const visible = canViewList({
+    viewerId: me,
+    ownerId: profile.id,
+    visibility: profile.list_visibility,
+    isFriend: state === "friends",
+  });
+
+  const [summary, items] = await Promise.all([
+    fetchAchievementsSummary(profile.id),
+    visible
+      ? publicRestFetch(
+          `/rest/v1/user_list_items?select=*&user_id=eq.${profile.id}`
+          + "&order=updated_at.desc&limit=200"
+        ).catch(() => [])
+      : Promise.resolve([]),
+  ]);
+  if (!stillHere()) return;
+  publicProfileData = { profile, items: items || [], summary };
+
+  content.replaceChildren();
+  const card = document.createElement("div");
+  card.className = "profile-card";
+  const head = document.createElement("div");
+  head.className = "profile-head";
+  const avatarBox = document.createElement("div");
+  avatarBox.className = "profile-avatar";
+  avatarBox.setAttribute("aria-hidden", "true");
+  if (profile.avatar_url) {
+    const img = document.createElement("img");
+    img.src = profile.avatar_url;
+    img.alt = "";
+    img.addEventListener("error", () => {
+      avatarBox.textContent = personDisplayName(profile).charAt(0).toUpperCase();
+    }, { once: true });
+    avatarBox.appendChild(img);
+  } else {
+    avatarBox.textContent = personDisplayName(profile).charAt(0).toUpperCase() || "✦";
+  }
+  const info = document.createElement("div");
+  info.className = "profile-head__info";
+  const name = document.createElement("p");
+  name.className = "profile-head__name";
+  name.textContent = personDisplayName(profile);
+  const usernameEl = document.createElement("p");
+  usernameEl.className = "profile-head__username";
+  usernameEl.textContent = `@${profile.username}`;
+  const onlineEl = document.createElement("p");
+  onlineEl.id = "pp-online";
+  const online = onlineUserIds(presenceState).has(profile.id);
+  onlineEl.className = `person-row__online${online ? " is-online" : ""}`;
+  onlineEl.textContent = online ? "● online agora" : "○ offline";
+  info.append(name, usernameEl, onlineEl);
+  const member = memberSinceLabelFor(profile);
+  if (member) {
+    const memberEl = document.createElement("p");
+    memberEl.className = "profile-head__member";
+    memberEl.textContent = member;
+    info.appendChild(memberEl);
+  }
+  head.append(avatarBox, info);
+  card.appendChild(head);
+
+  const actions = document.createElement("div");
+  actions.className = "person-row__actions pp-actions";
+  actions.id = "pp-actions";
+  if (state === "self") {
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "btn btn--cyan btn--small";
+    edit.textContent = "Editar meu perfil";
+    edit.addEventListener("click", () => navigateTo({ name: "profile" }));
+    const label = document.createElement("span");
+    label.className = "person-row__state";
+    label.textContent = "é você ✦ (assim os outros te veem)";
+    actions.append(label, edit);
+  } else {
+    actions.append(...buildFriendshipActions(profile).childNodes);
+  }
+  card.appendChild(actions);
+
+  if (summary) {
+    card.appendChild(buildAchievementsBox(summary));
+  } else if (visible && items.length) {
+    // Antes do SQL v7, calcula do que a lista visível mostra.
+    card.appendChild(buildAchievementsBox(
+      achievementStatsFromItems(items, null)));
+  } else {
+    const box = document.createElement("div");
+    box.className = "profile-box";
+    const boxTitle = document.createElement("h3");
+    boxTitle.className = "profile-box__title";
+    boxTitle.textContent = "🏆 Conquistas";
+    const note = document.createElement("p");
+    note.className = "profile-box__note";
+    note.textContent =
+      "O nível e as medalhas desta pessoa aparecem depois da atualização "
+      + "do banco (SQL v7). O nome, a foto e o @ já estão aqui! ✦";
+    box.append(boxTitle, note);
+    card.appendChild(box);
+  }
+
+  card.appendChild(buildPublicListSection(profile, items || [], visible));
+  content.appendChild(card);
+}
+
+
 /* ---------- Ajuda contextual "?" ---------- */
 const HELP_CONTENT = {
   home: {
@@ -6828,7 +8107,7 @@ const HELP_CONTENT = {
       ["Temporada anterior e próxima",
         "Se o anime tiver outras temporadas, os botões “Temporada anterior” e “Próxima temporada” levam direto para a página delas, sem precisar pesquisar. Cada temporada é um item próprio na sua lista. Filmes, OVAs e histórias paralelas aparecem em “Relacionados”."],
       ["Comentários e spoiler",
-        "Quem está logado pode comentar. Se o comentário tiver spoiler, marque a caixinha: ele aparece borrado e só revela quando a pessoa toca nele."],
+        "Quem está logado pode comentar. Se o comentário tiver spoiler, marque a caixinha: ele aparece borrado e só revela quando a pessoa toca nele. Tocando no nome de quem comentou, você abre o perfil público da pessoa."],
       ["Voltar",
         "O botão Voltar e o voltar do celular retornam para onde você estava, mantendo sua posição na tela anterior."],
     ],
@@ -6842,8 +8121,36 @@ const HELP_CONTENT = {
         "O perfil mostra desde quando você é membro, os 5 assistidos recentemente (misturados, com capas), suas médias de avaliação separadas por tipo — toque numa média para abrir o quadro de notas — e os gêneros mais assistidos."],
       ["Estatísticas",
         "O tempo assistido mora na tela de Estatísticas: Hoje, Semana, Mês, Ano e Total geral. Toque no botão azul para abrir."],
-      ["Pessoas online",
-        "O número de pessoas online conta todo mundo com o site aberto agora — logado ou visitante. Abas do mesmo navegador contam como uma pessoa só."],
+      ["Conquistas: nível e medalhas",
+        "Seu nível espacial (Cadete, Explorador, Capitão… até Lenda do ANIMSTAR) sobe com o tempo assistido estimado, e a barra mostra quanto falta para o próximo. As medalhas premiam títulos concluídos, horas, episódios, dias com tempo registrado, sequência de dias seguidos e notas dadas — as próximas aparecem com o que falta."],
+      ["Quem pode ver minha lista",
+        "Você escolhe aqui no perfil: lista pública (qualquer pessoa), só amigos (padrão — só quem você aceitou) ou só você. Nome, foto, @, nível e medalhas aparecem no seu perfil público para todo mundo; os títulos da lista, só para quem você escolher. Seu e-mail nunca aparece."],
+      ["Amigos",
+        "Na tela Amigos (menu ☰ ou botão no perfil) você busca pessoas pelo @, envia e responde pedidos e vê quais amigos estão online agora."],
+    ],
+  },
+  friends: {
+    title: "Como funcionam os Amigos",
+    items: [
+      ["Buscar e adicionar",
+        "Busque pelo @ (nome de usuário) ou pelo nome da pessoa e toque em “+ Adicionar amigo”. A outra pessoa recebe o pedido aqui nesta tela e pode aceitar ou recusar. Você pode cancelar um pedido enviado e desfazer uma amizade quando quiser."],
+      ["Quem está online",
+        "Amigo com “● online agora” está com o ANIMSTAR aberto neste momento. A lista se atualiza sozinha, sem recarregar a página. Visitante sem login nunca aparece pelo nome — ele só conta no contador do rodapé."],
+      ["Perfil público",
+        "Toque numa pessoa para abrir o perfil dela: foto, nome, @, desde quando é membro, nível, medalhas e — conforme a privacidade que ela escolheu — a lista dela. O endereço é do tipo #/perfil/@username e dá para compartilhar."],
+      ["Privacidade da sua lista",
+        "No seu perfil você escolhe quem vê sua lista: pública, só amigos (padrão) ou só você. Ninguém vê seu e-mail."],
+    ],
+  },
+  publicProfile: {
+    title: "Como funciona o perfil público",
+    items: [
+      ["O que aparece para todo mundo",
+        "Foto, nome, @, desde quando a pessoa é membro, se ela está online agora, o nível e as medalhas dela."],
+      ["A lista depende da privacidade",
+        "Cada pessoa escolhe quem vê a própria lista: pública, só amigos (padrão) ou só ela mesma. Se estiver escondida para você, a tela avisa — envie um pedido de amizade e, quando ela aceitar, os títulos aparecem (se a escolha dela for “só amigos”)."],
+      ["Conquistas",
+        "O nível sobe com o tempo assistido estimado e as medalhas premiam títulos concluídos, horas, episódios, dias de tela, sequência de dias e notas. Só os números aparecem — lista escondida continua escondida."],
     ],
   },
   season: {
@@ -7002,17 +8309,21 @@ function presenceKey() {
 }
 
 function updateOnlineUI() {
+  // v14 (item 37): o contador aparece SÓ no rodapé da página.
+  // Saiu da tela de perfil — a lógica de presença continua a
+  // mesma, só a exibição no perfil foi removida.
   const text = presenceCount === null
     ? ""
     : presenceCount === 1
       ? "✦ 1 pessoa online agora"
       : `✦ ${presenceCount.toLocaleString("pt-BR")} pessoas online agora`;
-  ["online-count", "perfil-online"].forEach((id) => {
-    const el = document.getElementById(id);
-    if (!el) return;
+  const el = document.getElementById("online-count");
+  if (el) {
     el.textContent = text;
     el.hidden = presenceCount === null;
-  });
+  }
+  // v15: amigos online na tela Amigos / perfil público.
+  if (typeof refreshOnlineIndicators === "function") refreshOnlineIndicators();
 }
 
 function presenceSend(socket, message) {
@@ -7112,6 +8423,9 @@ async function connectPresence() {
             payload: {
               online_at: new Date().toISOString(),
               logged: Boolean(currentUser()),
+              // v15: id de quem está logado, p/ mostrar amigos
+              // online. Visitante vai sem id (anônimo).
+              user_id: currentUser()?.id || null,
             },
           },
           ref: String(++presenceRef),
@@ -7429,7 +8743,7 @@ async function fetchActivities(force = false) {
   if (activityTableAvailable === false) return null;
   try {
     const rows = await restFetch(
-      "/rest/v1/watch_activity?select=*&order=created_at.desc&limit=10000"
+      `/rest/v1/watch_activity?select=*&user_id=eq.${currentUser().id}&order=created_at.desc&limit=10000`
     );
     myActivities = Array.isArray(rows) ? rows : [];
     activityTableAvailable = true;
@@ -7957,6 +9271,7 @@ function init() {
   setupDrawer();
   setupCatalog();
   setupRatings();
+  setupFriends();
   setupPresence();
   setupRouter();
 

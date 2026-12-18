@@ -874,8 +874,9 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 1rem 3rem; }
 
 /* ---------- Melhorias v8: online, estatísticas, ajuda, datas ---------- */
 
-/* Contador de pessoas online (rodapé + perfil): discreto,
-   some sozinho se o tempo real falhar. */
+/* Contador de pessoas online (só no rodapé desde a v14,
+   item 37 — saiu do perfil): discreto, some sozinho se o
+   tempo real falhar. */
 .online-count {
   color: var(--cyan-soft); font-weight: 750; font-size: 0.92rem;
 }
@@ -887,7 +888,6 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 1rem 3rem; }
   vertical-align: baseline;
 }
 .online-count[hidden] { display: none; }
-.online-count--profile { margin: 0 0 0.9rem; }
 .profile-stats-btn { margin: 0 0 1.2rem; }
 
 /* Estatísticas */
@@ -1208,3 +1208,78 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 1rem 3rem; }
 .stats-folder-btn strong { color: var(--cyan-soft); white-space: nowrap; }
 .stats-folder-panel { padding: 0.7rem 0 0.2rem; display: grid; gap: 0.7rem; }
 .stats-folder-panel[hidden] { display: none; }
+
+/* v15 — Amigos, perfil público e Conquistas */
+.drawer__badge {
+  margin-left: auto; min-width: 1.45rem; text-align: center;
+  background: var(--amber); color: #231303; font-weight: 900;
+  font-size: 0.8rem; border-radius: 999px; padding: 0.05rem 0.4rem;
+}
+.friends-search { margin: 0 0 1.2rem; }
+.friends-subtitle { margin: 1.4rem 0 0.7rem; font-size: 1.05rem; font-weight: 850; }
+.person-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.55rem; }
+.person-row {
+  display: flex; align-items: center; gap: 0.8rem; flex-wrap: wrap;
+  background: rgba(7, 11, 31, 0.5); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 0.65rem 0.8rem;
+}
+.person-row__main {
+  display: flex; align-items: center; gap: 0.7rem; flex: 1 1 12rem;
+  min-width: 0; appearance: none; cursor: pointer; font: inherit;
+  text-align: left; background: transparent; color: var(--text);
+  border: 0; padding: 0.15rem; border-radius: 10px;
+}
+.person-row__main:hover .person-row__name { color: var(--cyan-soft); }
+.person-row__texts { display: grid; gap: 0.05rem; min-width: 0; }
+.person-row__name { font-weight: 800; overflow-wrap: anywhere; }
+.person-row__username { color: var(--muted); font-weight: 650; font-size: 0.9rem; }
+.person-row__online { color: var(--muted); font-weight: 700; font-size: 0.85rem; margin: 0.15rem 0 0; }
+.person-row__online.is-online { color: #4ade80; }
+.person-row__actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.person-row__state { color: var(--muted); font-weight: 750; font-size: 0.9rem; }
+.person-row__state--friends { color: #4ade80; }
+.pp-actions { margin: 0.9rem 0 1.1rem; }
+.comment__author-btn {
+  display: inline-flex; align-items: center; gap: 0.6rem;
+  appearance: none; cursor: pointer; font: inherit; text-align: left;
+  background: transparent; color: var(--text); border: 0;
+  padding: 0.1rem; border-radius: 10px;
+}
+.comment__author-btn:hover .comment__author { color: var(--cyan-soft); }
+.achievements__head { display: flex; align-items: center; gap: 0.9rem; }
+.achievements__level-icon { font-size: 2.4rem; line-height: 1; }
+.achievements__level { margin: 0; font-size: 1.25rem; font-weight: 900; color: var(--amber); }
+.achievements__level-note { margin: 0.2rem 0 0; color: var(--muted); font-weight: 650; }
+.achievements__bar { margin-top: 0.8rem; }
+.achievements__bar > span { background: linear-gradient(92deg, var(--amber), var(--cyan)); }
+.achievements__chips { margin: 0.8rem 0 0; font-weight: 750; color: var(--cyan-soft); }
+.achievements__subtitle { margin: 1.1rem 0 0.55rem; font-weight: 850; }
+.medal-grid {
+  list-style: none; margin: 0; padding: 0; display: grid; gap: 0.55rem;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+}
+.medal {
+  display: grid; gap: 0.15rem; padding: 0.7rem 0.8rem; border-radius: 14px;
+  background: rgba(251, 191, 36, 0.09); border: 1px solid rgba(251, 191, 36, 0.45);
+}
+.medal__icon { font-size: 1.5rem; line-height: 1.1; }
+.medal__title { font-weight: 850; }
+.medal__desc { color: var(--muted); font-size: 0.85rem; font-weight: 600; }
+.medal-next { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
+.medal-next li {
+  display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  background: rgba(139, 92, 246, 0.1); border: 1px solid rgba(167, 139, 250, 0.3);
+  border-radius: 10px; padding: 0.5rem 0.75rem; font-weight: 650;
+}
+.medal-next strong { color: var(--amber); white-space: nowrap; }
+.public-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
+.public-list__item {
+  display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  width: 100%; appearance: none; cursor: pointer; font: inherit; text-align: left;
+  background: rgba(139, 92, 246, 0.1); color: var(--text); font-weight: 700;
+  border: 1px solid rgba(167, 139, 250, 0.3); border-radius: 10px;
+  padding: 0.55rem 0.75rem;
+}
+.public-list__item:hover { border-color: rgba(103, 232, 249, 0.65); }
+.public-list__meta { color: var(--muted); font-size: 0.88rem; white-space: nowrap; }
+.field select.list-select { width: 100%; }
