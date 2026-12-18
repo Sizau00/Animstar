@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=21">
+  <link rel="stylesheet" href="styles.css?v=22">
 </head>
 <body data-media-type="anime">
   <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
@@ -29,7 +29,6 @@
          sem capturar clique; cada aba só carrega as suas imagens
          (data-src vira src quando a aba abre). -->
     <div class="sky-scene sky-scene--anime" aria-hidden="true">
-      <img class="sky-photo sky-photo--zoro-bandana" data-src="fundo/zoro-bandana.webp" alt="" decoding="async" fetchpriority="low">
       <img class="sky-photo sky-photo--zoro-sentado" data-src="fundo/zoro-sentado.webp" alt="" decoding="async" fetchpriority="low">
       <img class="sky-photo sky-photo--zoro-cruzados" data-src="fundo/zoro-bracos-cruzados.webp" alt="" decoding="async" fetchpriority="low">
       <img class="sky-photo sky-photo--laika-pixel" data-src="fundo/laika-pixel.webp" alt="" decoding="async" fetchpriority="low">
@@ -191,6 +190,7 @@
         </div>
 
         <p class="profile-stats" id="perfil-stats"></p>
+        <div id="perfil-favoritos"></div>
         <div id="perfil-conquistas"></div>
         <div id="perfil-recentes"></div>
         <div id="perfil-avaliacoes"></div>
@@ -227,6 +227,13 @@
               <option value="private">Só eu — ninguém mais vê</option>
             </select>
             <span class="field__hint">Vale para o seu perfil público. Nome, foto, @, nível e medalhas aparecem para todo mundo; os títulos da lista, só para quem você escolher aqui. Seu e-mail nunca aparece.</span>
+          </label>
+          <label class="field field--check">
+            <span class="field__check-row">
+              <input id="perfil-ranking" type="checkbox">
+              <span>🏆 Aparecer no ranking de tempo assistido (top 5 da página inicial)</span>
+            </span>
+            <span class="field__hint">Desligado por padrão: ninguém entra no ranking sem escolher. Ligando, seu nome, foto, @ e tempo total assistido aparecem no top 5 para todo mundo — os títulos da sua lista continuam seguindo a escolha acima.</span>
           </label>
           <label class="field">
             <span>E-mail da conta</span>
@@ -414,6 +421,16 @@
       <div class="state" id="catalogo-state"></div>
       <ul class="grid" id="catalogo-grid"></ul>
       <button type="button" class="btn btn--ghost search__back" id="catalogo-carregar-mais" hidden>Carregar mais</button>
+    </section>
+
+    <!-- Ranking de tempo assistido (v22, item 57): top 5 de quem
+         escolheu aparecer, visível em todas as abas da home. -->
+    <section class="section" id="ranking" hidden aria-labelledby="ranking-title">
+      <div class="section__head">
+        <h2 class="section__title" id="ranking-title">🏆 Ranking ANIMSTAR</h2>
+        <p class="section__season">top 5 em tempo assistido</p>
+      </div>
+      <div id="ranking-conteudo"></div>
     </section>
 
     <div id="home-sections">
@@ -630,8 +647,32 @@
     </div>
   </div>
 
+  <!-- Seletor de favoritos (v22, item 58): escolher da própria
+       lista ou buscar no catálogo, para uma das 5 vagas. -->
+  <div class="modal-backdrop" id="favorites-modal" hidden>
+    <div class="modal modal--favorites" role="dialog" aria-modal="true" aria-labelledby="favorites-title">
+      <button type="button" class="modal__close" id="favorites-close" aria-label="Fechar seletor de favoritos">×</button>
+      <p class="modal__eyebrow">⭐ Favoritos do perfil</p>
+      <h2 class="modal__title" id="favorites-title">Escolher favorito</h2>
+      <div class="favorites-picker__tools">
+        <label class="visually-hidden" for="favorites-search">Buscar título para favoritar</label>
+        <input id="favorites-search" type="search" placeholder="Buscar na sua lista ou no catálogo…"
+               autocomplete="off" enterkeyhint="search">
+        <label class="visually-hidden" for="favorites-type">Tipo para buscar no catálogo</label>
+        <select id="favorites-type" class="list-select">
+          <option value="anime">Animes</option>
+          <option value="series">Séries</option>
+          <option value="movie">Filmes</option>
+        </select>
+        <button type="button" class="btn btn--cyan btn--small" id="favorites-catalog-btn">Buscar no catálogo</button>
+      </div>
+      <p class="profile-box__note" id="favorites-note">Toque num título da sua lista para colocar na vaga. Para um título que ainda não está na lista, busque no catálogo.</p>
+      <div id="favorites-content" aria-live="polite"></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=21"></script>
+  <script src="app.js?v=22"></script>
 </body>
 </html>

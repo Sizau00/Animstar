@@ -1,4 +1,4 @@
-/* Service worker do ANIMSTAR (v21, item 56 — aplicativo instalável).
+/* Service worker do ANIMSTAR (v22, itens 57–60 — ranking, favoritos e temporadas marcáveis).
  *
  * Guarda SÓ a casca do site (página, CSS, JS, ícones e imagens
  * do fundo) para o app abrir rápido e funcionar como aplicativo.
@@ -12,12 +12,12 @@
  * uma versão nova do site, troque o número em CACHE_NAME. */
 "use strict";
 
-const CACHE_NAME = "animstar-v21";
+const CACHE_NAME = "animstar-v22";
 const SHELL = [
   "./",
   "index.html",
-  "styles.css?v=21",
-  "app.js?v=21",
+  "styles.css?v=22",
+  "app.js?v=22",
   "manifest.webmanifest",
   "icons/icon-192.png",
   "icons/icon-512.png",

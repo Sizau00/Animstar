@@ -814,6 +814,7 @@ const durationCache = new Map(); // "fonte:id" → minutos | null
 const seasonCountsCache = new Map(); // "tmdb:id" → [eps T1, eps T2, ...]
 let durationColumnAvailable = null; // null = ainda não sabemos
 let seasonCountsColumnAvailable = null; // idem (SQL v5)
+let watchedEpisodesColumnAvailable = null; // idem (SQL v10, item 60)
 
 const durationCacheKey = (source, externalId) => `${source}:${externalId}`;
 
@@ -970,6 +971,158 @@ function stepSeriesProgress(season, episode, delta, seasonCounts, totalSeasons) 
   }
   return normalizeSeriesProgress(s, e, seasonCounts, totalSeasons);
 }
+
+/* ---------- Progresso por temporada/episódio (v22, item 60) ----------
+   watched_episodes é um mapa { "6": [1, 2, 3], ... } com os
+   episódios marcados de cada temporada — temporadas
+   independentes: dá para ter a 6ª inteira sem a 1ª.
+   null/ausente = modelo antigo (temporada + episódio atuais,
+   linear); objeto (mesmo vazio) = modelo novo, e é ele quem
+   manda na contagem. Sem dupla contagem: um modelo OU outro. */
+function isWatchedMap(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/* Limpa o mapa: temporadas/episódios inteiros positivos, sem
+   repetir, ordenados e dentro do tamanho da temporada quando
+   ele é conhecido. */
+function normalizeWatchedMap(map, seasonCounts = null) {
+  const clean = {};
+  if (!isWatchedMap(map)) return clean;
+  Object.entries(map).forEach(([seasonKey, episodes]) => {
+    const season = Math.trunc(Number(seasonKey));
+    if (!Number.isInteger(season) || season < 1 || !Array.isArray(episodes)) return;
+    const cap = Array.isArray(seasonCounts) ? Number(seasonCounts[season - 1]) : NaN;
+    const set = new Set();
+    episodes.forEach((episode) => {
+      const n = Math.trunc(Number(episode));
+      if (Number.isInteger(n) && n >= 1
+          && (!Number.isFinite(cap) || cap <= 0 || n <= cap)) set.add(n);
+    });
+    if (set.size) clean[String(season)] = [...set].sort((a, b) => a - b);
+  });
+  return clean;
+}
+
+function countWatchedMap(map) {
+  if (!isWatchedMap(map)) return 0;
+  return Object.values(map).reduce(
+    (sum, episodes) => sum + (Array.isArray(episodes) ? episodes.length : 0), 0);
+}
+
+/* Mapa equivalente ao progresso antigo (linear): temporadas
+   anteriores inteiras + episódios 1..atual da temporada atual.
+   É a ponte de migração — ninguém perde progresso ao marcar
+   o primeiro episódio pelo modelo novo. Concluído pelo modelo
+   antigo vira todas as temporadas inteiras. */
+function legacyWatchedMap({ currentSeason, currentEpisode, seasonCounts, status }) {
+  const map = {};
+  const counts = Array.isArray(seasonCounts) ? seasonCounts : [];
+  if (status === "completed" && counts.length) {
+    counts.forEach((cap, index) => {
+      const total = Math.max(0, Math.trunc(Number(cap) || 0));
+      if (total) map[String(index + 1)] =
+        Array.from({ length: total }, (_, i) => i + 1);
+    });
+    return map;
+  }
+  const season = Math.max(1, Math.trunc(Number(currentSeason) || 1));
+  const episode = Math.max(0, Math.trunc(Number(currentEpisode) || 0));
+  for (let n = 1; n < season; n += 1) {
+    const cap = Math.max(0, Math.trunc(Number(counts[n - 1]) || 0));
+    if (cap) map[String(n)] = Array.from({ length: cap }, (_, i) => i + 1);
+  }
+  if (episode > 0) {
+    const cap = Number(counts[season - 1]);
+    const upTo = Number.isFinite(cap) && cap > 0 ? Math.min(episode, cap) : episode;
+    if (upTo > 0) map[String(season)] =
+      Array.from({ length: upTo }, (_, i) => i + 1);
+  }
+  return map;
+}
+
+/* Mapa atual do item: o salvo, ou o equivalente ao progresso
+   antigo quando ele ainda não usa o modelo novo. */
+function itemWatchedMap(item) {
+  if (isWatchedMap(item?.watched_episodes)) {
+    return normalizeWatchedMap(item.watched_episodes, itemSeasonCounts(item));
+  }
+  return legacyWatchedMap({
+    currentSeason: item?.current_season,
+    currentEpisode: item?.current_episode,
+    seasonCounts: itemSeasonCounts(item),
+    status: item?.status,
+  });
+}
+
+function toggleEpisodeInMap(map, season, episode) {
+  const next = normalizeWatchedMap(map);
+  const key = String(season);
+  const set = new Set(next[key] || []);
+  if (set.has(episode)) set.delete(episode);
+  else set.add(episode);
+  if (set.size) next[key] = [...set].sort((a, b) => a - b);
+  else delete next[key];
+  return next;
+}
+
+function setSeasonInMap(map, season, episodeCount, watched) {
+  const next = normalizeWatchedMap(map);
+  const key = String(season);
+  const total = Math.max(0, Math.trunc(Number(episodeCount) || 0));
+  if (watched && total) {
+    next[key] = Array.from({ length: total }, (_, i) => i + 1);
+  } else {
+    delete next[key];
+  }
+  return next;
+}
+
+/* Progresso linear até (temporada, episódio) preservando as
+   temporadas posteriores já marcadas — usado pelos controles
+   antigos de temporada/episódio para não apagar marcações
+   independentes de temporadas seguintes. */
+function linearMapUpTo(map, season, episode, seasonCounts) {
+  const counts = Array.isArray(seasonCounts) ? seasonCounts : [];
+  let next = normalizeWatchedMap(map, counts);
+  for (let n = 1; n < season; n += 1) {
+    const cap = Math.max(0, Math.trunc(Number(counts[n - 1]) || 0));
+    if (cap) next = setSeasonInMap(next, n, cap, true);
+  }
+  const cap = Number(counts[season - 1]);
+  const upTo = Number.isFinite(cap) && cap > 0 ? Math.min(episode, cap) : episode;
+  next = upTo > 0
+    ? { ...next, [String(season)]: Array.from({ length: upTo }, (_, i) => i + 1) }
+    : setSeasonInMap(next, season, 0, false);
+  return normalizeWatchedMap(next, counts);
+}
+
+function fullWatchedMap(seasonCounts) {
+  const map = {};
+  (Array.isArray(seasonCounts) ? seasonCounts : []).forEach((cap, index) => {
+    const total = Math.max(0, Math.trunc(Number(cap) || 0));
+    if (total) map[String(index + 1)] =
+      Array.from({ length: total }, (_, i) => i + 1);
+  });
+  return map;
+}
+
+/* Temporada/episódio "atuais" derivados do mapa: o episódio
+   marcado mais avançado (para os controles antigos e o card
+   continuarem fazendo sentido). Nada marcado = T1 Ep. 0. */
+function furthestFromMap(map) {
+  let season = 1;
+  let episode = 0;
+  Object.entries(normalizeWatchedMap(map)).forEach(([seasonKey, episodes]) => {
+    const n = Number(seasonKey);
+    const last = episodes[episodes.length - 1] || 0;
+    if (n > season || (n === season && last > episode)) {
+      season = n;
+      episode = last;
+    }
+  });
+  return { season, episode };
+}
 // PROGRESS_PURE_END
 
 /* Unidades assistidas do item: episódios (anime/série) ou
@@ -977,6 +1130,12 @@ function stepSeriesProgress(season, episode, delta, seasonCounts, totalSeasons) 
 function episodesWatched(item) {
   if (item.media_type === "movie") return item.status === "completed" ? 1 : 0;
   if (item.media_type === "series") {
+    // Modelo novo (v22): episódios marcados por temporada.
+    // Objeto presente (mesmo vazio) manda; null = modelo antigo.
+    if (isWatchedMap(item.watched_episodes)) {
+      return countWatchedMap(
+        normalizeWatchedMap(item.watched_episodes, itemSeasonCounts(item)));
+    }
     return seriesWatchedEpisodes({
       currentSeason: item.current_season,
       currentEpisode: item.current_episode,
@@ -1010,13 +1169,14 @@ function itemWatchMinutes(item) {
 function isMissingColumnError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST204" || error?.code === "42703" ||
-    /episode_duration_minutes|season_counts|genres|age_rating|list_visibility|parent_id/.test(message) && /column|schema cache/i.test(message);
+    /episode_duration_minutes|season_counts|genres|age_rating|list_visibility|parent_id|watched_episodes|show_in_ranking/.test(message) && /column|schema cache/i.test(message);
 }
 
 function isMissingTableError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST205" || error?.code === "42P01" ||
-    (error?.status === 404 && /comments|comment_likes|watch_activity|friendships|relation|table|schema cache/i.test(message));
+    error?.code === "PGRST202" ||
+    (error?.status === 404 && /comments|comment_likes|watch_activity|friendships|profile_favorites|set_profile_favorite|move_profile_favorite|watch_time_ranking|relation|table|schema cache/i.test(message));
 }
 
 /* Garante duração (e, p/ série, episódios por temporada) dos
@@ -2046,6 +2206,8 @@ function renderProfile() {
   document.getElementById("perfil-foto-remover").hidden = !previewUrl;
   document.getElementById("perfil-visibilidade").value =
     normalizeListVisibility(myProfile?.list_visibility);
+  document.getElementById("perfil-ranking").checked =
+    myProfile?.show_in_ranking === true;
   if (hasNeutralUsername()) {
     setProfileMessage(
       "✦ Sua conta nasceu com um nome temporário para proteger seu e-mail. "
@@ -2063,6 +2225,7 @@ function renderProfile() {
     ? `✦ ${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação · ${byType.join(" · ")} · ${counts.join(" · ")}`
     : "✦ Sua constelação ainda está vazia — adicione um anime, série ou filme para estrear.";
   updateOnlineUI();
+  renderOwnFavorites();
   renderProfileExtras();
 }
 
@@ -2238,6 +2401,10 @@ async function handleProfileSubmit(event) {
   const visibility = document.getElementById("perfil-visibilidade").value;
   const visibilityColumnReady = Boolean(myProfile && "list_visibility" in myProfile);
   if (visibilityColumnReady) patch.list_visibility = normalizeListVisibility(visibility);
+  const rankingColumnReady = Boolean(myProfile && "show_in_ranking" in myProfile);
+  if (rankingColumnReady) {
+    patch.show_in_ranking = document.getElementById("perfil-ranking").checked;
+  }
   save.disabled = true;
   save.textContent = "Salvando…";
   setProfileMessage(null);
@@ -2259,9 +2426,10 @@ async function handleProfileSubmit(event) {
     pendingAvatarDataUrl = undefined;
     updateAuthUI();
     renderProfile();
-    setProfileMessage(visibilityColumnReady
+    rankingLoaded = false; // opt-in pode ter mudado: recarrega na home
+    setProfileMessage(visibilityColumnReady && rankingColumnReady
       ? "Perfil salvo! ✦"
-      : "Perfil salvo! ✦ A escolha de quem vê sua lista liga depois da atualização do banco (SQL v7).", true);
+      : "Perfil salvo! ✦ A privacidade da lista e o ranking ligam depois das atualizações do banco (SQL v7 e v10).", true);
     showToast("✦ Perfil atualizado.");
   } catch (error) {
     console.error("ANIMSTAR: falha ao salvar perfil", error);
@@ -2368,6 +2536,7 @@ async function onSignedIn(welcomeMessage) {
   refreshCardButtons();
   if (detailState) {
     renderDetailListArea();
+    renderDetailSeasons();
     renderComments();
   }
   if (pendingAdd) {
@@ -2462,6 +2631,7 @@ async function signOut() {
   myItems = new Map();
   myItemsLoaded = false;
   myActivities = null;
+  myFavorites = null;
   expandedItems.clear();
   pendingAdd = null;
   pendingOpenList = false;
@@ -2485,6 +2655,7 @@ async function signOut() {
     navigateTo({ name: "home" }, { replace: true });
   } else if (detailState) {
     renderDetailListArea();
+    renderDetailSeasons();
     renderComments();
   }
   showToast("Você saiu. Até logo! ✦");
@@ -2510,6 +2681,7 @@ function setupAuth() {
     else if (activeModal === "ratings") closeRatingsBoard();
     else if (activeModal === "drawer") closeDrawer();
     else if (activeModal === "surprise") closeSurprise();
+    else if (activeModal === "favorites") closeFavoritePicker();
   });
 }
 
@@ -2591,6 +2763,7 @@ async function restoreSessionInner() {
   // estatísticas), atualiza a tela agora que a conta carregou.
   if (currentView === "detail" && detailState) {
     renderDetailListArea();
+    renderDetailSeasons();
     renderComments();
   } else if (currentView === "list") {
     renderMyList();
@@ -2626,13 +2799,20 @@ async function loadMyItems() {
     if ((rows || []).some((row) => "genres" in row || "age_rating" in row)) {
       genresColumnAvailable = true;
     }
+    if ((rows || []).length) {
+      watchedEpisodesColumnAvailable =
+        rows.some((row) => "watched_episodes" in row);
+    }
     updateAuthUI();
     ensureItemDurations([...myItems.values()])
       .then(() => {
         updateAuthUI();
         if (currentView === "list") renderMyList();
         if (currentView === "stats") showStatsView({ scroll: false });
-        if (detailState) renderDetailListArea();
+        if (detailState) {
+          renderDetailListArea();
+          renderDetailSeasons();
+        }
       })
       .catch(() => {});
   } catch (error) {
@@ -2865,6 +3045,11 @@ async function addSnapshotToList(snapshot, mediaType, status, completion = null,
   if (snapshot.ageRating?.label) {
     payload.age_rating = String(snapshot.ageRating.label).slice(0, 100);
   }
+  if (mediaType.id === "series" && status === "completed"
+      && snapshot.seasonCounts?.length
+      && watchedEpisodesColumnAvailable !== false) {
+    payload.watched_episodes = fullWatchedMap(snapshot.seasonCounts);
+  }
   if (snapshot.seasonCounts?.length) {
     payload.season_counts = snapshot.seasonCounts;
     seasonCountsCache.set(durationCacheKey(mediaType.source, snapshot.externalId),
@@ -2883,11 +3068,16 @@ async function addSnapshotToList(snapshot, mediaType, status, completion = null,
       });
       if ("episode_duration_minutes" in payload) durationColumnAvailable = true;
       if ("season_counts" in payload) seasonCountsColumnAvailable = true;
+      if ("watched_episodes" in payload) watchedEpisodesColumnAvailable = true;
       if ("genres" in payload || "age_rating" in payload) genresColumnAvailable = true;
       break;
     } catch (error) {
       if (!isMissingColumnError(error)) throw error;
-      if (/season_counts/.test(String(error?.message || "")) && "season_counts" in payload) {
+      if (/watched_episodes/.test(String(error?.message || ""))
+          && "watched_episodes" in payload) {
+        watchedEpisodesColumnAvailable = false;
+        delete payload.watched_episodes;
+      } else if (/season_counts/.test(String(error?.message || "")) && "season_counts" in payload) {
         seasonCountsColumnAvailable = false;
         delete payload.season_counts;
       } else if (/genres/.test(String(error?.message || "")) && "genres" in payload) {
@@ -2915,7 +3105,10 @@ async function addSnapshotToList(snapshot, mediaType, status, completion = null,
   myItems.set(itemKey(mediaType.id, mediaType.source, snapshot.externalId), saved);
   myItemsLoaded = true;
   refreshCardButtons();
-  if (detailState) renderDetailListArea();
+  if (detailState) {
+    renderDetailListArea();
+    renderDetailSeasons();
+  }
   // Adicionar já como "Já assisti": "assisti agora" conta no
   // Hoje; "faz tempo" vira bloco (com as datas, se informadas)
   // e nunca conta como hoje. Sem a escolha (fluxos antigos),
@@ -3045,6 +3238,7 @@ function hideAllViews() {
   document.getElementById("catalogo").hidden = true;
   document.getElementById("amigos").hidden = true;
   document.getElementById("perfil-publico").hidden = true;
+  document.getElementById("ranking").hidden = true;
 }
 
 /* ---------- Minha lista: tela, filtros e edição ---------- */
@@ -3057,6 +3251,10 @@ function showHomeView(scroll = true, mediaTypeId = activeMediaType) {
   document.getElementById("inicio").hidden = false;
   const sectionsId = { anime: "home-sections", series: "series-sections", movie: "movie-sections" }[mediaType.id];
   document.getElementById(sectionsId).hidden = false;
+  // Ranking top 5 (v22): aparece em todas as abas; antes do
+  // SQL v10 ele se esconde sozinho dentro de loadRanking().
+  document.getElementById("ranking").hidden = false;
+  loadRanking();
   syncMediaTypeUI();
   loadHomeSections(mediaType);
   updateHelpButton();
@@ -3178,7 +3376,7 @@ function renderMyList() {
    corrigir para baixo reduz os registros mais recentes.
    O registro é "best-effort": se a tabela ainda não existir
    (SQL v3 não rodado), o item salva normalmente mesmo assim. */
-async function updateListItem(item, patch, { completion = null } = {}) {
+async function updateListItem(item, patch, { completion = null, forceKind = null, requireWatchedMap = false } = {}) {
   const key = itemKey(item.media_type, item.source, item.external_id);
   const before = { ...item };
   const watchedBefore = episodesWatched(before);
@@ -3188,6 +3386,7 @@ async function updateListItem(item, patch, { completion = null } = {}) {
   renderMyList();
   refreshCardButtons();
   if (detailState) renderDetailListArea();
+  if (detailState) renderDetailSeasons();
   try {
     let rows;
     const patchToSend = { ...patch };
@@ -3201,7 +3400,20 @@ async function updateListItem(item, patch, { completion = null } = {}) {
         break;
       } catch (error) {
         if (!isMissingColumnError(error)) throw error;
-        if (/season_counts/.test(String(error?.message || "")) && "season_counts" in patchToSend) {
+        if (/watched_episodes/.test(String(error?.message || ""))
+            && "watched_episodes" in patchToSend) {
+          watchedEpisodesColumnAvailable = false;
+          if (requireWatchedMap) {
+            // Marcar episódio/temporada precisa do SQL v10: sem a
+            // coluna, desfaz e avisa — nunca finge que salvou.
+            const missing = new Error("watched-episodes-column-missing");
+            missing.code = "ANIMSTAR_SQL_V10";
+            throw missing;
+          }
+          // Controles antigos/status continuam pelo modelo linear
+          // antes do SQL v10: só o mapa fica para depois.
+          delete patchToSend.watched_episodes;
+        } else if (/season_counts/.test(String(error?.message || "")) && "season_counts" in patchToSend) {
           seasonCountsColumnAvailable = false;
           delete patchToSend.season_counts;
         } else if ("episode_duration_minutes" in patchToSend) {
@@ -3218,19 +3430,28 @@ async function updateListItem(item, patch, { completion = null } = {}) {
       if (!saved.season_counts && item.season_counts) saved.season_counts = item.season_counts;
       if (!saved.genres && item.genres) saved.genres = item.genres;
       if (!saved.age_rating && item.age_rating) saved.age_rating = item.age_rating;
+      if (!("watched_episodes" in saved)
+          && "watched_episodes" in patchToSend
+          && "watched_episodes" in item) {
+        saved.watched_episodes = item.watched_episodes;
+      }
+      if ("watched_episodes" in patchToSend) {
+        watchedEpisodesColumnAvailable = true;
+      }
       myItems.set(key, saved);
       renderMyList();
       refreshCardButtons();
       if (detailState) renderDetailListArea();
+      if (detailState) renderDetailSeasons();
     }
     const delta = watchedAfter - watchedBefore;
     if (delta !== 0) {
-      await recordEpisodeDelta(saved, delta, completion).catch(() => {});
+      await recordEpisodeDelta(saved, delta, completion, forceKind).catch(() => {});
     }
     // "Assisti agora" não sincroniza bloco: o tempo de hoje já
     // foi registrado como progresso e nada deve virar bloco.
     // Editar nota sozinha tem delta 0 e não registra nada.
-    if (completion?.when !== "now"
+    if (completion?.when !== "now" && forceKind !== "progress"
         && ("started_at" in patch || "finished_at" in patch)) {
       await syncBulkDates(saved).catch(() => {});
       if (currentView === "stats") showStatsView({ scroll: false });
@@ -3242,7 +3463,10 @@ async function updateListItem(item, patch, { completion = null } = {}) {
     renderMyList();
     refreshCardButtons();
     if (detailState) renderDetailListArea();
-    showToast("Não consegui salvar essa mudança. Verifique sua internet e tente de novo.");
+    if (detailState) renderDetailSeasons();
+    showToast(error?.code === "ANIMSTAR_SQL_V10"
+      ? "✦ Marcar episódios por temporada liga depois da atualização do banco (SQL v10). O resto da sua lista continua igual."
+      : "Não consegui salvar essa mudança. Verifique sua internet e tente de novo.");
     return false;
   }
 }
@@ -3260,7 +3484,10 @@ async function removeListItem(item) {
     expandedItems.delete(key);
     renderMyList();
     refreshCardButtons();
-    if (detailState) renderDetailListArea();
+    if (detailState) {
+      renderDetailListArea();
+      renderDetailSeasons();
+    }
     showToast(`“${item.title_snapshot}” saiu da sua lista.`);
   } catch (error) {
     console.error("ANIMSTAR: falha ao remover item da lista", error);
@@ -3295,9 +3522,23 @@ function progressText(item) {
     const episode = item.current_episode || 0;
     const counts = itemSeasonCounts(item);
     const cap = counts?.[season - 1];
-    return cap
+    const base = cap
       ? `T${season} · Ep. ${episode} / ${cap}`
       : `T${season} · Ep. ${episode}`;
+    // Modelo novo: se as marcações não são lineares (ex.: só a
+    // 6ª temporada), o total marcado aparece junto.
+    if (isWatchedMap(item.watched_episodes)) {
+      const marked = episodesWatched(item);
+      const linear = seriesWatchedEpisodes({
+        currentSeason: season, currentEpisode: episode,
+        seasonCounts: counts, totalEpisodes: item.total_episodes,
+        status: null,
+      });
+      if (marked !== linear) {
+        return `${base} · ${marked} ${marked === 1 ? "ep. marcado" : "eps marcados"}`;
+      }
+    }
+    return base;
   }
   const current = item.current_episode || 0;
   return item.total_episodes
@@ -3335,8 +3576,20 @@ function createListControls(item) {
     if (patch.status === "completed" && item.media_type === "series") {
       const counts = itemSeasonCounts(item);
       if (item.total_seasons) patch.current_season = item.total_seasons;
-      if (counts?.length) patch.current_episode = counts[counts.length - 1];
-      else if (item.total_episodes) patch.current_episode = item.total_episodes;
+      if (counts?.length) {
+        patch.current_episode = counts[counts.length - 1];
+        // Concluir = todas as temporadas marcadas (modelo novo),
+        // sem apagar nada: é o mapa completo da série.
+        if (watchedEpisodesColumnAvailable !== false) {
+          patch.watched_episodes = fullWatchedMap(counts);
+        }
+      } else if (item.total_episodes) patch.current_episode = item.total_episodes;
+      if (!counts?.length && isWatchedMap(item.watched_episodes)
+          && watchedEpisodesColumnAvailable !== false) {
+        // Sem os tamanhos das temporadas não dá para montar o mapa
+        // completo; voltar ao modelo antigo faz o total contar certo.
+        patch.watched_episodes = null;
+      }
     } else if (patch.status === "completed" && item.total_episodes
         && item.media_type === "anime") {
       patch.current_episode = item.total_episodes;
@@ -3613,6 +3866,13 @@ function createSeriesProgressControls(item) {
       current_episode: normalized.episode,
     };
     if (counts?.length && !item.season_counts) patch.season_counts = counts;
+    // Mantém o mapa de episódios marcados em sincronia: tudo até
+    // a temporada/episódio escolhidos conta como visto, e as
+    // temporadas posteriores já marcadas são preservadas.
+    if (watchedEpisodesColumnAvailable !== false && counts?.length) {
+      patch.watched_episodes = linearMapUpTo(
+        itemWatchedMap(item), normalized.season, normalized.episode, counts);
+    }
     updateListItem(item, patch);
   }
   function commitFromInputs() {
@@ -5172,6 +5432,7 @@ function appendDetailGenresTop(info, genreNames, mediaTypeId) {
 /* Página de detalhes de série/filme (dados da TMDB). */
 function renderTmdbDetail(detail, failed = false) {
   const { snapshot, mediaType } = detailState;
+  if (detail) detailState.detail = detail;
   const state = document.getElementById("detalhes-state");
   const content = document.getElementById("detalhes-conteudo");
   state.replaceChildren();
@@ -5301,29 +5562,13 @@ function renderTmdbDetail(detail, failed = false) {
     if (trailerSection) info.appendChild(trailerSection);
 
     if (mediaType.id === "series" && detail.seasons?.length) {
-      const seasonsTitle = document.createElement("h3");
-      seasonsTitle.className = "detail__subtitle";
-      seasonsTitle.textContent = "Temporadas";
-      const list = document.createElement("ul");
-      list.className = "detail__seasons-list";
-      detail.seasons.forEach((season) => {
-        const li = document.createElement("li");
-        const name = document.createElement("span");
-        name.textContent = season.name
-          + (season.airDate ? ` · ${season.airDate.slice(0, 4)}` : "");
-        const eps = document.createElement("span");
-        eps.className = "detail__season-eps";
-        eps.textContent = `${season.episodeCount} ${season.episodeCount === 1 ? "episódio" : "episódios"}`;
-        li.append(name, eps);
-        list.appendChild(li);
-      });
-      info.append(seasonsTitle, list);
-      if (detail.hasSpecials) {
-        const note = document.createElement("p");
-        note.className = "detail__source-note";
-        note.textContent = "Episódios especiais não entram no progresso nem no tempo assistido.";
-        info.appendChild(note);
-      }
+      // Temporadas marcáveis (v22, item 60): o conteúdo é
+      // desenhado por renderDetailSeasons(), que também redesenha
+      // depois de cada marcação sem recarregar a página.
+      const seasonsBox = document.createElement("div");
+      seasonsBox.className = "detail__seasons";
+      seasonsBox.id = "detalhes-temporadas";
+      info.appendChild(seasonsBox);
     }
 
     if (detail.cast.length) {
@@ -5353,6 +5598,7 @@ function renderTmdbDetail(detail, failed = false) {
   content.appendChild(commentsArea);
 
   renderDetailListArea();
+  renderDetailSeasons();
   renderComments();
   if (detail) applyPendingScroll();
 }
@@ -7862,6 +8108,7 @@ function setupRouter() {
 const MODAL_IDS = {
   auth: "auth-modal", status: "status-modal", help: "help-modal",
   ratings: "ratings-modal", drawer: "drawer", surprise: "surprise-modal",
+  favorites: "favorites-modal",
 };
 let activeModal = null;
 let suppressNextPop = false;
@@ -9142,8 +9389,9 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
     isFriend: state === "friends",
   });
 
-  const [summary, items] = await Promise.all([
+  const [summary, favorites, items] = await Promise.all([
     fetchAchievementsSummary(profile.id),
+    fetchFavorites(profile.id),
     visible
       ? publicRestFetch(
           `/rest/v1/user_list_items?select=*&user_id=eq.${profile.id}`
@@ -9244,6 +9492,9 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
     card.appendChild(box);
   }
 
+  if (favorites?.length) {
+    card.appendChild(buildFavoritesBox(favorites));
+  }
   card.appendChild(buildPublicListSection(profile, items || [], visible));
   content.appendChild(card);
 }
@@ -9266,6 +9517,8 @@ const HELP_CONTENT = {
         "Tocando em “Mais populares” (ou nas seções de séries e filmes) você cai no catálogo completo já ordenado por popularidade. O selinho no canto de cada capa é a classificação indicativa da fonte — sem dado na fonte, sem selo inventado."],
       ["🎲 Me surpreenda",
         "O botão dourado abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. Visitante sorteia por popularidade e nota."],
+      ["🏆 Ranking ANIMSTAR",
+        "Na página inicial fica o top 5 em tempo assistido — mas só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém aparece sem escolher. Toque numa pessoa para abrir o perfil dela."],
       ["Voltar do celular",
         "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
     ],
@@ -9315,6 +9568,8 @@ const HELP_CONTENT = {
   detail: {
     title: "Como funciona a página do título",
     items: [
+      ["Temporadas e episódios (séries)",
+        "Na página de uma série, expanda uma temporada para marcar episódio por episódio, ou use “Marcar temporada” para a temporada inteira. As temporadas são independentes: viu só a 6ª temporada? Marque só ela — o tempo conta só o que foi marcado. Episódio marcado um por um conta no “Hoje” das Estatísticas; temporada inteira de uma vez não conta no Hoje (informe as datas em “+ mais informações” para distribuir)."],
       ["Informações da obra",
         "Anime: lançamento, episódios, nota, criador, estúdio e gêneros vêm da Kitsu. Série e filme: ano, duração, nota, criação/direção, elenco e gêneros vêm da TMDB. Dado que a fonte não tem aparece como “Não informado”."],
       ["Sinopse em português",
@@ -9346,6 +9601,8 @@ const HELP_CONTENT = {
         "Seu nível espacial (Cadete 0h, Explorador 25h, Viajante Estelar 75h, Navegador 150h, Capitão 300h, Comandante 600h, Almirante Estelar 1.200h, Guardião da Galáxia 2.500h, Mestre das Constelações 5.000h e Lenda do ANIMSTAR 10.000h) sobe com o tempo assistido estimado. O emoji do nível aparece ao lado do seu nome e a barrinha no topo mostra o progresso. São 45 medalhas — elas ficam recolhidas no perfil e expandem ao tocar."],
       ["Quem pode ver minha lista",
         "Você escolhe aqui no perfil: lista pública (qualquer pessoa), só amigos (padrão — só quem você aceitou) ou só você. Nome, foto, @, nível e medalhas aparecem no seu perfil público para todo mundo; os títulos da lista, só para quem você escolher. Seu e-mail nunca aparece."],
+      ["⭐ Favoritos e 🏆 ranking",
+        "Escolha 5 capas favoritas (anime, série ou filme misturados) para expor no seu perfil — toque numa vaga vazia, escolha da sua lista ou busque no catálogo, e use as setinhas para ordenar. Quem vê os favoritos segue a privacidade da sua lista. E se quiser disputar o top 5 de tempo assistido da página inicial, ligue “Aparecer no ranking” aqui no perfil: ele vem desligado e ninguém entra sem escolher."],
       ["Amigos",
         "Na tela Amigos (menu ☰ ou botão no perfil) você busca pessoas pelo @, envia e responde pedidos e vê quais amigos estão online agora."],
     ],
@@ -9814,7 +10071,11 @@ function classifyEpisodeDelta(delta) {
    nem 1 episódio só. Sem completion, vale a regra antiga
    (avanço pequeno conta no dia; salto grande vira bloco;
    filme com datas informadas conta nas datas). */
-function resolveActivityKind(item, delta, completion = null) {
+function resolveActivityKind(item, delta, completion = null, forceKind = null) {
+  // Item 60: marcar a temporada inteira de uma vez NUNCA conta
+  // no "Hoje" (forceKind "bulk", mesmo temporada de 1–3 eps);
+  // episódio marcado um por um conta no dia ("progress").
+  if (forceKind === "bulk" || forceKind === "progress") return forceKind;
   if (completion?.when === "now") return "progress";
   if (completion?.when === "past") return "bulk";
   if (item?.media_type === "movie" && item.started_at && item.finished_at) {
@@ -10025,10 +10286,10 @@ function activityPayload(item, episodes, kind, completion = null) {
 
 /* Registra um avanço (ou correção) de episódios. Best-effort:
    nunca quebra o salvamento do item. */
-async function recordEpisodeDelta(item, delta, completion = null) {
+async function recordEpisodeDelta(item, delta, completion = null, forceKind = null) {
   if (!currentUser() || !item?.id || !delta) return;
   if (activityTableAvailable === false) {
-    maybeBulkToast(item, delta, completion);
+    maybeBulkToast(item, delta, completion, forceKind);
     return;
   }
   if (delta < 0) {
@@ -10036,7 +10297,7 @@ async function recordEpisodeDelta(item, delta, completion = null) {
     return;
   }
   await ensureItemDurations([item]).catch(() => {});
-  const kind = resolveActivityKind(item, delta, completion);
+  const kind = resolveActivityKind(item, delta, completion, forceKind);
   try {
     const rows = await restFetch("/rest/v1/watch_activity", {
       method: "POST",
@@ -10049,12 +10310,12 @@ async function recordEpisodeDelta(item, delta, completion = null) {
     if (isMissingTableError(error)) activityTableAvailable = false;
     else console.warn("ANIMSTAR: não registrei a atividade", error);
   }
-  maybeBulkToast(item, delta, completion);
+  maybeBulkToast(item, delta, completion, forceKind);
 }
 
 /* Salto grande / "faz tempo": avisa e já deixa as datas à mão.
    "Assisti agora" não avisa nada: contou no Hoje, como pedido. */
-function maybeBulkToast(item, delta, completion = null) {
+function maybeBulkToast(item, delta, completion = null, forceKind = null) {
   if (completion?.when === "now") return;
   if (completion?.when === "past") {
     if (completion.startedAt && completion.finishedAt) {
@@ -10068,7 +10329,8 @@ function maybeBulkToast(item, delta, completion = null) {
     }
     return;
   }
-  if (classifyEpisodeDelta(delta) !== "bulk") return;
+  if (forceKind === "progress") return;
+  if (forceKind !== "bulk" && classifyEpisodeDelta(delta) !== "bulk") return;
   const key = itemKey(item.media_type, item.source, item.external_id);
   expandedItems.add(key);
   if (currentView === "list") renderMyList();
@@ -10477,6 +10739,842 @@ async function renderStats() {
   applyPendingScroll();
 }
 
+
+/* ============================================================
+   v22 — Ranking top 5, favoritos e temporadas marcáveis
+   (itens 57–60; item 59 foi tirar o Zoro que atravessava)
+   ============================================================ */
+
+/* ---------- 57. Ranking de tempo assistido (top 5) ----------
+   Só entra quem ligou "Aparecer no ranking" no perfil
+   (profiles.show_in_ranking, padrão desligado). Quem filtra é
+   o banco: a função watch_time_ranking (SQL v10) só devolve
+   quem optou, já ordenado — o site nunca enumera usuários nem
+   expõe o tempo de quem não quis aparecer. Antes do SQL v10,
+   a seção simplesmente não aparece na home. */
+let rankingLoaded = false;
+let rankingLoading = false;
+
+async function loadRanking() {
+  const section = document.getElementById("ranking");
+  const content = document.getElementById("ranking-conteudo");
+  if (!section || !content || rankingLoaded || rankingLoading) return;
+  rankingLoading = true;
+  try {
+    const path = "/rest/v1/rpc/watch_time_ranking";
+    const options = { method: "POST", body: {} };
+    const data = currentUser()
+      ? await restFetch(path, options)
+      : await supabaseFetch(path, options);
+    const rows = Array.isArray(data) ? data : [];
+    rankingLoaded = true;
+    content.replaceChildren();
+    if (!rows.length) {
+      const box = document.createElement("div");
+      box.className = "state__box ranking-empty";
+      const text = document.createElement("p");
+      text.textContent =
+        "Ninguém entrou no ranking ainda. Quer ser a primeira estrela? "
+        + "Ligue “Aparecer no ranking” no seu perfil — só entra quem escolher.";
+      box.appendChild(text);
+      if (currentUser()) {
+        const go = document.createElement("button");
+        go.type = "button";
+        go.className = "btn btn--amber btn--small";
+        go.textContent = "Ir para o meu perfil";
+        go.addEventListener("click", openProfile);
+        box.appendChild(go);
+      }
+      content.appendChild(box);
+      return;
+    }
+    const medals = ["🥇", "🥈", "🥉"];
+    const list = document.createElement("ol");
+    list.className = "ranking-list";
+    rows.slice(0, 5).forEach((row, index) => {
+      const li = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `ranking-row ranking-row--${index + 1}`;
+      const profile = {
+        id: row.user_id,
+        username: row.username,
+        display_name: row.display_name,
+        avatar_url: row.avatar_url,
+      };
+      const name = personDisplayName(profile);
+      const minutes = Number(row.minutes) || 0;
+      button.setAttribute("aria-label",
+        `${index + 1}º lugar: ${name} (@${row.username}), ${formatWatchTime(minutes)} assistidos. Ver perfil.`);
+      const pos = document.createElement("span");
+      pos.className = "ranking-row__pos";
+      pos.textContent = medals[index] || `${index + 1}º`;
+      const texts = document.createElement("span");
+      texts.className = "ranking-row__texts";
+      const nameEl = document.createElement("span");
+      nameEl.className = "ranking-row__name";
+      nameEl.textContent = name;
+      nameEl.appendChild(createLevelEmoji(row.user_id, levelInfoFromMinutes(minutes)));
+      const usernameEl = document.createElement("span");
+      usernameEl.className = "ranking-row__username";
+      usernameEl.textContent = `@${row.username}`;
+      texts.append(nameEl, usernameEl);
+      const time = document.createElement("span");
+      time.className = "ranking-row__time";
+      const strong = document.createElement("strong");
+      strong.textContent = formatWatchTime(minutes);
+      const sub = document.createElement("span");
+      const hours = Math.floor(minutes / 60);
+      sub.textContent = hours >= 24
+        ? `${hours.toLocaleString("pt-BR")} horas de tela`
+        : "tempo assistido";
+      time.append(strong, sub);
+      button.append(pos, createAvatarFor(profile, name, "avatar--small"), texts, time);
+      button.addEventListener("click", () => openPublicProfile(row.username));
+      li.appendChild(button);
+      list.appendChild(li);
+    });
+    content.appendChild(list);
+    const note = document.createElement("p");
+    note.className = "profile-box__note";
+    note.textContent =
+      "Só aparece aqui quem ligou “Aparecer no ranking” no próprio perfil. "
+      + "O tempo é a estimativa das Estatísticas (episódios × duração média).";
+    content.appendChild(note);
+  } catch {
+    // SQL v10 ainda não rodado (ou rede falhou): sem ranking por
+    // enquanto, sem aviso feio na home e sem inventar lista.
+    section.hidden = true;
+  } finally {
+    rankingLoading = false;
+  }
+}
+
+/* ---------- 58. Favoritos do perfil (5 vagas) ----------
+   Estilo Letterboxd: 5 capas em destaque no perfil, qualquer
+   tipo misturado. Guardados em profile_favorites (SQL v10)
+   com snapshot de título/capa, para aparecerem mesmo se o
+   título sair da lista. A leitura segue a privacidade da
+   lista (quem garante é o RLS): lista pública = favoritos
+   públicos; só amigos = só amigos; privada = só a pessoa. */
+let myFavorites = null; // null = ainda não buscou; [] = buscou
+let favoritesAvailable = null; // null = não sabemos; false = sem SQL v10
+let favoritePickerSlot = null;
+
+function favoriteSnapshot(favorite) {
+  return {
+    externalId: String(favorite.external_id),
+    title: favorite.title_snapshot,
+    poster: favorite.poster_url || null,
+    posterCandidates: favorite.poster_url ? [favorite.poster_url] : [],
+    metaLoaded: false,
+  };
+}
+
+async function fetchFavorites(userId) {
+  try {
+    const rows = await publicRestFetch(
+      `/rest/v1/profile_favorites?select=*&user_id=eq.${userId}&order=slot.asc`
+    );
+    favoritesAvailable = true;
+    return Array.isArray(rows) ? rows : [];
+  } catch (error) {
+    if (isMissingTableError(error)) favoritesAvailable = false;
+    return null;
+  }
+}
+
+function buildFavoritesBox(favorites, { own = false } = {}) {
+  const box = document.createElement("div");
+  box.className = "profile-box";
+  const title = document.createElement("h3");
+  title.className = "profile-box__title";
+  title.textContent = "⭐ Favoritos";
+  box.appendChild(title);
+
+  if (favorites === null) {
+    const note = document.createElement("p");
+    note.className = "profile-box__note";
+    note.textContent = favoritesAvailable === false
+      ? (own
+        ? "✦ Os favoritos estão quase lá! Eles ligam depois da atualização do banco (SQL v10) — aí você escolhe suas 5 capas em destaque."
+        : "Os favoritos aparecem depois da atualização do banco (SQL v10).")
+      : "Não consegui carregar os favoritos agora. Verifique sua internet e abra o perfil de novo.";
+    box.appendChild(note);
+    return box;
+  }
+
+  const bySlot = new Map(favorites.map((fav) => [Number(fav.slot), fav]));
+  if (!own && !bySlot.size) {
+    const note = document.createElement("p");
+    note.className = "profile-box__note";
+    note.textContent = "Nenhum favorito em destaque por aqui ainda.";
+    box.appendChild(note);
+    return box;
+  }
+
+  const row = document.createElement("div");
+  row.className = "favorites-row";
+  for (let slot = 1; slot <= 5; slot += 1) {
+    const favorite = bySlot.get(slot);
+    const cell = document.createElement("div");
+    cell.className = "favorite-slot";
+    if (favorite) {
+      const mediaType = MEDIA_TYPES[favorite.media_type] || MEDIA_TYPES.anime;
+      const snapshot = favoriteSnapshot(favorite);
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "favorite-slot__card recent-card";
+      card.setAttribute("aria-label",
+        `Ver detalhes de ${favorite.title_snapshot} (${mediaType.singular})`);
+      const poster = createPosterWrap({
+        title: favorite.title_snapshot,
+        candidates: snapshot.posterCandidates,
+      });
+      const name = document.createElement("span");
+      name.className = "recent-card__title";
+      name.textContent = favorite.title_snapshot;
+      const type = document.createElement("span");
+      type.className = "recent-card__type";
+      type.textContent = mediaType.singular;
+      card.append(poster, name, type);
+      card.addEventListener("click", () => openDetail(snapshot, mediaType));
+      cell.appendChild(card);
+      if (own) {
+        const actions = document.createElement("div");
+        actions.className = "favorite-slot__actions";
+        const makeBtn = (label, aria, handler, disabled = false) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = label;
+          btn.setAttribute("aria-label", aria);
+          btn.disabled = disabled;
+          btn.addEventListener("click", handler);
+          return btn;
+        };
+        actions.append(
+          makeBtn("←", `Mover ${favorite.title_snapshot} para a vaga anterior`,
+            () => moveFavorite(slot, slot - 1), slot === 1),
+          makeBtn("→", `Mover ${favorite.title_snapshot} para a próxima vaga`,
+            () => moveFavorite(slot, slot + 1), slot === 5),
+          makeBtn("Trocar", `Trocar o favorito da vaga ${slot}`,
+            () => openFavoritePicker(slot)),
+          makeBtn("Remover", `Remover ${favorite.title_snapshot} dos favoritos`,
+            () => removeFavorite(slot)),
+        );
+        cell.appendChild(actions);
+      }
+    } else if (own) {
+      const empty = document.createElement("button");
+      empty.type = "button";
+      empty.className = "favorite-slot__empty";
+      empty.textContent = "＋ Escolher favorito";
+      empty.setAttribute("aria-label", `Escolher o favorito da vaga ${slot}`);
+      empty.addEventListener("click", () => openFavoritePicker(slot));
+      cell.appendChild(empty);
+    }
+    row.appendChild(cell);
+  }
+  box.appendChild(row);
+  const note = document.createElement("p");
+  note.className = "profile-box__note";
+  note.textContent = own
+    ? "Suas 5 capas em destaque, misturando anime, série e filme. Quem vê segue a privacidade da sua lista, aqui embaixo."
+    : "As 5 capas favoritas desta pessoa, misturando anime, série e filme.";
+  box.appendChild(note);
+  return box;
+}
+
+async function renderOwnFavorites() {
+  const box = document.getElementById("perfil-favoritos");
+  if (!box || !currentUser()) return;
+  if (myFavorites === null) {
+    myFavorites = await fetchFavorites(currentUser().id);
+    if (currentView !== "profile") return;
+  }
+  box.replaceChildren(buildFavoritesBox(myFavorites, { own: true }));
+}
+
+function favoritePayload(slot, candidate) {
+  return {
+    user_id: currentUser().id,
+    slot,
+    media_type: candidate.mediaTypeId,
+    source: MEDIA_TYPES[candidate.mediaTypeId].source,
+    external_id: String(candidate.snapshot.externalId),
+    title_snapshot: String(candidate.snapshot.title || "").slice(0, 500),
+    // O banco só aceita capa https:// nos favoritos; uma capa
+    // http:// rara vira vaga sem capa em vez de erro ao salvar.
+    poster_url: isStableImageUrl(candidate.snapshot.poster)
+      && candidate.snapshot.poster.startsWith("https://")
+      && candidate.snapshot.poster.length <= 2000
+      ? candidate.snapshot.poster : null,
+  };
+}
+
+async function saveFavorite(slot, candidate) {
+  // A função do banco troca a vaga e move o título de outra vaga
+  // numa transação só: um título nunca ocupa duas vagas e uma
+  // falha no meio não apaga o favorito que já estava lá.
+  const payload = favoritePayload(slot, candidate);
+  const row = await restFetch("/rest/v1/rpc/set_profile_favorite", {
+    method: "POST",
+    body: {
+      p_slot: payload.slot,
+      p_media_type: payload.media_type,
+      p_source: payload.source,
+      p_external_id: payload.external_id,
+      p_title_snapshot: payload.title_snapshot,
+      p_poster_url: payload.poster_url,
+    },
+  });
+  favoritesAvailable = true;
+  return Array.isArray(row) ? row[0] : row;
+}
+
+async function refreshMyFavorites() {
+  myFavorites = await fetchFavorites(currentUser().id);
+  if (currentView === "profile") renderOwnFavorites();
+}
+
+async function removeFavorite(slot) {
+  try {
+    await restFetch(
+      `/rest/v1/profile_favorites?user_id=eq.${currentUser().id}&slot=eq.${slot}`,
+      { method: "DELETE" }
+    );
+    await refreshMyFavorites();
+    showToast("✦ Favorito removido. A vaga ficou livre para outra estrela.");
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao remover favorito", error);
+    showToast("Não consegui remover agora. Verifique sua internet e tente de novo.");
+  }
+}
+
+async function moveFavorite(fromSlot, toSlot) {
+  if (toSlot < 1 || toSlot > 5) return;
+  const from = (myFavorites || []).find((fav) => Number(fav.slot) === fromSlot);
+  if (!from) return;
+  try {
+    // Troca de vagas numa transação só no banco (SQL v10): se algo
+    // falhar no meio, nenhuma das duas capas some.
+    await restFetch("/rest/v1/rpc/move_profile_favorite", {
+      method: "POST",
+      body: { p_from_slot: fromSlot, p_to_slot: toSlot },
+    });
+    favoritesAvailable = true;
+    await refreshMyFavorites();
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao mover favorito", error);
+    await refreshMyFavorites().catch(() => {});
+    showToast("Não consegui mover agora. Verifique sua internet e tente de novo.");
+  }
+}
+
+/* Seletor de favorito: da própria lista (busca filtra) ou do
+   catálogo (Kitsu/TMDB), para a vaga escolhida. */
+function openFavoritePicker(slot) {
+  favoritePickerSlot = slot;
+  document.getElementById("favorites-title").textContent =
+    `Escolher favorito · vaga ${slot} de 5`;
+  document.getElementById("favorites-search").value = "";
+  renderFavoriteCandidates("");
+  openModal("favorites");
+  setTimeout(() =>
+    document.getElementById("favorites-search").focus({ preventScroll: true }), 50);
+}
+
+function closeFavoritePicker() {
+  favoritePickerSlot = null;
+  closeModal("favorites");
+}
+
+function favoriteCandidateCard(candidate) {
+  const mediaType = MEDIA_TYPES[candidate.mediaTypeId];
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "recent-card";
+  button.setAttribute("aria-label",
+    `Colocar ${candidate.snapshot.title} (${mediaType.singular}) na vaga ${favoritePickerSlot}`);
+  const poster = createPosterWrap({
+    title: candidate.snapshot.title,
+    candidates: candidate.snapshot.posterCandidates
+      || (candidate.snapshot.poster ? [candidate.snapshot.poster] : []),
+  });
+  const name = document.createElement("span");
+  name.className = "recent-card__title";
+  name.textContent = candidate.snapshot.title;
+  const type = document.createElement("span");
+  type.className = "recent-card__type";
+  type.textContent = mediaType.singular;
+  button.append(poster, name, type);
+  button.addEventListener("click", async () => {
+    const slot = favoritePickerSlot;
+    button.disabled = true;
+    try {
+      await saveFavorite(slot, candidate);
+      closeFavoritePicker();
+      await refreshMyFavorites();
+      showToast(`⭐ “${candidate.snapshot.title}” entrou nos seus favoritos!`);
+    } catch (error) {
+      console.error("ANIMSTAR: falha ao salvar favorito", error);
+      button.disabled = false;
+      showToast(isMissingTableError(error)
+        ? "✦ Os favoritos ligam depois da atualização do banco (SQL v10)."
+        : "Não consegui salvar o favorito agora. Tente de novo.");
+    }
+  });
+  return button;
+}
+
+function renderFavoriteCandidates(term, catalogCandidates = null) {
+  const content = document.getElementById("favorites-content");
+  const note = document.getElementById("favorites-note");
+  content.replaceChildren();
+  const clean = String(term || "").trim().toLowerCase();
+  let candidates;
+  if (catalogCandidates) {
+    candidates = catalogCandidates;
+    note.textContent = candidates.length
+      ? "Resultados do catálogo — toque para colocar na vaga."
+      : "Nada encontrado no catálogo com esse nome. Confira a escrita ou troque o tipo.";
+  } else {
+    candidates = [...myItems.values()]
+      .filter((item) => !clean
+        || item.title_snapshot.toLowerCase().includes(clean))
+      .sort((a, b) => a.title_snapshot.localeCompare(b.title_snapshot, "pt-BR"))
+      .slice(0, 60)
+      .map((item) => ({
+        mediaTypeId: item.media_type,
+        snapshot: snapshotFromListItem(item),
+      }));
+    note.textContent = myItems.size
+      ? "Da sua lista — toque para colocar na vaga. Para um título que ainda não está na lista, busque no catálogo."
+      : "Sua lista está vazia: busque um título no catálogo aqui em cima para estrear os favoritos.";
+    if (clean && !candidates.length) {
+      note.textContent =
+        "Nada na sua lista com esse nome. Toque em “Buscar no catálogo” para procurar fora dela.";
+    }
+  }
+  if (!candidates.length) return;
+  const grid = document.createElement("div");
+  grid.className = "favorites-picker__grid";
+  candidates.forEach((candidate) =>
+    grid.appendChild(favoriteCandidateCard(candidate)));
+  content.appendChild(grid);
+}
+
+async function searchFavoriteCatalog() {
+  const term = document.getElementById("favorites-search").value.trim();
+  const typeId = document.getElementById("favorites-type").value;
+  const mediaType = MEDIA_TYPES[typeId] || MEDIA_TYPES.anime;
+  const content = document.getElementById("favorites-content");
+  if (!term) {
+    showToast("Digite o nome do título para buscar no catálogo.");
+    return;
+  }
+  content.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "comments__note";
+  loading.textContent = `Buscando “${term}” em ${mediaType.label.toLowerCase()}…`;
+  content.appendChild(loading);
+  try {
+    const entries = await mediaType.fetchItems(mediaType.buildSearchParams(term));
+    renderFavoriteCandidates(term,
+      (entries || []).slice(0, 24).map((entry) => ({
+        mediaTypeId: mediaType.id,
+        snapshot: entrySnapshot(entry, mediaType),
+      })));
+  } catch (error) {
+    console.error("ANIMSTAR: falha na busca do seletor de favoritos", error);
+    renderFavoriteCandidates(term, []);
+  }
+}
+
+function setupFavorites() {
+  document.getElementById("favorites-close")
+    .addEventListener("click", closeFavoritePicker);
+  document.getElementById("favorites-modal")
+    .addEventListener("click", (event) => {
+      if (event.target.id === "favorites-modal") closeFavoritePicker();
+    });
+  document.getElementById("favorites-search")
+    .addEventListener("input", (event) => renderFavoriteCandidates(event.target.value));
+  document.getElementById("favorites-search")
+    .addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        searchFavoriteCatalog();
+      }
+    });
+  document.getElementById("favorites-catalog-btn")
+    .addEventListener("click", searchFavoriteCatalog);
+}
+
+/* ---------- 60. Temporadas e episódios marcáveis ----------
+   Na página da série, cada temporada expande com os episódios
+   (TMDB) para marcar um por um, e tem botão para marcar a
+   temporada inteira. Temporadas independentes: marcar a 6ª
+   sem a 1ª conta só a 6ª no tempo/estatísticas/conquistas.
+   Regra do Sizau: temporada inteira de uma vez NÃO conta no
+   "Hoje" (forceKind "bulk"); episódio um por um conta no dia
+   (forceKind "progress"). */
+const expandedSeasons = new Set(); // "externalId:temporada"
+const seasonEpisodesCache = new Map(); // "externalId:temporada" → episódios
+let seasonMarkBusy = false;
+let watchedEpisodesProbePromise = null;
+
+/* Descobre se a coluna watched_episodes já existe (SQL v10)
+   mesmo quando a lista está vazia e select=* não trouxe linha
+   nenhuma para olhar. Sem isto, marcar o primeiro episódio
+   antes do SQL adicionaria a série à lista e só depois falharia. */
+async function probeWatchedEpisodesColumn() {
+  if (watchedEpisodesColumnAvailable !== null) {
+    return watchedEpisodesColumnAvailable;
+  }
+  if (!currentUser()) return null;
+  if (!watchedEpisodesProbePromise) {
+    watchedEpisodesProbePromise = (async () => {
+      try {
+        await restFetch(
+          `/rest/v1/user_list_items?select=watched_episodes&user_id=eq.${currentUser().id}&limit=1`
+        );
+        watchedEpisodesColumnAvailable = true;
+      } catch (error) {
+        if (isMissingColumnError(error)) {
+          watchedEpisodesColumnAvailable = false;
+        }
+      } finally {
+        watchedEpisodesProbePromise = null;
+      }
+      return watchedEpisodesColumnAvailable;
+    })();
+  }
+  return watchedEpisodesProbePromise;
+}
+
+async function ensureSeasonMarkingAvailable() {
+  if (!currentUser()) return true; // visitante cai no convite de login
+  const available = await probeWatchedEpisodesColumn();
+  if (available === false) {
+    renderDetailSeasons();
+    showToast("✦ Marcar episódios por temporada liga depois da atualização do banco (SQL v10). O resto da sua lista continua igual.");
+    return false;
+  }
+  return true;
+}
+
+function detailSeriesItem() {
+  if (!detailState || detailState.mediaType.id !== "series") return null;
+  return myItems.get(itemKey("series", "tmdb", detailState.snapshot.externalId)) || null;
+}
+
+async function fetchSeasonEpisodes(externalId, seasonNumber) {
+  const key = `${externalId}:${seasonNumber}`;
+  if (seasonEpisodesCache.has(key)) return seasonEpisodesCache.get(key);
+  const data = await tmdbFetch(
+    `tv/${encodeURIComponent(externalId)}/season/${seasonNumber}`);
+  const episodes = (data.episodes || []).map((episode) => ({
+    number: Number(episode.episode_number),
+    name: episode.name || `Episódio ${episode.episode_number}`,
+    runtime: Number(episode.runtime) > 0 ? Number(episode.runtime) : null,
+    airDate: episode.air_date || null,
+  })).filter((episode) => Number.isInteger(episode.number) && episode.number >= 1)
+    .sort((a, b) => a.number - b.number);
+  seasonEpisodesCache.set(key, episodes);
+  return episodes;
+}
+
+/* Aplica um novo mapa de episódios marcados ao item: status,
+   temporada/episódio atuais e datas acompanham, sem dupla
+   contagem (episodesWatched lê o mapa). */
+async function applyWatchedMap(item, map, forceKind, detail) {
+  const counts = detail?.seasonCounts?.length
+    ? detail.seasonCounts : itemSeasonCounts(item);
+  const clean = normalizeWatchedMap(map, counts);
+  const marked = countWatchedMap(clean);
+  const total = detail?.totalEpisodes || item.total_episodes
+    || (counts?.length ? counts.reduce((sum, n) => sum + (Number(n) || 0), 0) : null);
+  const furthest = furthestFromMap(clean);
+  const beforeMarked = episodesWatched(item);
+  const increasing = marked > beforeMarked;
+  const patch = {
+    watched_episodes: clean,
+    current_season: furthest.season,
+    current_episode: furthest.episode,
+  };
+  if (counts?.length && !item.season_counts) patch.season_counts = counts;
+  if (detail?.totalSeasons && !item.total_seasons) {
+    patch.total_seasons = detail.totalSeasons;
+  }
+  if (detail?.totalEpisodes && !item.total_episodes) {
+    patch.total_episodes = detail.totalEpisodes;
+  }
+  if (total && marked >= total) {
+    patch.status = "completed";
+    // Só o episódio marcado um por um data o término como hoje.
+    // Temporada inteira em bloco não inventa data (regra do Hoje).
+    if (item.status !== "completed" && forceKind === "progress") {
+      patch.finished_at = localDateKey(new Date());
+    }
+  } else if (marked > 0) {
+    // Marcar algo novo volta para Assistindo; só desmarcar não
+    // ressuscita série dropada nem muda Quero ver à toa.
+    patch.status = increasing || item.status === "completed"
+      ? "watching" : item.status;
+    if (item.status === "completed") patch.finished_at = null;
+  } else {
+    patch.status = "want";
+    if (item.status === "completed") patch.finished_at = null;
+  }
+  return updateListItem(item, patch, { forceKind, requireWatchedMap: true });
+}
+
+async function ensureDetailSeriesItem() {
+  const existing = detailSeriesItem();
+  if (existing) return existing;
+  if (!currentUser()) {
+    openAuthModal("login",
+      "Entre ou crie sua conta grátis para marcar episódios e guardar seu progresso.");
+    return null;
+  }
+  const { snapshot, mediaType } = detailState;
+  const saved = await addSnapshotToList(snapshot, mediaType, "watching");
+  showToast(`✦ “${snapshot.title}” entrou na sua lista como Assistindo.`);
+  return saved;
+}
+
+async function markSeasonEpisode(seasonNumber, episodeNumber) {
+  if (seasonMarkBusy || !detailState) return;
+  seasonMarkBusy = true;
+  try {
+    if (!(await ensureSeasonMarkingAvailable())) return;
+    const item = await ensureDetailSeriesItem();
+    if (!item) return;
+    const map = toggleEpisodeInMap(itemWatchedMap(item), seasonNumber, episodeNumber);
+    const wasMarked = (itemWatchedMap(item)[String(seasonNumber)] || [])
+      .includes(episodeNumber);
+    const ok = await applyWatchedMap(item, map, "progress", detailState.detail);
+    if (ok) {
+      showToast(wasMarked
+        ? `Episódio ${episodeNumber} da temporada ${seasonNumber} desmarcado.`
+        : `✓ T${seasonNumber} E${episodeNumber} assistido — contou no Hoje.`);
+    }
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao marcar episódio", error);
+    showToast("Não consegui marcar agora. Verifique sua internet e tente de novo.");
+  } finally {
+    seasonMarkBusy = false;
+    renderDetailSeasons();
+  }
+}
+
+async function markWholeSeason(season) {
+  if (seasonMarkBusy || !detailState) return;
+  seasonMarkBusy = true;
+  try {
+    if (!(await ensureSeasonMarkingAvailable())) return;
+    const item = await ensureDetailSeriesItem();
+    if (!item) return;
+    const current = itemWatchedMap(item);
+    const markedHere = (current[String(season.number)] || []).length;
+    const allWatched = season.episodeCount > 0
+      && markedHere >= season.episodeCount;
+    const map = setSeasonInMap(
+      current, season.number, season.episodeCount, !allWatched);
+    // Temporada inteira de uma vez: bloco, nunca "Hoje".
+    const ok = await applyWatchedMap(item, map, "bulk", detailState.detail);
+    if (ok && !allWatched) {
+      showToast(
+        `✓ ${season.name} marcada como assistida. Como foi de uma vez, `
+        + "não conta no “Hoje” — informe as datas em “+ mais informações” "
+        + "para distribuir o tempo.");
+    } else if (ok) {
+      showToast(`${season.name} desmarcada.`);
+    }
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao marcar temporada", error);
+    showToast("Não consegui marcar agora. Verifique sua internet e tente de novo.");
+  } finally {
+    seasonMarkBusy = false;
+    renderDetailSeasons();
+  }
+}
+
+function renderDetailSeasons() {
+  const box = document.getElementById("detalhes-temporadas");
+  if (!box || !detailState || detailState.mediaType.id !== "series") return;
+  const detail = detailState.detail;
+  if (!detail?.seasons?.length) return;
+  const item = detailSeriesItem();
+  const map = item ? itemWatchedMap(item) : {};
+  const preSql = watchedEpisodesColumnAvailable === false;
+
+  box.replaceChildren();
+  const title = document.createElement("h3");
+  title.className = "detail__subtitle";
+  title.textContent = "Temporadas";
+  box.appendChild(title);
+  const hint = document.createElement("p");
+  hint.className = "detail__source-note";
+  hint.textContent = preSql
+    ? "✦ Marcar episódios por temporada liga depois da atualização do banco (SQL v10). Por enquanto, dá para expandir e ver os episódios."
+    : "Expanda uma temporada para marcar episódio por episódio, ou marque a temporada inteira de uma vez. "
+      + "As temporadas são independentes — viu só a 6ª? Marque só ela. "
+      + "Temporada marcada de uma vez não conta no “Hoje” das Estatísticas.";
+  box.appendChild(hint);
+  if (!item && currentUser() && !preSql) {
+    const note = document.createElement("p");
+    note.className = "detail__source-note";
+    note.textContent = "Marcar um episódio ou temporada adiciona a série à sua lista como Assistindo.";
+    box.appendChild(note);
+  }
+
+  detail.seasons.forEach((season) => {
+    const key = `${detailState.snapshot.externalId}:${season.number}`;
+    const markedHere = (map[String(season.number)] || []).length;
+    const allWatched = season.episodeCount > 0
+      && markedHere >= season.episodeCount;
+    const block = document.createElement("div");
+    block.className = "season-block";
+    if (expandedSeasons.has(key)) block.classList.add("is-open");
+
+    const head = document.createElement("div");
+    head.className = "season-block__head";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "season-block__toggle";
+    toggle.setAttribute("aria-expanded", String(expandedSeasons.has(key)));
+    toggle.setAttribute("aria-label",
+      `${expandedSeasons.has(key) ? "Recolher" : "Expandir"} ${season.name} para ver os episódios`);
+    const chevron = document.createElement("span");
+    chevron.className = "season-block__chevron";
+    chevron.textContent = "›";
+    chevron.setAttribute("aria-hidden", "true");
+    const name = document.createElement("span");
+    name.className = "season-block__name";
+    name.textContent = season.name
+      + (season.airDate ? ` · ${season.airDate.slice(0, 4)}` : "");
+    const meta = document.createElement("span");
+    meta.className = "season-block__meta";
+    meta.textContent = markedHere
+      ? `${markedHere}/${season.episodeCount} eps`
+      : `${season.episodeCount} ${season.episodeCount === 1 ? "episódio" : "episódios"}`;
+    toggle.append(chevron, name, meta);
+    toggle.addEventListener("click", () => {
+      if (expandedSeasons.has(key)) expandedSeasons.delete(key);
+      else expandedSeasons.add(key);
+      renderDetailSeasons();
+    });
+
+    const mark = document.createElement("button");
+    mark.type = "button";
+    mark.className = `season-block__mark${allWatched ? " is-done" : ""}`;
+    mark.textContent = allWatched ? "✓ Assistida" : "Marcar temporada";
+    mark.disabled = preSql || !season.episodeCount;
+    mark.setAttribute("aria-label", allWatched
+      ? `Desmarcar a ${season.name} inteira`
+      : `Marcar a ${season.name} inteira como assistida`);
+    mark.addEventListener("click", () => markWholeSeason(season));
+    head.append(toggle, mark);
+    block.appendChild(head);
+
+    if (season.episodeCount > 0 && markedHere > 0) {
+      const bar = document.createElement("div");
+      bar.className = "season-block__bar";
+      bar.setAttribute("aria-hidden", "true");
+      const fill = document.createElement("span");
+      fill.style.width =
+        `${Math.min(100, Math.round((markedHere / season.episodeCount) * 100))}%`;
+      bar.appendChild(fill);
+      block.appendChild(bar);
+    }
+
+    if (expandedSeasons.has(key)) {
+      const list = document.createElement("ul");
+      list.className = "season-episodes";
+      const loading = document.createElement("li");
+      loading.className = "season-episodes__note";
+      loading.textContent = "Buscando os episódios…";
+      list.appendChild(loading);
+      block.appendChild(list);
+      fetchSeasonEpisodes(detailState.snapshot.externalId, season.number)
+        .then((episodes) => {
+          if (!list.isConnected) return;
+          list.replaceChildren();
+          if (!episodes.length) {
+            const note = document.createElement("li");
+            note.className = "season-episodes__note";
+            note.textContent =
+              "A TMDB ainda não listou os episódios desta temporada.";
+            list.appendChild(note);
+            return;
+          }
+          const markedSet = new Set(map[String(season.number)] || []);
+          episodes
+            .filter((episode) => !season.episodeCount
+              || episode.number <= season.episodeCount)
+            .forEach((episode) => {
+            const li = document.createElement("li");
+            const button = document.createElement("button");
+            button.type = "button";
+            const watched = markedSet.has(episode.number);
+            button.className = `season-episode${watched ? " is-watched" : ""}`;
+            button.disabled = preSql;
+            button.setAttribute("aria-pressed", String(watched));
+            button.setAttribute("aria-label",
+              `${watched ? "Desmarcar" : "Marcar como assistido"}: `
+              + `temporada ${season.number}, episódio ${episode.number}, ${episode.name}`);
+            const check = document.createElement("span");
+            check.className = "season-episode__check";
+            check.textContent = "✓";
+            check.setAttribute("aria-hidden", "true");
+            const texts = document.createElement("span");
+            texts.className = "season-episode__texts";
+            const epName = document.createElement("span");
+            epName.className = "season-episode__name";
+            epName.textContent = `${episode.number}. ${episode.name}`;
+            texts.appendChild(epName);
+            const parts = [];
+            if (episode.runtime) parts.push(`${episode.runtime} min`);
+            if (episode.airDate) parts.push(formatDate(episode.airDate));
+            if (parts.length) {
+              const epMeta = document.createElement("span");
+              epMeta.className = "season-episode__meta";
+              epMeta.textContent = parts.join(" · ");
+              texts.appendChild(epMeta);
+            }
+            button.append(check, texts);
+            button.addEventListener("click", () =>
+              markSeasonEpisode(season.number, episode.number));
+            li.appendChild(button);
+            list.appendChild(li);
+          });
+        })
+        .catch(() => {
+          if (!list.isConnected) return;
+          list.replaceChildren();
+          const note = document.createElement("li");
+          note.className = "season-episodes__note";
+          note.textContent =
+            "Não consegui buscar os episódios agora. Recolha e expanda de novo para tentar outra vez.";
+          list.appendChild(note);
+          seasonEpisodesCache.delete(key);
+        });
+    }
+    box.appendChild(block);
+  });
+
+  if (detail.hasSpecials) {
+    const note = document.createElement("p");
+    note.className = "detail__source-note";
+    note.textContent =
+      "Episódios especiais não entram no progresso nem no tempo assistido.";
+    box.appendChild(note);
+  }
+}
+
+
 /* ---------- Início ---------- */
 let initDone = false;
 
@@ -10537,6 +11635,7 @@ function init() {
   setupCatalog();
   setupRatings();
   setupFriends();
+  setupFavorites();
   setupPresence();
   setupPwa();
   setupRouter();
