@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#070b1f">
   <title>ANIMSTAR — animes, séries e filmes</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%AD%90%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=20">
 </head>
 <body data-media-type="anime">
   <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
@@ -39,7 +39,11 @@
       <img class="sky-photo sky-photo--jawa" data-src="fundo/jawa.webp" alt="" decoding="async" fetchpriority="low">
       <img class="sky-photo sky-photo--rocky-boxe" data-src="fundo/rocky-boxe.webp" alt="" decoding="async" fetchpriority="low">
       <img class="sky-photo sky-photo--rocky-aquarela" data-src="fundo/rocky-aquarela.webp" alt="" decoding="async" fetchpriority="low">
+    </div>
   </div>
+  <!-- ATENÇÃO (v20): o fechamento acima encerra o .sky. Na v19 faltava
+       um fechamento aqui e a página inteira virava filha do .sky
+       (pointer-events: none) — nada era clicável. Não remover. -->
 
   <header class="topbar">
     <button type="button" class="menu-btn" id="menu-btn" aria-label="Abrir menu"
@@ -621,6 +625,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=20"></script>
 </body>
 </html>

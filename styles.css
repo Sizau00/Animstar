@@ -74,6 +74,15 @@ body {
 
 /* ---------- Céu: nebulosas + estrelas ---------- */
 .sky { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none !important; }
+/* v20 — blindagem do fundo decorativo: nenhum filho do .sky pode
+   capturar clique, e o conteúdo fica sempre acima e clicável,
+   mesmo se um dia o HTML do fundo voltar a ficar mal fechado
+   (foi o bug da v19: faltou um </div> e a página inteira caiu
+   dentro do .sky, virando uma "imagem estática"). */
+.sky, .sky * { pointer-events: none !important; }
+body > header, body > main, body > footer { position: relative; z-index: 1; }
+.topbar, main, footer, .drawer, .drawer-backdrop,
+.modal-backdrop, .help-fab, .toast { pointer-events: auto; }
 .nebula { position: absolute; border-radius: 50%; filter: blur(70px); opacity: 0.55; }
 .nebula--violet {
   width: 55vmax; height: 55vmax; right: -18vmax; top: -22vmax;
