@@ -272,8 +272,15 @@ function syncMediaTypeUI() {
   if (eyebrow) eyebrow.textContent = type.eyebrow;
   const subtitle = document.getElementById("hero-subtitle");
   if (subtitle) subtitle.textContent = type.subtitle;
-  // Fundo animado acompanha a aba aberta (v17, item 43).
+  // Fundo animado acompanha a aba aberta (v17, item 43; imagens
+  // do Sizau na v19). Só as imagens da aba aberta são carregadas.
   document.body.dataset.mediaType = type.id;
+  document
+    .querySelectorAll(`.sky-scene--${type.id} img[data-src]`)
+    .forEach((img) => {
+      img.src = img.dataset.src;
+      img.removeAttribute("data-src");
+    });
   const surpriseHint = document.getElementById("surprise-hint");
   if (surpriseHint) {
     surpriseHint.textContent =

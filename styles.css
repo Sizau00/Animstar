@@ -1286,69 +1286,68 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 1rem 3rem; }
 .public-list__meta { color: var(--muted); font-size: 0.88rem; white-space: nowrap; }
 .field select.list-select { width: 100%; }
 
-/* ---------- v17: sorteio, fundo animado, nível, likes ---------- */
+/* ---------- v17: sorteio, nível, likes (fundo: v19) ---------- */
 
-/* Fundo animado por aba: arte SVG original atrás de tudo.
+/* Fundo animado por aba (v19): imagens enviadas pelo Sizau,
+   recortadas com transparência (fundo/*.webp), atrás de tudo.
    pointer-events:none em toda a camada (.sky já garante) e
-   opacidade baixa para nunca brigar com a leitura. */
+   opacidade moderada para nunca brigar com a leitura. */
 .sky-scene { position: absolute; inset: 0; display: none; pointer-events: none !important; }
 body[data-media-type="anime"] .sky-scene--anime,
 body[data-media-type="series"] .sky-scene--series,
 body[data-media-type="movie"] .sky-scene--movie { display: block; }
-.sky-art {
+.sky-photo {
   position: absolute; pointer-events: none !important; user-select: none;
+  height: auto;
   filter: drop-shadow(0 10px 24px rgba(2, 4, 18, 0.45));
   will-change: transform;
 }
-.sky-art--rocket {
-  width: clamp(170px, 27vw, 320px); top: 12vh; left: 0; opacity: 0.92;
-  animation: sky-rocket-cross 42s linear infinite;
+/* Animes: 3 Zoros + 2 Laikas */
+.sky-photo--zoro-bandana {
+  width: clamp(104px, 15vw, 168px); top: 9vh; left: 0; opacity: 0.92;
+  animation: sky-cross 48s linear infinite;
 }
-.sky-art--laika {
-  width: clamp(104px, 15vw, 176px); top: 23vh; right: 3vw; opacity: 0.9;
-  animation: sky-float 7s ease-in-out infinite;
-}
-.sky-art--tv {
-  width: clamp(132px, 20vw, 232px); left: 2.5vw; bottom: 14vh; opacity: 0.88;
+.sky-photo--zoro-sentado {
+  width: clamp(118px, 16vw, 188px); left: 1.5vw; bottom: 7vh; opacity: 0.88;
   animation: sky-float 8s ease-in-out infinite;
 }
-.sky-art--popcorn {
-  width: clamp(78px, 11vw, 128px); right: 4vw; top: 20vh; opacity: 0.8;
-  animation: sky-float 6.5s ease-in-out infinite reverse;
+.sky-photo--zoro-cruzados {
+  width: clamp(84px, 11vw, 132px); right: 2vw; top: 13vh; opacity: 0.85;
+  animation: sky-float 7s ease-in-out infinite reverse;
 }
-.sky-art--rocky {
-  width: clamp(156px, 23vw, 262px); right: 2.5vw; bottom: 11vh; opacity: 0.92;
+.sky-photo--laika-pixel {
+  width: clamp(118px, 16vw, 186px); right: 3vw; top: 42vh; opacity: 0.9;
+  image-rendering: pixelated;
+  animation: sky-float 6.5s ease-in-out infinite;
+}
+.sky-photo--laika-bolha {
+  width: clamp(104px, 14vw, 164px); right: 2vw; bottom: 6vh; opacity: 0.82;
+  border-radius: 50%;
+  animation: sky-float 9s ease-in-out infinite reverse;
+}
+/* Séries: Walter White + gatinho cowboy */
+.sky-photo--walter {
+  width: clamp(112px, 15vw, 176px); left: 2.5vw; bottom: 10vh; opacity: 0.9;
+  animation: sky-float 8s ease-in-out infinite;
+}
+.sky-photo--gato {
+  width: clamp(132px, 18vw, 212px); right: 3vw; top: 16vh; opacity: 0.9;
+  animation: sky-float 7s ease-in-out infinite reverse;
+}
+/* Filmes: Jawa + 2 Rockys */
+.sky-photo--jawa {
+  width: clamp(104px, 14vw, 168px); left: 2.5vw; bottom: 9vh; opacity: 0.9;
+  animation: sky-float 8.5s ease-in-out infinite;
+}
+.sky-photo--rocky-boxe {
+  width: clamp(132px, 18vw, 208px); right: 2.5vw; top: 13vh; opacity: 0.92;
+  animation: sky-float 7.5s ease-in-out infinite reverse;
+}
+.sky-photo--rocky-aquarela {
+  width: clamp(140px, 19vw, 224px); right: 2vw; bottom: 7vh; opacity: 0.88;
   animation: sky-float 9s ease-in-out infinite;
 }
-.sky-art--reel {
-  width: clamp(82px, 12vw, 140px); left: 3.5vw; top: 18vh; opacity: 0.72;
-  animation: sky-spin-slow 26s linear infinite;
-}
-.rocket-flame { transform-origin: 74px 132px; animation: sky-flame .55s ease-in-out infinite alternate; }
-.rocket-rider { animation: sky-bob 2.8s ease-in-out infinite; }
-/* Detalhes vivos dos desenhos refeitos (v18) */
-.zoro-arm, .laika-tail, .rocky-wave, .tv-arm, .music-note {
-  transform-box: fill-box;
-}
-.zoro-arm { transform-origin: 8% 92%; animation: sky-wave 2.6s ease-in-out infinite; }
-.laika-tail { transform-origin: 4% 88%; animation: sky-wag 1.1s ease-in-out infinite alternate; }
-.rocky-wave { transform-origin: 6% 94%; animation: sky-wave 3.2s ease-in-out infinite; }
-.tv-arm { transform-origin: 8% 96%; animation: sky-wave 2.9s ease-in-out infinite; }
-.music-note { animation: sky-note 3.4s ease-in-out infinite; }
-.music-note--late { animation-delay: 1.6s; }
-@keyframes sky-wave {
-  0%, 100% { transform: rotate(0deg); }
-  50% { transform: rotate(-7deg); }
-}
-@keyframes sky-wag {
-  from { transform: rotate(-6deg); }
-  to { transform: rotate(10deg); }
-}
-@keyframes sky-note {
-  0%, 100% { transform: translateY(0); opacity: .75; }
-  50% { transform: translateY(-9px); opacity: 1; }
-}
-@keyframes sky-rocket-cross {
+@keyframes sky-cross {
   0% { transform: translate3d(-115%, 0, 0) rotate(-2deg); }
   45% { transform: translate3d(42vw, -3.2vh, 0) rotate(1.5deg); }
   100% { transform: translate3d(calc(100vw + 20%), 1.5vh, 0) rotate(-1deg); }
@@ -1357,30 +1356,21 @@ body[data-media-type="movie"] .sky-scene--movie { display: block; }
   0%, 100% { transform: translate3d(0, 0, 0) rotate(-2deg); }
   50% { transform: translate3d(0, -18px, 0) rotate(2.5deg); }
 }
-@keyframes sky-bob {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-4px); }
-}
-@keyframes sky-flame {
-  from { transform: scaleX(.82); opacity: .75; }
-  to { transform: scaleX(1.14); opacity: 1; }
-}
-@keyframes sky-spin-slow {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
 @media (max-width: 640px) {
-  .sky-art--rocket { top: 10vh; opacity: .62; }
-  .sky-art--laika { top: 17vh; right: -18px; opacity: .58; }
-  .sky-art--tv { left: -28px; bottom: 10vh; opacity: .55; }
-  .sky-art--popcorn { right: -14px; top: 15vh; opacity: .55; }
-  .sky-art--rocky { right: -34px; bottom: 8vh; opacity: .6; }
-  .sky-art--reel { left: -24px; top: 14vh; opacity: .5; }
+  .sky-photo--zoro-bandana { top: 8vh; opacity: .6; }
+  .sky-photo--zoro-sentado { left: -34px; bottom: 6vh; opacity: .55; }
+  .sky-photo--zoro-cruzados { right: -16px; top: 12vh; opacity: .55; }
+  .sky-photo--laika-pixel { right: -26px; top: 40vh; opacity: .58; }
+  .sky-photo--laika-bolha { right: -30px; bottom: 5vh; opacity: .5; }
+  .sky-photo--walter { left: -26px; bottom: 8vh; opacity: .58; }
+  .sky-photo--gato { right: -34px; top: 14vh; opacity: .58; }
+  .sky-photo--jawa { left: -24px; bottom: 7vh; opacity: .58; }
+  .sky-photo--rocky-boxe { right: -36px; top: 11vh; opacity: .6; }
+  .sky-photo--rocky-aquarela { right: -44px; bottom: 6vh; opacity: .55; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .sky-art, .rocket-flame, .rocket-rider, .zoro-arm, .laika-tail,
-  .rocky-wave, .tv-arm, .music-note { animation: none !important; }
-  .sky-art--rocket { transform: translate3d(4vw, 0, 0); }
+  .sky-photo { animation: none !important; }
+  .sky-photo--zoro-bandana { transform: translate3d(4vw, 0, 0); }
 }
 
 /* Botão e modal do sorteio */
