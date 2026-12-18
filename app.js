@@ -1490,13 +1490,27 @@ function authErrorMessage(error, mode) {
 let authMode = "login";
 
 function profileDisplayName() {
-  const user = currentUser();
+  // Nunca usa o começo do e-mail como nome (rodada de
+  // segurança v16): o perfil é público e isso expunha um
+  // pedaço do e-mail de quem nunca personalizou a conta.
   return (
     myProfile?.display_name?.trim() ||
     myProfile?.username ||
-    (user?.email || "").split("@")[0] ||
-    "Usuário"
+    "Estrela ANIMSTAR"
   );
+}
+
+/* Dono do site (moderação): marca is_admin no perfil, ligada
+   só pelo painel do Supabase (SQL v8). Antes do SQL v8, o
+   campo não existe e isto é simplesmente false. */
+function isAdmin() {
+  return myProfile?.is_admin === true;
+}
+
+/* Conta nova nasce com @ neutro "estrela_xxxxxx" (SQL v8);
+   o perfil convida a personalizar. */
+function hasNeutralUsername() {
+  return /^estrela_[0-9a-f]{8}$/.test(myProfile?.username || "");
 }
 
 /* Avatar: foto salva ou inicial dourada sobre nebulosa. */
@@ -1904,6 +1918,11 @@ function renderProfile() {
   document.getElementById("perfil-foto-remover").hidden = !previewUrl;
   document.getElementById("perfil-visibilidade").value =
     normalizeListVisibility(myProfile?.list_visibility);
+  if (hasNeutralUsername()) {
+    setProfileMessage(
+      "✦ Sua conta nasceu com um nome temporário para proteger seu e-mail. "
+      + "Escolha seu nome e seu @ aqui embaixo, do seu jeito!", true);
+  }
 
   const all = [...myItems.values()];
   const byType = Object.values(MEDIA_TYPES).map(
@@ -2271,7 +2290,7 @@ async function handleAuthSubmit(event) {
       const next = sessionFromAuthResponse(data);
       if (!next?.user) throw new Error("Resposta inesperada do servidor.");
       saveSession(next);
-      await onSignedIn(`✦ Bem-vindo de volta, ${email.split("@")[0]}!`);
+      await onSignedIn("✦ Bem-vindo de volta ao ANIMSTAR!");
     } else {
       const data = await supabaseFetch("/auth/v1/signup", {
         method: "POST",
@@ -2611,9 +2630,12 @@ async function addSnapshotToList(snapshot, mediaType, status, completion = null)
     media_type: mediaType.id,
     source: mediaType.source,
     external_id: String(snapshot.externalId),
-    title_snapshot: snapshot.title,
+    // Tetos do banco (SQL v8): título cortado em 500 e capa só
+    // se couber — título de verdade nunca chega perto disso.
+    title_snapshot: String(snapshot.title || "").slice(0, 500),
     // Só URL estável vai para o banco; a assinada da Kitsu expira.
-    poster_url: isStableImageUrl(snapshot.poster) ? snapshot.poster : null,
+    poster_url: isStableImageUrl(snapshot.poster)
+      && snapshot.poster.length <= 2000 ? snapshot.poster : null,
     status,
     current_episode:
       mediaType.id === "movie" ? 0
@@ -2635,8 +2657,13 @@ async function addSnapshotToList(snapshot, mediaType, status, completion = null)
       snapshot.episodeDurationMinutes);
     saveDurationCache();
   }
-  if (snapshot.genres?.length) payload.genres = snapshot.genres;
-  if (snapshot.ageRating?.label) payload.age_rating = snapshot.ageRating.label;
+  if (snapshot.genres?.length) {
+    payload.genres = snapshot.genres.slice(0, 30)
+      .map((genre) => String(genre).slice(0, 80));
+  }
+  if (snapshot.ageRating?.label) {
+    payload.age_rating = String(snapshot.ageRating.label).slice(0, 100);
+  }
   if (snapshot.seasonCounts?.length) {
     payload.season_counts = snapshot.seasonCounts;
     seasonCountsCache.set(durationCacheKey(mediaType.source, snapshot.externalId),
@@ -4483,6 +4510,28 @@ async function saveSharedSynopsis(mediaType, externalId, hash, text) {
   }
 }
 
+/* Moderação (SQL v8): o dono apaga uma tradução guardada
+   errada/envenenada; na próxima leitura o site traduz de novo
+   e guarda a versão certa. Também limpa os caches locais. */
+async function deleteSharedSynopsis(mediaType, externalId, hash) {
+  await restFetch(
+    "/rest/v1/synopsis_translations"
+    + `?media_type=eq.${encodeURIComponent(mediaType.id)}`
+    + `&source=eq.${encodeURIComponent(mediaType.source)}`
+    + `&external_id=eq.${encodeURIComponent(externalId)}`
+    + `&language=eq.${encodeURIComponent(SYNOPSIS_TARGET_LANGUAGE)}`
+    + `&original_hash=eq.${encodeURIComponent(hash)}`,
+    { method: "DELETE" }
+  );
+  const key = synopsisCacheKey(mediaType, externalId);
+  synopsisMemoryCache.delete(key);
+  try {
+    const cache = readLocalSynopsisCache();
+    delete cache[key];
+    localStorage.setItem(SYNOPSIS_LOCAL_CACHE_KEY, JSON.stringify(cache));
+  } catch { /* sem localStorage: nada a limpar */ }
+}
+
 /* Ordem: memória da visita → aparelho → compartilhado → API.
    Tradução nova é guardada no aparelho sempre e, se logado,
    também no compartilhado para todo mundo. */
@@ -4552,6 +4601,34 @@ function buildSynopsisSection(info, synopsis, snapshot, mediaType, sourceName = 
   retry.textContent = "Tentar traduzir de novo";
   retry.hidden = true;
   head.append(toggle, retry);
+  if (isAdmin()) {
+    const moderate = document.createElement("button");
+    moderate.type = "button";
+    moderate.className = "btn btn--ghost detail__synopsis-toggle";
+    moderate.textContent = "Apagar tradução guardada (moderação)";
+    moderate.addEventListener("click", async () => {
+      if (!window.confirm(
+        "Apagar a tradução guardada desta sinopse? "
+        + "Na próxima leitura, o site traduz de novo.")) return;
+      moderate.disabled = true;
+      try {
+        await deleteSharedSynopsis(
+          mediaType, snapshot.externalId, synopsisHash(original));
+        translated = null;
+        mode = "error";
+        note.dataset.message =
+          "Tradução guardada apagada (moderação). "
+          + "Toque em “Tentar traduzir de novo” para gerar outra.";
+        paint();
+        showToast("Tradução guardada apagada.");
+      } catch (error) {
+        console.error("ANIMSTAR: falha ao apagar tradução", error);
+        moderate.disabled = false;
+        showToast("Não consegui apagar agora. Confira se o SQL v8 já rodou e se você é admin.");
+      }
+    });
+    head.appendChild(moderate);
+  }
   info.append(head, body, note);
 
   const token = ++synopsisToken;
@@ -5095,13 +5172,18 @@ function createCommentElement(comment, author) {
     li.appendChild(body);
   }
 
-  if (currentUser() && comment.user_id === currentUser().id) {
+  const isOwnComment = currentUser() && comment.user_id === currentUser().id;
+  if (isOwnComment || isAdmin()) {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "comment__delete";
-    remove.textContent = "Apagar meu comentário";
+    remove.textContent = isOwnComment
+      ? "Apagar meu comentário"
+      : "Apagar comentário (moderação)";
     remove.addEventListener("click", async () => {
-      if (!window.confirm("Apagar seu comentário?")) return;
+      if (!window.confirm(isOwnComment
+        ? "Apagar seu comentário?"
+        : "Apagar o comentário desta pessoa? (moderação do dono)")) return;
       remove.disabled = true;
       try {
         await restFetch(`/rest/v1/comments?id=eq.${comment.id}`, { method: "DELETE" });
@@ -5201,7 +5283,9 @@ async function renderComments() {
         console.error("ANIMSTAR: falha ao comentar", error);
         message.textContent = isMissingTableError(error)
           ? "Os comentários estão quase lá: falta rodar a atualização do banco (SQL v2). Tente de novo depois disso."
-          : "Não consegui publicar agora. Verifique sua internet e tente de novo.";
+          : /limite/i.test(error.message || "")
+            ? "Você comentou bastante em pouco tempo. Espere alguns minutos e tente de novo. ✦"
+            : "Não consegui publicar agora. Verifique sua internet e tente de novo.";
         message.hidden = false;
         submit.disabled = false;
         submit.textContent = "Comentar";
@@ -7434,6 +7518,8 @@ async function performFriendAction(action, profile, button) {
       friendshipsAvailable = false;
       showToast("Os amigos estão quase lá: falta rodar a atualização do banco (SQL v7).");
       refreshFriendshipUI();
+    } else if (/limite/i.test(error.message || "")) {
+      showToast("Você enviou muitos pedidos de amizade hoje. Espere até amanhã para pedir de novo. ✦");
     } else if (error.status === 409 || String(error.code) === "23505") {
       await loadFriendships(true).catch(() => {});
       refreshFriendshipUI();
