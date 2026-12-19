@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=26">
+  <link rel="stylesheet" href="styles.css?v=27">
 </head>
 <body data-media-type="anime">
   <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
@@ -98,7 +98,7 @@
       <button type="button" class="drawer__item" data-drawer-route="stats"><span aria-hidden="true">📊</span> Estatísticas</button>
       <button type="button" class="drawer__item" data-drawer-route="profile"><span aria-hidden="true">◉</span> Perfil</button>
       <button type="button" class="drawer__item" data-drawer-route="friends"><span aria-hidden="true">👥</span> Amigos <span class="drawer__badge" id="drawer-friends-badge" hidden></span></button>
-      <button type="button" class="drawer__item" data-drawer-route="calendar"><span aria-hidden="true">📅</span> Calendário de estreias</button>
+      <button type="button" class="drawer__item" data-drawer-route="calendar"><span aria-hidden="true">📅</span> Calendário da semana</button>
       <button type="button" class="drawer__item" data-drawer-route="notifications"><span aria-hidden="true">🔔</span> Notificações <span class="drawer__badge" id="drawer-notifications-badge" hidden></span></button>
       <p class="drawer__section">Conta</p>
       <button type="button" class="drawer__item" data-drawer-route="auth" id="drawer-auth"><span aria-hidden="true">→</span> <span id="drawer-auth-label">Entrar</span></button>
@@ -220,7 +220,6 @@
           <button type="button" class="btn btn--cyan btn--small" id="perfil-bio-salvar">Salvar bio</button>
         </div>
         <div id="perfil-favoritos"></div>
-        <div id="perfil-resenhas"></div>
         <div id="perfil-conquistas"></div>
         <div id="perfil-recentes"></div>
         <div id="perfil-avaliacoes"></div>
@@ -244,20 +243,15 @@
               <input id="perfil-capa-input" type="file" accept="image/*" class="visually-hidden">
               <button type="button" class="btn btn--ghost btn--small" id="perfil-capa-remover" hidden>Remover capa</button>
             </div>
-            <p class="field__hint" id="perfil-capa-hint">Imagem larga de fundo do seu perfil, comprimida no aparelho. Sem capa, fica o fundo espacial padrão.</p>
+            <div class="banner-preview" id="perfil-capa-preview" hidden>
+              <img id="perfil-capa-preview-img" alt="Prévia da capa do perfil">
+            </div>
+            <label class="field banner-position" id="perfil-capa-posicao-field" hidden>
+              <span>Posição da capa (sobe / desce)</span>
+              <input id="perfil-capa-posicao" type="range" min="0" max="100" value="50">
+            </label>
+            <p class="field__hint" id="perfil-capa-hint">Imagem larga de fundo do seu perfil. Você vê a prévia aqui e ajusta a posição antes de salvar; sem capa, fica o fundo espacial padrão.</p>
           </div>
-          <label class="field">
-            <span>Tema de cor do perfil</span>
-            <select id="perfil-tema" class="list-select">
-              <option value="violeta">💜 Violeta espacial (padrão)</option>
-              <option value="dourado">⭐ Dourado</option>
-              <option value="ciano">🩵 Ciano</option>
-              <option value="rosa">🩷 Rosa</option>
-              <option value="verde">💚 Verde</option>
-              <option value="vermelho">❤️ Vermelho</option>
-            </select>
-            <span class="field__hint">A cor de destaque do seu perfil, para combinar com a capa.</span>
-          </label>
           <label class="field">
             <span>Nome de exibição</span>
             <input id="perfil-display-name" type="text" maxlength="50" autocomplete="name"
@@ -345,8 +339,8 @@
     <section class="section" id="calendario" hidden aria-labelledby="calendario-title">
       <button type="button" class="btn btn--ghost detail__back" id="calendario-voltar">← Voltar</button>
       <div class="section__head">
-        <h2 class="section__title" id="calendario-title">📅 Calendário de estreias</h2>
-        <p class="section__season">dos títulos em Quero ver e Assistindo</p>
+        <h2 class="section__title" id="calendario-title">📅 Calendário da semana</h2>
+        <p class="section__season">episódios novos dos títulos da sua lista, dia a dia</p>
       </div>
       <div id="calendario-conteudo"></div>
     </section>
@@ -540,6 +534,14 @@
 
     <!-- Ranking de tempo assistido (v22, item 57): top 5 de quem
          escolheu aparecer, visível em todas as abas da home. -->
+<section class="section" id="ranking" hidden aria-labelledby="ranking-title">
+      <div class="section__head">
+        <h2 class="section__title" id="ranking-title">🏆 Ranking ANIMSTAR</h2>
+        <p class="section__season">top 5 em tempo assistido</p>
+      </div>
+      <div id="ranking-conteudo"></div>
+    </section>
+
     <section class="section" id="pra-voce" hidden aria-labelledby="pra-voce-title">
       <div class="section__head">
         <h2 class="section__title" id="pra-voce-title">✨ Pra você</h2>
@@ -549,13 +551,6 @@
       <ul class="grid" id="pra-voce-grid"></ul>
     </section>
 
-    <section class="section" id="ranking" hidden aria-labelledby="ranking-title">
-      <div class="section__head">
-        <h2 class="section__title" id="ranking-title">🏆 Ranking ANIMSTAR</h2>
-        <p class="section__season">top 5 em tempo assistido</p>
-      </div>
-      <div id="ranking-conteudo"></div>
-    </section>
 
     <div id="home-sections">
       <section class="section" id="temporada" aria-labelledby="temporada-title">
@@ -639,7 +634,7 @@
     <button type="button" class="btn btn--amber btn--small install-app" id="install-app" hidden>📲 Instalar aplicativo</button>
     <p><strong>ANIMSTAR</strong> — feito para fãs de animes, séries e filmes, estrela por estrela. ✦</p>
     <p class="footer__small">
-      Dados e capas de animes: <a href="https://kitsu.io" target="_blank" rel="noopener noreferrer">Kitsu</a>.
+      Dados e capas de animes: <a href="https://kitsu.io" target="_blank" rel="noopener noreferrer">Kitsu</a>. Notas e horários de exibição dos animes: <a href="https://myanimelist.net" target="_blank" rel="noopener noreferrer">MyAnimeList</a>.
       Sinopses de animes traduzidas automaticamente para português (MyMemory).
       Contas e listas pessoais guardadas com segurança no Supabase.
     </p>
@@ -808,6 +803,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=26"></script>
+  <script src="app.js?v=27"></script>
 </body>
 </html>

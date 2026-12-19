@@ -1,4 +1,4 @@
-/* Service worker do ANIMSTAR (v26 — social unificado, notificações, resenhas e mais;
+/* Service worker do ANIMSTAR (v27 — calendário da semana, MAL, sem resenhas/tema;
  * Calçada da Fama e perfil social).
  *
  * Guarda SÓ a casca do site (página, CSS, JS, ícones e imagens
@@ -13,12 +13,12 @@
  * uma versão nova do site, troque o número em CACHE_NAME. */
 "use strict";
 
-const CACHE_NAME = "animstar-v26";
+const CACHE_NAME = "animstar-v27";
 const SHELL = [
   "./",
   "index.html",
-  "styles.css?v=26",
-  "app.js?v=26",
+  "styles.css?v=27",
+  "app.js?v=27",
   "manifest.webmanifest",
   "icons/icon-192.png",
   "icons/icon-512.png",

@@ -35,6 +35,21 @@ const TMDB_CONFIG = {
   language: "pt-BR",
 };
 
+/* MyAnimeList (v27, itens 96/97/102): nota dos animes e
+   dia/horário de exibição vêm da API OFICIAL do MAL.
+   Para ligar: o Sizau cria um app gratuito em
+   myanimelist.net/apiconfig e cola aqui o Client ID dele
+   (é chave pública de cliente, feita para ficar no código,
+   como a publishable do Supabase — NUNCA o Client Secret).
+   Sem Client ID, o site degrada honestamente: nota da Kitsu
+   indicada como Kitsu e calendário sem dia/horário de anime.
+   Nada de Jikan (raspagem) nem AniList (termos proíbem
+   tracker concorrente). */
+const MAL_CONFIG = {
+  clientId: "", // ← colar aqui o Client ID do MyAnimeList
+  api: "https://api.myanimelist.net/v2",
+};
+
 /* Status da lista pessoal (iguais aos do banco de dados). */
 const STATUS_LABELS = {
   watching: "Assistindo",
@@ -389,6 +404,22 @@ function isHiddenFromTmdbVitrine(entry) {
 function filterTmdbVitrine(entries) {
   return (entries || []).filter((entry) => !isHiddenFromTmdbVitrine(entry));
 }
+/* v27 item 100: anime é anime. Animação japonesa (gênero 16
+   + idioma original japonês na TMDB) não aparece nas listas
+   de Séries/Filmes — ela mora na aba Animes, sem duplicar a
+   mesma obra em duas categorias. Animação estilo anime de
+   outro idioma (ex.: Cyberpunk: Edgerunners) continua em
+   Animes pela Kitsu; ao tentar adicionar animação pela TMDB,
+   o site avisa e oferece buscar em Animes. Itens já salvos
+   como série/filme não são apagados nem mexidos. */
+function isJapaneseAnimation(entry) {
+  return Boolean(entry)
+    && (entry.genre_ids || []).includes(16)
+    && String(entry.original_language || "").toLowerCase() === "ja";
+}
+function filterJapaneseAnimation(entries) {
+  return (entries || []).filter((entry) => !isJapaneseAnimation(entry));
+}
 // TMDB_VITRINE_PURE_END
 
 /* Lista da TMDB (em alta, populares, busca): só os primeiros
@@ -407,7 +438,7 @@ async function fetchTmdbItems({ endpoint, query = null, region = null, limit = 1
     if (page) params.page = String(page);
     const json = await tmdbFetch(endpoint, params);
     const results = Array.isArray(json.results) ? json.results : [];
-    return results.slice(0, limit);
+    return filterJapaneseAnimation(results).slice(0, limit);
   }
 
   const collected = [];
@@ -418,7 +449,7 @@ async function fetchTmdbItems({ endpoint, query = null, region = null, limit = 1
     const json = await tmdbFetch(endpoint, { ...baseParams, page: String(pageNum) });
     const results = Array.isArray(json.results) ? json.results : [];
     if (!results.length) break;
-    for (const entry of filterTmdbVitrine(results)) {
+    for (const entry of filterJapaneseAnimation(filterTmdbVitrine(results))) {
       const key = String(entry.id);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -453,6 +484,162 @@ function formatRating(averageRating) {
     minimumFractionDigits: 1,
     maximumFractionDigits: 1,
   });
+}
+
+
+/* ============================================================
+   v27 — MyAnimeList oficial (itens 96/97/102)
+   Correspondência Kitsu ↔ MAL pelo mapeamento oficial da
+   própria Kitsu (anime/{id}/mappings, externalSite
+   "myanimelist/anime") — nada de adivinhar pelo nome.
+   Sem Client ID: tudo devolve null e a tela indica a fonte
+   reserva (Kitsu) honestamente. Cache no aparelho: 1 dia.
+   ============================================================ */
+// MAL_PURE_START
+const MAL_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday",
+  "friday", "saturday", "sunday"];
+const MAL_WEEKDAYS_PT = ["segunda-feira", "terça-feira", "quarta-feira",
+  "quinta-feira", "sexta-feira", "sábado", "domingo"];
+/* Broadcast do MAL vem em horário do Japão (JST, UTC+9).
+   Brasília é UTC-3 (sem horário de verão desde 2019):
+   diferença de 12 horas. Ex.: segunda 23:00 JST = segunda
+   11:00 em Brasília; terça 01:30 JST = segunda 13:30. */
+function malBroadcastToBrasilia(broadcast) {
+  const dayIndex = MAL_WEEKDAYS.indexOf(
+    String(broadcast?.day_of_the_week || "").toLowerCase());
+  const match = /^(\d{1,2}):(\d{2})/.exec(String(broadcast?.start_time || ""));
+  if (dayIndex < 0 || !match) return null;
+  let minutes = Number(match[1]) * 60 + Number(match[2]) - 12 * 60;
+  let day = dayIndex;
+  while (minutes < 0) { minutes += 24 * 60; day = (day + 6) % 7; }
+  while (minutes >= 24 * 60) { minutes -= 24 * 60; day = (day + 1) % 7; }
+  const hh = String(Math.floor(minutes / 60)).padStart(2, "0");
+  const mm = String(minutes % 60).padStart(2, "0");
+  return { weekday: day, time: `${hh}:${mm}`,
+    label: `${MAL_WEEKDAYS_PT[day]} às ${hh}:${mm}` };
+}
+function malMeanLabel(mean) {
+  const value = Number(mean);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return value.toLocaleString("pt-BR",
+    { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+// MAL_PURE_END
+
+const MAL_CACHE_KEY = "animstar.mal.v1";
+let malCache = null;
+function loadMalCache() {
+  if (malCache) return malCache;
+  try {
+    malCache = JSON.parse(localStorage.getItem(MAL_CACHE_KEY) || "{}") || {};
+  } catch { malCache = {}; }
+  return malCache;
+}
+function saveMalCache() {
+  try {
+    const entries = Object.entries(loadMalCache())
+      .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 300);
+    malCache = Object.fromEntries(entries);
+    localStorage.setItem(MAL_CACHE_KEY, JSON.stringify(malCache));
+  } catch { /* sem localStorage: cache só nesta visita */ }
+}
+const malInFlight = new Map();
+async function fetchMalAnime(kitsuId) {
+  if (!MAL_CONFIG.clientId) return null;
+  const key = String(kitsuId);
+  const cached = loadMalCache()[key];
+  if (cached && Date.now() - (cached.at || 0) < 24 * 60 * 60 * 1000) {
+    return cached.data || null;
+  }
+  if (malInFlight.has(key)) return malInFlight.get(key);
+  const job = (async () => {
+    try {
+      const mapResponse = await fetch(
+        `https://kitsu.io/api/edge/anime/${encodeURIComponent(key)}/mappings`,
+        { headers: { Accept: "application/vnd.api+json" } });
+      if (!mapResponse.ok) throw new Error(`Kitsu mappings ${mapResponse.status}`);
+      const mapJson = await mapResponse.json();
+      const mapping = (mapJson.data || []).find((row) =>
+        row?.attributes?.externalSite === "myanimelist/anime");
+      const malId = mapping?.attributes?.externalId;
+      if (!malId) {
+        loadMalCache()[key] = { at: Date.now(), data: null };
+        saveMalCache();
+        return null;
+      }
+      const response = await fetch(
+        `${MAL_CONFIG.api}/anime/${encodeURIComponent(malId)}`
+        + "?fields=mean,broadcast,status,start_date,num_episodes,title",
+        { headers: { "X-MAL-CLIENT-ID": MAL_CONFIG.clientId } });
+      if (!response.ok) throw new Error(`MAL respondeu ${response.status}`);
+      const data = await response.json();
+      const result = {
+        malId: String(malId),
+        mean: Number(data.mean) > 0 ? Number(data.mean) : null,
+        broadcast: malBroadcastToBrasilia(data.broadcast),
+        status: data.status || null,
+        startDate: data.start_date || null,
+        numEpisodes: data.num_episodes || null,
+      };
+      loadMalCache()[key] = { at: Date.now(), data: result };
+      saveMalCache();
+      return result;
+    } catch {
+      return null; // sem nota inventada: a tela usa a reserva indicada
+    } finally {
+      malInFlight.delete(key);
+    }
+  })();
+  malInFlight.set(key, job);
+  return job;
+}
+
+/* Nota do MAL no card, sob demanda quando ele aparece na tela
+   (mesma fila educada do selo de classificação). Sem Client ID
+   ou sem correspondência, fica a nota da Kitsu, indicada. */
+const malRatingQueue = [];
+let malRatingActive = 0;
+function pumpMalRatingQueue() {
+  while (malRatingActive < 3 && malRatingQueue.length) {
+    const job = malRatingQueue.shift();
+    malRatingActive += 1;
+    job().catch(() => {}).finally(() => {
+      malRatingActive -= 1;
+      pumpMalRatingQueue();
+    });
+  }
+}
+const malRatingObserver = typeof IntersectionObserver !== "undefined"
+  ? new IntersectionObserver((records) => {
+      records.forEach((record) => {
+        if (!record.isIntersecting) return;
+        malRatingObserver.unobserve(record.target);
+        const job = record.target._malRatingJob;
+        if (job) { malRatingQueue.push(job); pumpMalRatingQueue(); }
+      });
+    }, { rootMargin: "200px" })
+  : null;
+function lazyMalRating(ratingEl, sourceEl, kitsuId) {
+  if (!MAL_CONFIG.clientId || !ratingEl) return;
+  const job = async () => {
+    if (!ratingEl.isConnected) {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      if (!ratingEl.isConnected) return;
+    }
+    const mal = await fetchMalAnime(kitsuId);
+    const label = malMeanLabel(mal?.mean);
+    if (!label || !ratingEl.isConnected) return;
+    ratingEl.textContent = `★ ${label}`;
+    ratingEl.setAttribute("aria-label", `Nota ${label} de 10 no MyAnimeList`);
+    if (sourceEl) sourceEl.textContent = "MAL";
+  };
+  if (malRatingObserver) {
+    ratingEl._malRatingJob = job;
+    malRatingObserver.observe(ratingEl);
+  } else {
+    malRatingQueue.push(job);
+    pumpMalRatingQueue();
+  }
 }
 
 function formatDate(startDate) {
@@ -1353,14 +1540,18 @@ function isStableImageUrl(url) {
   return Boolean(url) && !url.includes("X-Amz-");
 }
 
-function posterCandidatesFromAttrs(attrs) {
+function posterCandidatesFromAttrs(attrs, { largeFirst = false } = {}) {
   const poster = attrs?.posterImage || {};
   const cover = attrs?.coverImage || {};
-  const urls = [
-    poster.medium, poster.small, poster.large, poster.tiny, poster.original,
-    cover.large, cover.small, cover.tiny, cover.original,
-  ].filter(Boolean);
-  return [...new Set(urls)];
+  // Capa grande (detalhes): pôster maior primeiro, capa larga
+  // (coverImage) só como último recurso — ela é paisagem e
+  // cortava/esticava na página do título (v27 item 98).
+  const urls = largeFirst
+    ? [poster.large, poster.original, poster.medium, poster.small,
+       poster.tiny, cover.large, cover.small, cover.original]
+    : [poster.medium, poster.small, poster.large, poster.tiny, poster.original,
+       cover.large, cover.small, cover.tiny, cover.original];
+  return [...new Set(urls.filter(Boolean))];
 }
 
 function generatedCover(title) {
@@ -1517,17 +1708,40 @@ function lazyAgeBadge(wrap, snapshot, mediaType) {
   }
 }
 
-function createPosterWrap({ title, candidates = [], onOpen = null, large = false, ageRating = null }) {
+function createPosterWrap({ title, candidates = [], onOpen = null, large = false, ageRating = null, refreshCandidates = null }) {
   const wrap = document.createElement("div");
   wrap.className = large ? "card__poster-wrap detail__poster-wrap" : "card__poster-wrap";
-  const urls = [...new Set((candidates || []).filter(Boolean))];
+  let urls = [...new Set((candidates || []).filter(Boolean))];
   let index = 0;
+  let refreshed = false;
 
   function showGenerated() {
     wrap.replaceChildren(generatedCover(title));
   }
   function tryNext() {
     if (index >= urls.length) {
+      // v27 item 99: URL assinada da Kitsu expira (~15 min) —
+      // antes de desistir, busca capas frescas uma vez.
+      if (refreshCandidates && !refreshed) {
+        refreshed = true;
+        Promise.resolve(refreshCandidates()).then((fresh) => {
+          const freshUrls = [...new Set((fresh || []).filter(Boolean))]
+            .filter((url) => !urls.includes(url));
+          if (freshUrls.length && wrap.isConnected !== false) {
+            urls = freshUrls;
+            index = 0;
+            tryNext();
+            if (ageRating?.label) attachAgeBadge(wrap, ageRating);
+          } else {
+            showGenerated();
+            if (ageRating?.label) attachAgeBadge(wrap, ageRating);
+          }
+        }).catch(() => {
+          showGenerated();
+          if (ageRating?.label) attachAgeBadge(wrap, ageRating);
+        });
+        return;
+      }
       showGenerated();
       return;
     }
@@ -1535,6 +1749,16 @@ function createPosterWrap({ title, candidates = [], onOpen = null, large = false
     img.className = "card__poster";
     img.alt = `Capa de ${title}`;
     img.loading = large ? "eager" : "lazy";
+    img.decoding = "async";
+    img.referrerPolicy = "no-referrer";
+    img.addEventListener("load", () => {
+      // Imagem "quebrada" de 1px conta como falha: tenta a próxima.
+      if (img.naturalWidth <= 1) {
+        index += 1;
+        tryNext();
+        if (ageRating?.label) attachAgeBadge(wrap, ageRating);
+      }
+    }, { once: true });
     img.addEventListener("error", () => {
       index += 1;
       tryNext();
@@ -1878,12 +2102,11 @@ function setProfileMessage(text, isOk = false) {
 
 let pendingAvatarDataUrl = undefined; // undefined = não mexeu; null = remover; string = nova foto
 let pendingBannerDataUrl = undefined;
-const PROFILE_THEMES = { violeta: "#8b5cf6", dourado: "#fbbf24", ciano: "#22d3ee", rosa: "#f472b6", verde: "#34d399", vermelho: "#f87171" };
-function applyProfileTheme(card, profile) {
-  if (!card) return;
-  const color = PROFILE_THEMES[profile?.theme_color] || PROFILE_THEMES.violeta;
-  card.style.setProperty("--profile-accent", color);
-}
+let pendingBannerFile = null; // arquivo escolhido, p/ reajustar a posição (v27 item 95)
+let pendingBannerPosition = 50; // 0 = topo da imagem, 100 = base
+/* v27 (item 101): tema de cor do perfil removido a pedido do
+   Sizau — tudo no padrão espacial para todo mundo. A coluna
+   theme_color antiga é ignorada aqui e limpa pelo SQL v15. */
 function paintProfileBanner(el, url) {
   if (!el) return;
   el.replaceChildren();
@@ -2110,16 +2333,10 @@ async function renderProfileExtras() {
     const normalized = normalizedMyItems(activities || []);
     if (achievementsBox) {
       achievementsBox.replaceChildren(buildAchievementsBox(
-        achievementStatsFromItems([...myItems.values()], activities || null),
+        achievementStatsFromItems([...myItems.values()], activities || null, myProfile?.created_at || currentUser()?.created_at),
         { own: true }));
     }
     recentBox.replaceChildren(buildRecentBox(normalized));
-    const reviewsBox = document.getElementById("perfil-resenhas");
-    if (reviewsBox && currentUser()) {
-      buildProfileReviewsBox(currentUser().id, true).then((box) => {
-        if (token === profileExtrasToken) reviewsBox.replaceChildren(box);
-      }).catch(() => {});
-    }
     ratingsBox.replaceChildren(buildRatingAveragesBox(normalized));
     genresBox.replaceChildren(buildTopGenresBox(normalized, { limit: 3 }));
   };
@@ -2238,6 +2455,8 @@ function renderProfile() {
   profileNameEl.textContent = profileDisplayName();
   const ownLevel = myLevelInfo();
   if (ownLevel) profileNameEl.appendChild(createLevelEmoji(user.id, ownLevel));
+  const ownSeal = accountAnniversarySeal(myProfile?.created_at || user.created_at);
+  if (ownSeal) profileNameEl.appendChild(ownSeal);
   document.getElementById("perfil-username-exibicao").textContent =
     `@${myProfile?.username || "—"}`;
   document.getElementById("perfil-email").textContent = user.email || "";
@@ -2251,16 +2470,19 @@ function renderProfile() {
   document.getElementById("perfil-foto-remover").hidden = !previewUrl;
   const bannerUrl = pendingBannerDataUrl === undefined ? myProfile?.banner_url : pendingBannerDataUrl;
   paintProfileBanner(document.getElementById("perfil-banner"), bannerUrl);
-  applyProfileTheme(document.getElementById("perfil-card"), myProfile);
   document.getElementById("perfil-capa-remover").hidden = !bannerUrl;
+  const bannerPreview = document.getElementById("perfil-capa-preview");
+  if (bannerPreview) {
+    bannerPreview.hidden = !bannerUrl;
+    if (bannerUrl) document.getElementById("perfil-capa-preview-img").src = bannerUrl;
+    document.getElementById("perfil-capa-posicao-field").hidden = !pendingBannerFile;
+    const posInput = document.getElementById("perfil-capa-posicao");
+    if (document.activeElement !== posInput) posInput.value = String(pendingBannerPosition);
+  }
   const bannerReady = Boolean(myProfile && "banner_url" in myProfile);
   document.getElementById("perfil-capa-hint").textContent = bannerReady
-    ? "Imagem larga de fundo do seu perfil, comprimida no aparelho. Sem capa, fica o fundo espacial padrão."
-    : "A capa e o tema de cor ligam depois da atualização do banco (SQL v14).";
-  const themeSelect = document.getElementById("perfil-tema");
-  if (themeSelect && document.activeElement !== themeSelect) {
-    themeSelect.value = PROFILE_THEMES[myProfile?.theme_color] ? myProfile.theme_color : "violeta";
-  }
+    ? "Imagem larga de fundo do seu perfil. Você vê a prévia e ajusta a posição antes de salvar; sem capa, fica o fundo espacial padrão."
+    : "A capa liga depois da atualização do banco (SQL v14).";
   document.getElementById("perfil-visibilidade").value =
     normalizeListVisibility(myProfile?.list_visibility);
   document.getElementById("perfil-ranking").checked =
@@ -2276,7 +2498,7 @@ function renderProfile() {
     ? "Escreva do seu jeito, até 160 caracteres. Aparece no seu perfil público, para todo mundo."
     : "A bio liga depois da atualização do banco (SQL v11 ou v14).";
   if (myProfile?.is_suspended) {
-    setProfileMessage("⏸️ Sua conta está suspensa pela moderação: comentar, resenhar e seguir estão pausados. Sua lista continua sua.", false);
+    setProfileMessage("⏸️ Sua conta está suspensa pela moderação: comentar e seguir estão pausados. Sua lista continua sua.", false);
   }
   renderOwnSocialCounters();
   if (hasNeutralUsername()) {
@@ -2387,6 +2609,8 @@ async function showProfileView({ scroll = true } = {}) {
   if (scroll) document.getElementById("perfil").scrollIntoView({ behavior: "smooth" });
   pendingAvatarDataUrl = undefined;
   pendingBannerDataUrl = undefined;
+  pendingBannerFile = null;
+  pendingBannerPosition = 50;
   setProfileMessage(null);
   renderProfile();
   if (!myItemsLoaded) {
@@ -2438,7 +2662,7 @@ async function compressAvatarFile(file) {
   throw new Error("Não consegui comprimir essa foto o bastante. Tente outra imagem.");
 }
 
-async function compressBannerFile(file) {
+async function compressBannerFile(file, position = 50) {
   if (!file.type.startsWith("image/")) throw new Error("Esse arquivo não é uma imagem. Escolha uma foto JPG ou PNG.");
   if (file.size > 12 * 1024 * 1024) throw new Error("Essa imagem é muito grande (mais de 12 MB). Escolha uma menor.");
   const bitmap = await createImageBitmap(file).catch(() => null);
@@ -2454,7 +2678,8 @@ async function compressBannerFile(file) {
   const ratio = 3; // capa larga 3:1
   let sw = source.width, sh = source.height;
   if (sw / sh > ratio) sw = Math.round(sh * ratio); else sh = Math.round(sw / ratio);
-  const sx = (source.width - sw) / 2, sy = (source.height - sh) / 2;
+  const sx = (source.width - sw) / 2;
+  const sy = Math.round((source.height - sh) * (Math.min(100, Math.max(0, position)) / 100));
   for (const [w, q] of [[1200, 0.8], [1000, 0.74], [800, 0.68], [640, 0.6]]) {
     const canvas = document.createElement("canvas");
     canvas.width = w; canvas.height = Math.round(w / ratio);
@@ -2491,9 +2716,6 @@ async function handleProfileSubmit(event) {
   if (myProfile && "banner_url" in myProfile && pendingBannerDataUrl !== undefined) {
     patch.banner_url = pendingBannerDataUrl;
   }
-  if (myProfile && "theme_color" in myProfile) {
-    patch.theme_color = document.getElementById("perfil-tema").value;
-  }
   const visibility = document.getElementById("perfil-visibilidade").value;
   const visibilityColumnReady = Boolean(myProfile && "list_visibility" in myProfile);
   if (visibilityColumnReady) patch.list_visibility = normalizeListVisibility(visibility);
@@ -2528,6 +2750,7 @@ async function handleProfileSubmit(event) {
     myProfile = rows[0];
     pendingAvatarDataUrl = undefined;
     pendingBannerDataUrl = undefined;
+    pendingBannerFile = null;
     updateAuthUI();
     renderProfile();
     rankingLoaded = false; // opt-in pode ter mudado: recarrega na home
@@ -2578,20 +2801,29 @@ function setupProfile() {
     if (!file) return;
     setProfileMessage(null);
     try {
-      pendingBannerDataUrl = await compressBannerFile(file);
+      pendingBannerFile = file;
+      pendingBannerPosition = 50;
+      pendingBannerDataUrl = await compressBannerFile(file, pendingBannerPosition);
       renderProfile();
-      setProfileMessage("Capa pronta! Toque em “Salvar alterações” para guardar.", true);
+      setProfileMessage("Capa pronta! Confira a prévia, ajuste a posição se quiser e toque em “Salvar alterações”.", true);
     } catch (error) {
       setProfileMessage(error.message || "Não consegui usar essa capa. Tente outra imagem.");
     }
   });
+  document.getElementById("perfil-capa-posicao").addEventListener("input", async (event) => {
+    pendingBannerPosition = Number(event.target.value) || 0;
+    if (!pendingBannerFile) return;
+    try {
+      pendingBannerDataUrl = await compressBannerFile(pendingBannerFile, pendingBannerPosition);
+      paintProfileBanner(document.getElementById("perfil-banner"), pendingBannerDataUrl);
+      document.getElementById("perfil-capa-preview-img").src = pendingBannerDataUrl;
+    } catch { /* mantém a prévia anterior */ }
+  });
   document.getElementById("perfil-capa-remover").addEventListener("click", () => {
     pendingBannerDataUrl = null;
+    pendingBannerFile = null;
     renderProfile();
     setProfileMessage("Capa removida da prévia. Toque em “Salvar alterações” para confirmar.", true);
-  });
-  document.getElementById("perfil-tema").addEventListener("change", (event) => {
-    applyProfileTheme(document.getElementById("perfil-card"), { theme_color: event.target.value });
   });
   document.getElementById("perfil-foto-remover").addEventListener("click", () => {
     pendingAvatarDataUrl = null;
@@ -3093,6 +3325,19 @@ function closeStatusPicker() {
 }
 
 function requestAddToList(snapshot, mediaType) {
+  // v27 item 100: animação pela TMDB avisa antes de duplicar.
+  if (mediaType.source === "tmdb"
+      && (snapshot.genreIds || []).includes(16)
+      && !myItems.has(itemKey(mediaType.id, mediaType.source, snapshot.externalId))) {
+    const goAnime = window.confirm(
+      `“${snapshot.title}” é animação. No ANIMSTAR, anime e animação `
+      + `estilo anime ficam na aba Animes, para não duplicar a mesma obra.\n\n`
+      + `OK = buscar em Animes · Cancelar = adicionar como ${mediaType.singular} mesmo assim`);
+    if (goAnime) {
+      showSearchResults(snapshot.title, { mediaTypeId: "anime" });
+      return;
+    }
+  }
   const saved = myItems.get(itemKey(mediaType.id, mediaType.source, snapshot.externalId));
   if (saved) {
     openMyList();
@@ -5041,6 +5286,83 @@ function detailFact(label, value) {
   return wrap;
 }
 
+
+/* Indicar título para amigo (v27, item 109): cai nas
+   notificações dele; ele decide se coloca na lista. Nada
+   entra na lista de ninguém sem permissão. */
+function buildRecommendBox(snapshot, mediaType) {
+  const wrap = document.createElement("div");
+  wrap.className = "recommend-box";
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "btn btn--ghost btn--small";
+  toggle.textContent = "🎁 Indicar para um amigo";
+  const panel = document.createElement("div");
+  panel.className = "recommend-panel";
+  panel.hidden = true;
+  toggle.addEventListener("click", async () => {
+    panel.hidden = !panel.hidden;
+    if (panel.hidden || panel.children.length) return;
+    const note = document.createElement("p");
+    note.className = "detail__list-text";
+    note.textContent = "Carregando seus amigos…";
+    panel.appendChild(note);
+    await loadFriendships().catch(() => {});
+    panel.replaceChildren();
+    const friendIds = [...mutualFriendIds()]
+      .filter((id) => !blockedByMe.has(id));
+    if (!friendIds.length) {
+      const empty = document.createElement("p");
+      empty.className = "detail__list-text";
+      empty.textContent = "Você ainda não tem amigos mútuos para indicar. "
+        + "Siga alguém e, quando a pessoa seguir de volta, vocês viram amigos.";
+      panel.appendChild(empty);
+      return;
+    }
+    const label = document.createElement("p");
+    label.className = "detail__list-text";
+    label.textContent = `Indicar “${snapshot.title}” para:`;
+    panel.appendChild(label);
+    friendIds.forEach((friendId) => {
+      const profile = friendProfiles.get(friendId);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn--cyan btn--small recommend-friend";
+      button.textContent = profile
+        ? `${personDisplayName(profile)} (@${profile.username})`
+        : "Amigo";
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          await restFetch("/rest/v1/rpc/recommend_title", {
+            method: "POST",
+            body: {
+              p_to: friendId,
+              p_media_type: mediaType.id,
+              p_source: mediaType.source,
+              p_external_id: String(snapshot.externalId),
+              p_title: snapshot.title,
+              p_poster: isStableImageUrl(snapshot.poster)
+                ? snapshot.poster : null,
+            },
+          });
+          showToast(`🎁 Indicação enviada para ${profile ? personDisplayName(profile) : "seu amigo"}!`);
+          panel.hidden = true;
+        } catch (error) {
+          console.error("ANIMSTAR: falha ao indicar", error);
+          showToast(isMissingTableError(error)
+            ? "A indicação está quase lá: falta rodar o SQL v15 no Supabase."
+            : "Não consegui enviar a indicação agora. Tente de novo.");
+          button.disabled = false;
+        }
+      });
+      panel.appendChild(button);
+    });
+  });
+  wrap.append(toggle, panel);
+  return wrap;
+}
+
 /* Área "na minha lista" dos detalhes: adicionar ou editar
    pasta/status, episódio digitável, nota e remover — sincronizado. */
 function renderDetailListArea() {
@@ -5052,6 +5374,7 @@ function renderDetailListArea() {
   heading.className = "detail__list-title";
   heading.textContent = "✦ Na minha lista";
   area.appendChild(heading);
+  if (currentUser()) area.appendChild(buildRecommendBox(snapshot, mediaType));
 
   const saved = myItems.get(itemKey(mediaType.id, mediaType.source, snapshot.externalId));
   if (!currentUser()) {
@@ -5799,10 +6122,6 @@ function renderTmdbDetail(detail, failed = false) {
   whoArea.id = "detalhes-quem-assistiu";
   whoArea.hidden = true;
   content.appendChild(whoArea);
-  const reviewsArea = document.createElement("div");
-  reviewsArea.className = "comments reviews";
-  reviewsArea.id = "detalhes-resenhas";
-  content.appendChild(reviewsArea);
   const commentsArea = document.createElement("div");
   commentsArea.className = "comments";
   commentsArea.id = "detalhes-comentarios";
@@ -5810,7 +6129,6 @@ function renderTmdbDetail(detail, failed = false) {
 
   renderDetailListArea();
   renderDetailSeasons();
-  renderReviews();
   renderWhoWatched();
   renderComments();
   if (detail) applyPendingScroll();
@@ -5831,7 +6149,7 @@ function renderDetail(detail, failed = false) {
   const attrs = detail?.attrs || {};
   const title = attrs.canonicalTitle || snapshot.title;
   const candidates = detail
-    ? posterCandidatesFromAttrs(attrs)
+    ? posterCandidatesFromAttrs(attrs, { largeFirst: true })
     : snapshot.posterCandidates || (snapshot.poster ? [snapshot.poster] : []);
   // Mantém o snapshot atualizado com o total/capa estáveis dos detalhes.
   if (detail) {
@@ -5915,7 +6233,28 @@ function renderDetail(detail, failed = false) {
         attrs.episodeCount
           ? `${attrs.episodeCount}${attrs.episodeLength ? ` · ${attrs.episodeLength} min cada` : ""}`
           : "Total ainda não informado"),
-      detailFact("Nota na Kitsu", rating ? `★ ${rating} de 10` : null),
+      (() => {
+        // v27 item 102: nota do anime é a do MyAnimeList;
+        // sem a chave do MAL, mostra a da Kitsu indicada.
+        const fact = detailFact(
+          MAL_CONFIG.clientId ? "Nota no MyAnimeList" : "Nota na Kitsu",
+          rating ? `★ ${rating} de 10` : null);
+        if (MAL_CONFIG.clientId) {
+          const dd = fact.querySelector("dd");
+          const dt = fact.querySelector("dt");
+          fetchMalAnime(snapshot.externalId).then((mal) => {
+            const label = malMeanLabel(mal?.mean);
+            if (!dd.isConnected) return;
+            if (label) {
+              dd.textContent = `★ ${label} de 10`;
+              dd.classList.remove("detail__unknown");
+            } else {
+              dt.textContent = "Nota na Kitsu";
+            }
+          }).catch(() => {});
+        }
+        return fact;
+      })(),
       detailFact("Criador original", detail.creators.join(", ") || null),
       detailFact("Direção", detail.directors.join(", ") || null),
       detailFact("Estúdio (empresa que animou)", detail.studios.join(", ") || null),
@@ -5970,10 +6309,6 @@ function renderDetail(detail, failed = false) {
   whoArea.id = "detalhes-quem-assistiu";
   whoArea.hidden = true;
   content.appendChild(whoArea);
-  const reviewsArea = document.createElement("div");
-  reviewsArea.className = "comments reviews";
-  reviewsArea.id = "detalhes-resenhas";
-  content.appendChild(reviewsArea);
   const commentsArea = document.createElement("div");
   commentsArea.className = "comments";
   commentsArea.id = "detalhes-comentarios";
@@ -5981,7 +6316,6 @@ function renderDetail(detail, failed = false) {
 
   renderDetailRelations();
   renderDetailListArea();
-  renderReviews();
   renderWhoWatched();
   renderComments();
   if (detail) applyPendingScroll();
@@ -6540,6 +6874,8 @@ function entrySnapshot(entry, mediaType) {
       seasonCounts: null,
       episodeDurationMinutes: null,
       genres: tmdbGenreNames(mediaType.id, entry.genre_ids),
+      genreIds: Array.isArray(entry.genre_ids) ? entry.genre_ids : [],
+      originalLanguage: entry.original_language || null,
       ageRating: null, // lista da TMDB não traz; selo busca sob demanda
       releaseDate: entry.first_air_date || entry.release_date || null,
       popularity: Number(entry.popularity) || null,
@@ -6585,6 +6921,14 @@ function createCard(entry, mediaType = activeMedia(), { showFormat = false } = {
     candidates: snapshot.posterCandidates,
     onOpen: () => openDetail(snapshot, mediaType),
     ageRating: snapshot.ageRating,
+    refreshCandidates: mediaType.id === "anime" ? async () => {
+      const response = await fetch(
+        `${KITSU_API}/${encodeURIComponent(snapshot.externalId)}?fields[anime]=posterImage,coverImage`,
+        { headers: { Accept: "application/vnd.api+json" } });
+      if (!response.ok) return [];
+      const json = await response.json();
+      return posterCandidatesFromAttrs(json.data?.attributes || {});
+    } : null,
   });
   item.appendChild(posterButton);
   // Série/filme: selo busca a classificação BR quando o card
@@ -6621,13 +6965,24 @@ function createCard(entry, mediaType = activeMedia(), { showFormat = false } = {
             { minimumFractionDigits: 1, maximumFractionDigits: 1 })
         : null)
     : formatRating(attrs.averageRating);
+  const ratingEl = document.createElement("span");
+  ratingEl.className = "card__rating";
+  const ratingSourceEl = document.createElement("span");
+  ratingSourceEl.className = "card__rating-source";
   if (rating) {
-    const ratingEl = document.createElement("span");
-    ratingEl.className = "card__rating";
     ratingEl.textContent = `★ ${rating}`;
-    ratingEl.setAttribute("aria-label", `Nota ${rating} de 10`);
-    meta.appendChild(ratingEl);
+    // Fonte indicada na tela (v27 item 102): anime = MAL
+    // (reserva Kitsu enquanto a chave não liga), série/filme = TMDB.
+    ratingSourceEl.textContent = isTmdb ? "TMDB" : "Kitsu";
+    ratingEl.setAttribute("aria-label",
+      `Nota ${rating} de 10 (${ratingSourceEl.textContent})`);
+  } else {
+    ratingEl.classList.add("card__rating--none");
+    ratingEl.textContent = "sem nota ainda";
+    ratingSourceEl.textContent = isTmdb ? "TMDB" : "Kitsu";
   }
+  meta.append(ratingEl, ratingSourceEl);
+  if (!isTmdb) lazyMalRating(ratingEl, ratingSourceEl, snapshot.externalId);
   if (!isTmdb && attrs.episodeCount) {
     const eps = document.createElement("span");
     eps.textContent = `${attrs.episodeCount} ep.`;
@@ -6811,7 +7166,7 @@ async function fetchSurprisePool(mediaType, affinity) {
   pages.forEach((result) => {
     if (result.status !== "fulfilled") return;
     // Mesma regra das vitrines: turcos/árabes fora do sorteio.
-    filterTmdbVitrine(result.value.results || []).forEach((entry, index) => {
+    filterJapaneseAnimation(filterTmdbVitrine(result.value.results || [])).forEach((entry, index) => {
       const popularity = Number(entry.popularity) || 0;
       const popularityScore = Math.min(1,
         Math.max(0.15, Math.log10(popularity + 10) / 3.2) - index * 0.008);
@@ -7631,7 +7986,8 @@ async function loadCatalogPage() {
       const data = await tmdbFetch(
         `discover/${catalogState.mediaType.tmdbPath}`,
         { ...extra, include_adult: "false", page: String(catalogState.page) });
-      entries = Array.isArray(data.results) ? data.results : [];
+      entries = filterJapaneseAnimation(
+        Array.isArray(data.results) ? data.results : []);
       total = Number(data.total_results) || null;
       // A TMDB só deixa paginar até a página 500.
       catalogState.totalPages = Math.min(Number(data.total_pages) || 1, 500);
@@ -7772,7 +8128,8 @@ async function fetchReleasesPage(block) {
   }
   const data = await tmdbFetch(`discover/${mediaType.tmdbPath}`, extra);
   return {
-    entries: Array.isArray(data.results) ? data.results : [],
+    entries: filterJapaneseAnimation(
+      Array.isArray(data.results) ? data.results : []),
     total: Number(data.total_results) || null,
   };
 }
@@ -8604,7 +8961,7 @@ const ACHIEVEMENT_LEVELS = [
    episodes (episódios de animes/séries), activeDays (dias com
    tempo registrado), bestStreak (maior sequência de dias),
    rated (títulos avaliados), movies (filmes concluídos) e
-   totalTitles (títulos na lista). São 45 medalhas (v17). */
+   totalTitles (títulos na lista) e accountYears (anos de conta, v27). São 50 medalhas. */
 const ACHIEVEMENT_MEDALS = [
   { id: "completed-1", icon: "🎬", metric: "completed", target: 1, title: "Primeira estrela", desc: "Conclua o primeiro título" },
   { id: "completed-10", icon: "🍿", metric: "completed", target: 10, title: "Maratonista iniciante", desc: "Conclua 10 títulos" },
@@ -8651,7 +9008,33 @@ const ACHIEVEMENT_MEDALS = [
   { id: "movies-100", icon: "🏆", metric: "movies", target: 100, title: "Mestre do cinema", desc: "Conclua 100 filmes" },
   { id: "movies-250", icon: "👑", metric: "movies", target: 250, title: "Lenda do cinema", desc: "Conclua 250 filmes" },
   { id: "titles-500", icon: "📚", metric: "totalTitles", target: 500, title: "Biblioteca estelar", desc: "Tenha 500 títulos na sua lista" },
+  { id: "account-1", icon: "🎂", metric: "accountYears", target: 1, title: "1 ano de ANIMSTAR", desc: "Complete 1 ano de conta" },
+  { id: "account-2", icon: "🎂", metric: "accountYears", target: 2, title: "2 anos de ANIMSTAR", desc: "Complete 2 anos de conta" },
+  { id: "account-3", icon: "🎂", metric: "accountYears", target: 3, title: "3 anos de ANIMSTAR", desc: "Complete 3 anos de conta" },
+  { id: "account-4", icon: "🎂", metric: "accountYears", target: 4, title: "4 anos de ANIMSTAR", desc: "Complete 4 anos de conta" },
+  { id: "account-5", icon: "🎂", metric: "accountYears", target: 5, title: "5 anos de ANIMSTAR", desc: "Complete 5 anos de conta" },
 ];
+/* Anos completos de conta (v27, item 110): aniversário conta
+   no dia exato em que a conta foi criada. */
+function accountYearsFrom(createdAt, now = new Date()) {
+  if (!createdAt) return null;
+  const start = new Date(createdAt);
+  if (Number.isNaN(start.getTime())) return null;
+  let years = now.getFullYear() - start.getFullYear();
+  const anniversary = new Date(start);
+  anniversary.setFullYear(start.getFullYear() + years);
+  if (now < anniversary) years -= 1;
+  return Math.max(0, years);
+}
+function accountAnniversarySeal(createdAt) {
+  const years = accountYearsFrom(createdAt);
+  if (!years || years < 1) return null;
+  const span = document.createElement("span");
+  span.className = "anniversary-seal";
+  span.textContent = `🎂 ${years} ${years === 1 ? "ano" : "anos"} de ANIMSTAR`;
+  span.title = "Aniversário de conta no ANIMSTAR";
+  return span;
+}
 
 /* Estatísticas base das conquistas. Campo null = "não sabemos"
    (ex.: dias de atividade de outra pessoa antes do SQL v7) —
@@ -8673,6 +9056,7 @@ function normalizeAchievementStats(stats) {
     activeDays: num(stats?.activeDays),
     bestStreak: num(stats?.bestStreak),
     totalTitles: num(stats?.totalTitles),
+    accountYears: num(stats?.accountYears),
   };
 }
 
@@ -8860,7 +9244,7 @@ async function fetchProfilesQuery(query) {
   // Camadas conforme as atualizações do banco já rodadas:
   // bio (SQL v11) → list_visibility (SQL v7) → básico.
   const tiers = [
-    "id,username,display_name,avatar_url,created_at,list_visibility,bio,banner_url,theme_color",
+    "id,username,display_name,avatar_url,created_at,list_visibility,bio,banner_url",
     "id,username,display_name,avatar_url,created_at,list_visibility,bio",
     "id,username,display_name,avatar_url,created_at,list_visibility",
     "id,username,display_name,avatar_url,created_at",
@@ -8986,7 +9370,7 @@ function openPublicProfile(username) {
 /* Estatísticas das conquistas a partir de itens da lista
    (meus ou de outra pessoa, quando a lista é visível) e dos
    registros de atividade, quando disponíveis. */
-function achievementStatsFromItems(items, activities) {
+function achievementStatsFromItems(items, activities, createdAt = null) {
   const list = items || [];
   let minutes = 0;
   let completed = 0;
@@ -9016,6 +9400,7 @@ function achievementStatsFromItems(items, activities) {
     totalTitles: list.length,
     activeDays: streaks ? streaks.activeDays : null,
     bestStreak: streaks ? streaks.bestStreak : null,
+    accountYears: accountYearsFrom(createdAt),
   };
 }
 
@@ -9171,7 +9556,7 @@ function buildAchievementsBox(stats, { own = false } = {}) {
     note.className = "profile-box__note";
     note.textContent =
       "O nível sobe com o tempo assistido estimado (episódios × duração média). "
-      + "As medalhas contam títulos concluídos, horas, episódios, dias com tempo registrado, sequência de dias, notas dadas, filmes concluídos e tamanho da lista.";
+      + "As medalhas contam títulos concluídos, horas, episódios, dias com tempo registrado, sequência de dias, notas dadas, filmes concluídos, tamanho da lista e anos de conta.";
     panel.appendChild(note);
   return box;
 }
@@ -9957,7 +10342,6 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
   content.replaceChildren();
   const card = document.createElement("div");
   card.className = "profile-card";
-  applyProfileTheme(card, profile);
   const banner = document.createElement("div");
   banner.className = "profile-banner";
   banner.setAttribute("aria-hidden", "true");
@@ -9992,6 +10376,8 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
     name.appendChild(createLevelEmoji(profile.id));
     ensureLevelInfos([profile.id]).catch(() => {});
   }
+  const seal = accountAnniversarySeal(profile.created_at);
+  if (seal) name.appendChild(seal);
   const usernameEl = document.createElement("p");
   usernameEl.className = "profile-head__username";
   usernameEl.textContent = `@${profile.username}`;
@@ -10032,11 +10418,11 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
   }
 
   if (summary) {
-    card.appendChild(buildAchievementsBox(summary));
+    card.appendChild(buildAchievementsBox({ ...summary, accountYears: accountYearsFrom(profile.created_at) }));
   } else if (visible && items.length) {
     // Antes do SQL v7, calcula do que a lista visível mostra.
     card.appendChild(buildAchievementsBox(
-      achievementStatsFromItems(items, null)));
+      achievementStatsFromItems(items, null, profile.created_at)));
   } else {
     const box = document.createElement("div");
     box.className = "profile-box";
@@ -10058,7 +10444,6 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
   if (visible && items?.length) {
     card.appendChild(buildTopGenresBox(normalizedItemsOf(items), { limit: 3 }));
   }
-  card.appendChild(await buildProfileReviewsBox(profile.id));
   if (!stillHere()) return;
   card.appendChild(await buildMutualFriendsBox(profile));
   if (!stillHere()) return;
@@ -10072,7 +10457,7 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
 
 
 
-/* ---------- v26: amigos em comum, comparar, resenhas no perfil ---------- */
+/* ---------- v26: amigos em comum e comparar ---------- */
 function normalizedItemsOf(items) {
   return (items || []).map((item) => ({
     item, mediaType: item.media_type, title: item.title_snapshot,
@@ -10176,49 +10561,6 @@ function buildCompareBox(profile, theirItems, visible) {
   box.append(btn, area);
   return box;
 }
-async function buildProfileReviewsBox(userId, own = false) {
-  const box = document.createElement("div");
-  box.className = "profile-box";
-  const title = document.createElement("h3");
-  title.className = "profile-box__title"; title.textContent = "📝 Resenhas";
-  box.appendChild(title);
-  try {
-    const rows = await publicRestFetch(
-      `/rest/v1/reviews?select=*&user_id=eq.${userId}&order=created_at.desc&limit=20`);
-    const reviews = (rows || []).filter((r) => !blockedByMe.has(r.user_id));
-    if (!reviews.length) {
-      const note = document.createElement("p"); note.className = "profile-box__note";
-      note.textContent = own
-        ? "Você ainda não escreveu resenhas. Abra um título, dê sua nota e conte o que achou!"
-        : "Nenhuma resenha por aqui ainda.";
-      box.appendChild(note); return box;
-    }
-    reviews.forEach((review) => {
-      const item = document.createElement("div"); item.className = "profile-review";
-      const head = document.createElement("button");
-      head.type = "button"; head.className = "profile-review__title";
-      head.textContent = `${review.title_snapshot || "Título"}${review.rating ? ` · ★ ${review.rating}` : ""}`;
-      head.addEventListener("click", () => {
-        const mediaType = MEDIA_TYPES[review.media_type] || MEDIA_TYPES.anime;
-        openDetail({ externalId: review.external_id, title: review.title_snapshot }, mediaType);
-      });
-      const body = document.createElement("p");
-      body.className = review.is_spoiler ? "profile-review__body is-spoiler" : "profile-review__body";
-      body.textContent = review.is_spoiler ? "⚠ Spoiler — toque para revelar" : review.body;
-      if (review.is_spoiler) body.addEventListener("click", () => {
-        body.textContent = review.body; body.classList.remove("is-spoiler");
-      }, { once: true });
-      item.append(head, body); box.appendChild(item);
-    });
-  } catch (error) {
-    const note = document.createElement("p"); note.className = "profile-box__note";
-    note.textContent = isMissingTableError(error)
-      ? "As resenhas ligam depois da atualização do banco (SQL v14)."
-      : "Não consegui carregar as resenhas agora.";
-    box.appendChild(note);
-  }
-  return box;
-}
 /* Quem também assistiu (amigos mútuos, respeitando a RLS da
    lista de cada um — só aparece quem deixou a lista visível). */
 async function renderWhoWatched() {
@@ -10269,7 +10611,7 @@ function buildAdminModerationBox(profile) {
   title.textContent = "🛡️ Moderação (só você, admin)";
   const note = document.createElement("p");
   note.className = "profile-box__note";
-  note.textContent = "Você pode apagar comentários/resenhas, remover capa, bio e foto ofensivas e suspender a conta. Você não vê lista privada, e-mail, senha nem notificações desta pessoa — o banco bloqueia isso até para o admin.";
+  note.textContent = "Você pode apagar comentários, remover capa, bio e foto ofensivas e suspender a conta. Você não vê lista privada, e-mail, senha nem notificações desta pessoa — o banco bloqueia isso até para o admin.";
   box.append(title, note);
   const actions = document.createElement("div");
   actions.className = "profile-box__actions";
@@ -10298,7 +10640,7 @@ function buildAdminModerationBox(profile) {
     mk("Remover capa", "clear_banner", "Remover a capa desta pessoa?", "Capa removida."),
     mk("Remover bio", "clear_bio", "Remover a bio desta pessoa?", "Bio removida."),
     mk("Remover foto", "clear_avatar", "Remover a foto desta pessoa?", "Foto removida."),
-    mk("⏸️ Suspender conta", "suspend", "Suspender esta conta? A pessoa não consegue comentar, resenhar nem seguir ninguém até você reativar.", "Conta suspensa."),
+    mk("⏸️ Suspender conta", "suspend", "Suspender esta conta? A pessoa não consegue comentar nem seguir ninguém até você reativar.", "Conta suspensa."),
     mk("▶️ Reativar conta", "unsuspend", "Reativar esta conta?", "Conta reativada."),
   );
   box.appendChild(actions);
@@ -10326,10 +10668,10 @@ const HELP_CONTENT = {
         "Na página inicial fica o top 5 em tempo assistido — mas só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém aparece sem escolher. Se você ligou, embaixo do top 5 aparece a sua colocação, mesmo fora dos cinco primeiros. Toque numa pessoa para abrir o perfil dela."],
       ["🎮 Crossover e ⭐ Calçada da Fama",
         "No menu ☰ ficam o joguinho Crossover — feche a corrente de um ator até outro escolhendo títulos e atores do elenco, no menor caminho, no modo Diário (um par por dia) ou no Infinito (toda hora) — e a Calçada da Fama, com os recordistas de séries, filmes, animes e do Crossover (só quem ligou “Aparecer no ranking”)."],
-      ["✨ Pra você e 📅 Calendário",
-        "Logado, a home mostra “Pra você”: títulos dos gêneros que você mais assiste e avalia bem, sem repetir o que já está na sua lista. No menu ☰, o Calendário de estreias lista as próximas datas dos seus títulos em Quero ver/Assistindo, com a data real da Kitsu/TMDB — sem data na fonte, sem data inventada."],
+      ["✨ Pra você e 📅 Calendário da semana",
+        "Logado, a home mostra “Pra você”: títulos dos gêneros que você mais assiste e avalia bem, sem repetir o que já está na sua lista. No menu ☰, o Calendário da semana mostra, de segunda a domingo, os episódios novos dos títulos em Assistindo, Quero ver e Dropado — anime com dia/horário do MyAnimeList em horário de Brasília, série pela TMDB. Quem só volta depois fica em “Voltam depois”. Sem data na fonte, sem data inventada. A nota dos animes é a do MyAnimeList; a de séries e filmes, a da TMDB — a fonte aparece do lado da nota."],
       ["🔔 Notificações",
-        "O sininho no topo avisa dentro do app: novo seguidor, amizade formada, resposta e curtida nos seus comentários e desafio de Crossover. Toque numa notificação para ir direto ao lugar."],
+        "O sininho no topo avisa dentro do app: novo seguidor, amizade formada, resposta e curtida nos seus comentários, desafio de Crossover, episódio novo de título da sua lista e indicação de amigo (você decide se coloca no Quero ver). Toque numa notificação para ir direto ao lugar."],
       ["🎲 Roleta do Quero ver",
         "Não sabe o que assistir? A roleta gira entre os títulos guardados em “Quero ver” e cai em um. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
       ["Voltar do celular",
@@ -10393,8 +10735,8 @@ const HELP_CONTENT = {
         "Logo abaixo do título ficam os gêneros da obra. Toque num gênero para abrir o catálogo dele, ordenável e com “carregar mais”."],
       ["Classificação indicativa: o que significam as siglas",
         "Na página ela aparece enxuta, ex.: “13+ (PG)” ou “17+ (R)”. Nos animes, a classificação vem da Kitsu: G = livre para todas as idades; PG = orientação dos pais recomendada (quando a Kitsu indica adolescentes, mostramos 13+; sem idade informada, fica só PG); R = restrito, 17+; R18 = somente adultos, 18+. Não é a classificação brasileira, porque a Kitsu não publica a do Brasil para animes. Em séries e filmes, usamos a classificação brasileira da TMDB quando ela tem (L, 10, 12, 14, 16, 18); se as fontes divergem, mostramos as duas, ex.: “16 / 18 (Brasil)”, e o selo da capa usa a maior. Sem brasileira, mostramos a dos EUA avisando, ex.: “PG-13 (EUA)”."],
-      ["📝 Resenhas, denúncia e bloqueio",
-        "Além da nota, você pode escrever uma resenha curta do título (uma por pessoa, pública, com opção de spoiler). Comentário ou resenha ofensiva? Use “Denunciar” para a moderação olhar, ou “Bloquear autor”: vocês deixam de se seguir e o conteúdo da pessoa some para você."],
+      ["⚑ Denúncia e bloqueio",
+        "Comentário ofensivo? Use “Denunciar” para a moderação olhar, ou “Bloquear autor”: vocês deixam de se seguir e o conteúdo da pessoa some para você."],
       ["Na minha lista",
         "Aqui você adiciona o título e muda pasta, progresso (episódio do anime; temporada + episódio da série; já assisti do filme), nota e datas de início/fim — tudo sincronizado com a Minha lista. Ao marcar como assistido, escolha “Assisti agora” (conta no Hoje) ou “Já assisti faz tempo” (não conta hoje; datas opcionais)."],
       ["Temporada anterior e próxima",
@@ -10410,12 +10752,12 @@ const HELP_CONTENT = {
     items: [
       ["Foto, nome e @",
         "Escolha uma foto (ela é recortada e comprimida no seu aparelho), um nome de exibição e um nome de usuário único. Depois toque em “Salvar alterações”."],
-      ["Capa, tema de cor e gêneros",
-        "Você pode escolher uma capa (imagem larga de fundo do perfil) e um tema de cor de destaque, para combinar. O perfil mostra o top 3 dos seus gêneros mais assistidos; nas Estatísticas é top 5, com botão para expandir e ver todos. Quem vê seus gêneros segue a privacidade da sua lista."],
+      ["Capa do perfil e gêneros",
+        "Você pode escolher uma capa (imagem larga de fundo do perfil), ver a prévia e ajustar a posição antes de salvar. O perfil mostra o top 3 dos seus gêneros mais assistidos; nas Estatísticas é top 5, com botão para expandir e ver todos. Quem vê seus gêneros segue a privacidade da sua lista. A cada ano de conta você ganha o selo 🎂 e uma medalha de aniversário (1 a 5 anos)."],
       ["Estatísticas",
         "O tempo assistido mora na tela de Estatísticas: Hoje, Semana, Mês, Ano e Total geral. Toque no botão azul para abrir."],
       ["Conquistas: nível e medalhas",
-        "Seu nível espacial (Cadete 0h, Explorador 25h, Viajante Estelar 75h, Navegador 150h, Capitão 300h, Comandante 600h, Almirante Estelar 1.200h, Guardião da Galáxia 2.500h, Mestre das Constelações 5.000h e Lenda do ANIMSTAR 10.000h) sobe com o tempo assistido estimado. O emoji do nível aparece ao lado do seu nome e a barrinha no topo mostra o progresso. São 45 medalhas — elas ficam recolhidas no perfil e expandem ao tocar."],
+        "Seu nível espacial (Cadete 0h, Explorador 25h, Viajante Estelar 75h, Navegador 150h, Capitão 300h, Comandante 600h, Almirante Estelar 1.200h, Guardião da Galáxia 2.500h, Mestre das Constelações 5.000h e Lenda do ANIMSTAR 10.000h) sobe com o tempo assistido estimado. O emoji do nível aparece ao lado do seu nome e a barrinha no topo mostra o progresso. São 50 medalhas — elas ficam recolhidas no perfil e expandem ao tocar."],
       ["Quem pode ver minha lista",
         "Você escolhe aqui no perfil: lista pública (qualquer pessoa), só amigos (padrão — só quem você aceitou) ou só você. Nome, foto, @, nível e medalhas aparecem no seu perfil público para todo mundo; os títulos da lista, só para quem você escolher. Seu e-mail nunca aparece."],
       ["⭐ Favoritos e 🏆 ranking",
@@ -10423,7 +10765,7 @@ const HELP_CONTENT = {
       ["Bio, seguindo e seguidores",
         "Entre os contadores e os Favoritos fica a caixinha da bio: escreva do seu jeito (até 160 caracteres) e toque em “Salvar bio” — ela aparece no seu perfil público. Os contadores mostram quantas pessoas você segue, quantas te seguem e quantos comentários você fez. Seguir de volta quem te segue vira amizade e libera a lista “só amigos”."],
       ["🛡️ Moderação e privacidade",
-        "O dono do site (admin) pode apagar comentário ou resenha ofensiva, resolver denúncias, remover capa, bio ou foto ofensiva e suspender conta abusiva. Mas o admin NÃO vê sua lista privada, seu e-mail, sua senha nem suas notificações — o banco bloqueia isso até para ele."],
+        "O dono do site (admin) pode apagar comentário ofensivo, resolver denúncias, remover capa, bio ou foto ofensiva e suspender conta abusiva. Mas o admin NÃO vê sua lista privada, seu e-mail, sua senha nem suas notificações — o banco bloqueia isso até para ele."],
       ["Amigos, backup e excluir conta",
         "Na tela Amigos (menu ☰) você busca pessoas pelo nome ou @, segue e segue de volta e vê quem está online. No fim do perfil dá para baixar um backup da sua lista (JSON/CSV) e, se um dia quiser, excluir a conta para sempre — com senha e confirmação, apagando perfil, lista, comentários, favoritos e pontos."],
     ],
@@ -10447,7 +10789,7 @@ const HELP_CONTENT = {
     title: "Como funciona o perfil público",
     items: [
       ["O que aparece para todo mundo",
-        "Capa, foto, nome, @, bio, desde quando a pessoa é membro, se ela está online agora, o nível, as medalhas, os contadores, os favoritos, o top 3 de gêneros (conforme a privacidade), as resenhas, amigos em comum e a comparação de estatísticas. Um botão só: seguir de volta quem te segue vira amizade e libera a lista “só amigos”."],
+        "Capa, foto, nome, @, bio, desde quando a pessoa é membro, se ela está online agora, o nível, as medalhas, os contadores, os favoritos, o top 3 de gêneros (conforme a privacidade), amigos em comum e a comparação de estatísticas. Um botão só: seguir de volta quem te segue vira amizade e libera a lista “só amigos”."],
       ["A lista depende da privacidade",
         "Cada pessoa escolhe quem vê a própria lista: pública, só amigos (padrão — quem se segue dos dois lados) ou só ela mesma. Nem o admin do site vê lista privada, e-mail ou notificações de ninguém."],
       ["Conquistas",
@@ -11628,6 +11970,31 @@ async function renderStats() {
 let rankingLoaded = false;
 let rankingLoading = false;
 
+
+/* Conquista da semana (v27, item 107): medalha temporária de
+   quem mais assistiu na semana passada (segunda a domingo),
+   só entre quem ligou "Aparecer no ranking". O banco apura e
+   avisa o vencedor no sininho; antes do SQL v15, nada aparece. */
+async function appendWeeklyChampion(content) {
+  try {
+    const path = "/rest/v1/rpc/ensure_weekly_champion";
+    const options = { method: "POST", body: {} };
+    const data = currentUser()
+      ? await restFetch(path, options)
+      : await supabaseFetch(path, options);
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row?.champion_username || !content.isConnected) return;
+    const line = document.createElement("p");
+    line.className = "weekly-champion";
+    const isMe = currentUser() && row.champion_user_id === currentUser().id;
+    line.textContent = `🏅 Estrela da semana passada: `
+      + `${row.champion_display_name || row.champion_username} `
+      + `(@${row.champion_username})${isMe ? " — é você!" : ""} `
+      + `· ${formatWatchTime(Number(row.champion_minutes) || 0)} na semana`;
+    content.appendChild(line);
+  } catch { /* pré-SQL v15: sem linha, sem erro na home */ }
+}
+
 async function loadRanking() {
   const section = document.getElementById("ranking");
   const content = document.getElementById("ranking-conteudo");
@@ -11671,6 +12038,7 @@ async function loadRanking() {
       }
       content.appendChild(box);
       content.appendChild(buildRankingActions());
+      appendWeeklyChampion(content);
       return;
     }
     const medals = ["🥇", "🥈", "🥉"];
@@ -11737,6 +12105,7 @@ async function loadRanking() {
       + "O tempo é a estimativa das Estatísticas (episódios × duração média).";
     content.appendChild(note);
     content.appendChild(buildRankingActions());
+    appendWeeklyChampion(content);
   } catch {
     // SQL v10 ainda não rodado (ou rede falhou): sem ranking por
     // enquanto, sem aviso feio na home e sem inventar lista.
@@ -13348,65 +13717,64 @@ function crossoverRandomPick(list, random = Math.random) {
   return list[Math.floor(random() * list.length)];
 }
 
-/* Par sorteado do modo Infinito, menor caminho de exatamente
-   2 títulos: passeio real ator→título→ator→título→ator,
-   rejeitando par que feche em 1 título. */
+/* Par do modo Infinito (v27, item 104): sorteia da lista de
+   pares JÁ conferidos (a mesma curadoria do Diário, atores
+   contemporâneos/conhecidos, menor caminho de 2 títulos) em
+   ordem embaralhada sem repetir. Abre na hora: são só as
+   buscas em paralelo dos atores/títulos do par, sem o
+   sorteio tentativa-e-erro que demorava e falhava. Se a TMDB
+   tiver mudado um elenco, pula para o próximo par da fila. */
+function nextInfinitePoolPair() {
+  const key = "animstar.crossover.infinite-queue";
+  let queue = [];
+  try { queue = JSON.parse(localStorage.getItem(key) || "[]"); } catch { queue = []; }
+  if (!Array.isArray(queue) || !queue.length) {
+    queue = CROSSOVER_DAILY_PAIRS.map((_, index) => index);
+    for (let i = queue.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [queue[i], queue[j]] = [queue[j], queue[i]];
+    }
+  }
+  const index = queue.shift();
+  try { localStorage.setItem(key, JSON.stringify(queue)); } catch { /* segue */ }
+  return CROSSOVER_DAILY_PAIRS[index];
+}
+
 async function generateCrossoverPair() {
-  // Só atores da lista contemporânea/conhecida (v25): nada de
-  // sortear da popularidade bruta da TMDB, que traz ator
-  // clássico dos anos 30 que ninguém da geração conhece.
-  for (let attempt = 0; attempt < 16; attempt += 1) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
     try {
-      // v26 mais fácil: partida entre os mais conhecidos da lista.
-      const startId = crossoverRandomPick(CROSSOVER_KNOWN_ACTORS.slice(0, 80));
-      const start = await fetchCrossoverPerson(startId);
-      if (!start.profilePath) continue;
-      const startTitles = (await fetchCrossoverTitles(start.id))
-        .filter((title) => title.mediaType === "movie"
-          && Number(title.year) >= 2000 && title.voteCount >= 5000)
-        .slice(0, 25);
-      const firstTitle = crossoverRandomPick(startTitles);
-      if (!firstTitle) continue;
-      const firstCast = (await fetchCrossoverCast(firstTitle))
-        .filter((person) => person.id !== start.id && person.profilePath
-          && CROSSOVER_KNOWN_SET.has(person.id) && person.order <= 25)
-        .slice(0, 20);
-      const middle = crossoverRandomPick(firstCast);
-      if (!middle) continue;
-      const middleTitles = (await fetchCrossoverTitles(middle.id))
-        .filter((title) => title.mediaType === "movie"
-          && Number(title.year) >= 1995 && title.voteCount >= 2500
-          && crossoverTitleKey(title) !== crossoverTitleKey(firstTitle))
-        .slice(0, 25);
-      const secondTitle = crossoverRandomPick(middleTitles);
-      if (!secondTitle) continue;
-      const secondCast = (await fetchCrossoverCast(secondTitle))
-        .filter((person) => person.id !== start.id
-          && person.id !== middle.id && person.profilePath
-          && CROSSOVER_KNOWN_SET.has(person.id) && person.order <= 25)
-        .slice(0, 20);
-      const target = crossoverRandomPick(secondCast);
-      if (!target) continue;
-      // Se fecha em 1 título, não é o desafio prometido: sorteia outro.
-      if (firstCast.some((person) => person.id === target.id)) continue;
-      const targetKeys = new Set(
-        (await fetchCrossoverTitles(target.id)).map(crossoverTitleKey)
-      );
-      const startKeys = new Set(
-        (await fetchCrossoverTitles(start.id)).map(crossoverTitleKey)
-      );
-      if ([...targetKeys].some((key) => startKeys.has(key))) continue;
+      const [startId, titleCode1, middleId, titleCode2, targetId] =
+        nextInfinitePoolPair();
+      const [start, middle, target, firstTitle, secondTitle] =
+        await Promise.all([
+          fetchCrossoverPerson(startId),
+          fetchCrossoverPerson(middleId),
+          fetchCrossoverPerson(targetId),
+          fetchCrossoverTitleByCode(titleCode1),
+          fetchCrossoverTitleByCode(titleCode2),
+        ]);
+      const [cast1, cast2] = await Promise.all([
+        fetchCrossoverCast(firstTitle),
+        fetchCrossoverCast(secondTitle),
+      ]);
+      const closes = cast1.some((person) => person.id === start.id)
+        && cast1.some((person) => person.id === middle.id)
+        && cast2.some((person) => person.id === middle.id)
+        && cast2.some((person) => person.id === target.id);
+      if (!closes) continue; // elenco mudou: próximo par da fila
       return {
         start,
         target,
         shortest: 2,
         knownPath: [start, firstTitle, middle, secondTitle, target],
       };
-    } catch {
-      /* tenta outro par */
+    } catch (error) {
+      lastError = error;
     }
   }
-  throw new Error("Não consegui montar um par agora. Toque em “Novo par” para tentar de novo.");
+  throw lastError || new Error(
+    "Não consegui montar um par agora. Toque em “Novo par” para tentar de novo.");
 }
 
 /* ---------- Pontos e dias guardados no aparelho ----------
@@ -14900,7 +15268,7 @@ function setupCrossover() {
 /* ============================================================
    v26 — itens 69–83: social unificado, notificações,
    denúncia/bloqueio, excluir conta, busca por nome, backup,
-   Pra você, calendário, Crossover semanal, resenhas e
+   Pra você, calendário, Crossover semanal e
    filtros da lista. Pré-SQL v14, cada parte degrada com
    aviso honesto em vez de fingir que funciona.
    ============================================================ */
@@ -14960,7 +15328,7 @@ async function toggleBlock(profile, button) {
     await loadFriendships(true);
     mySocialCounts = null;
     refreshFriendshipUI();
-    if (detailState) { renderComments(); renderReviews(); }
+    if (detailState) { renderComments(); }
     if (currentView === "publicProfile" && publicProfileData?.profile?.id === profile.id) {
       showPublicProfileView(profile.username, { scroll: false });
     }
@@ -14973,7 +15341,7 @@ async function toggleBlock(profile, button) {
   }
 }
 
-async function reportContent({ commentId = null, reviewId = null }, button) {
+async function reportContent({ commentId = null }, button) {
   if (!currentUser()) {
     openAuthModal("login", "Entre na sua conta para denunciar.");
     return;
@@ -14988,7 +15356,6 @@ async function reportContent({ commentId = null, reviewId = null }, button) {
       body: {
         reporter_id: currentUser().id,
         comment_id: commentId,
-        review_id: reviewId,
         reason: reason.trim().slice(0, 300) || null,
       },
       prefer: "return=representation",
@@ -15028,7 +15395,7 @@ async function renderAdminReports() {
     item.className = "report-item";
     const text = document.createElement("p");
     text.className = "profile-box__note";
-    text.textContent = `${report.review_id ? "Resenha" : "Comentário"} denunciado`
+    text.textContent = "Comentário denunciado"
       + `${report.reason ? `: “${report.reason}”` : " (sem motivo)"}`
       + ` · ${formatCommentDate(report.created_at)}`;
     const actions = document.createElement("div");
@@ -15036,13 +15403,11 @@ async function renderAdminReports() {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "btn btn--danger btn--small";
-    remove.textContent = report.review_id ? "Apagar resenha" : "Apagar comentário";
+    remove.textContent = "Apagar comentário";
     remove.addEventListener("click", async () => {
       if (!window.confirm("Apagar o conteúdo denunciado?")) return;
       try {
-        const table = report.review_id ? "reviews" : "comments";
-        const id = report.review_id || report.comment_id;
-        await restFetch(`/rest/v1/${table}?id=eq.${id}`, { method: "DELETE" });
+        await restFetch(`/rest/v1/comments?id=eq.${report.comment_id}`, { method: "DELETE" });
         await restFetch(`/rest/v1/comment_reports?id=eq.${report.id}`, {
           method: "PATCH", body: { status: "resolved" },
           prefer: "return=representation",
@@ -15124,6 +15489,12 @@ function notificationText(notification, actor) {
       return `♥ ${name} curtiu seu comentário${payload.title ? ` em “${payload.title}”` : ""}.`;
     case "crossover_challenge":
       return `🎮 ${name} te desafiou no Crossover!`;
+    case "episode_new":
+      return `📺 Episódio novo de “${payload.title || "um título da sua lista"}” hoje!`;
+    case "recommendation":
+      return `🎁 ${name} te indicou “${payload.title || "um título"}”. Quer colocar na sua lista?`;
+    case "weekly_champion":
+      return `🏅 Você foi a estrela da semana no ANIMSTAR! Quem mais assistiu na semana passada foi você.`;
     default:
       return `✦ ${name} interagiu com você.`;
   }
@@ -15146,7 +15517,12 @@ async function openNotification(notification) {
     location.hash = payload.hash;
     return;
   }
-  if ((notification.type === "comment_reply" || notification.type === "comment_like")
+  if (notification.type === "weekly_champion") {
+    navigateTo({ name: "profile" });
+    return;
+  }
+  if (["comment_reply", "comment_like", "episode_new", "recommendation"]
+      .includes(notification.type)
       && payload.media_type && payload.external_id) {
     navigateTo({ name: "detail", mediaType: payload.media_type,
       externalId: String(payload.external_id) });
@@ -15213,6 +15589,69 @@ async function showNotificationsView({ scroll = true } = {}) {
     button.appendChild(texts);
     button.addEventListener("click", () => openNotification(notification));
     li.appendChild(button);
+    // Indicação (item 109): aceitar/recusar aqui mesmo.
+    const payload = notification.payload || {};
+    if (notification.type === "recommendation" && !payload.decided
+        && payload.media_type && payload.external_id) {
+      const actions = document.createElement("div");
+      actions.className = "notification-actions";
+      const decide = async (decision) => {
+        actions.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+        try {
+          if (decision === "accepted") {
+            const mediaType = MEDIA_TYPES[payload.media_type] || MEDIA_TYPES.anime;
+            const already = myItems.has(itemKey(
+              mediaType.id, payload.source || mediaType.source, payload.external_id));
+            if (!already) {
+              await addSnapshotToList({
+                externalId: String(payload.external_id),
+                title: payload.title || "Título indicado",
+                poster: payload.poster || null,
+                posterCandidates: payload.poster ? [payload.poster] : [],
+                totalEpisodes: null, totalSeasons: null, seasonCounts: null,
+                episodeDurationMinutes: null, genres: null, ageRating: null,
+                metaLoaded: false,
+              }, mediaType, "want");
+            }
+            showToast(already
+              ? "Esse título já estava na sua lista. ✦"
+              : `✦ “${payload.title}” entrou no seu Quero ver!`);
+          } else {
+            showToast("Indicação recusada. Sem problema! ✦");
+          }
+          await restFetch(`/rest/v1/notifications?id=eq.${notification.id}`, {
+            method: "PATCH",
+            body: {
+              read_at: new Date().toISOString(),
+              payload: { ...payload, decided: decision },
+            },
+            prefer: "return=representation",
+          }).catch(() => {});
+          notification.payload = { ...payload, decided: decision };
+          notification.read_at = new Date().toISOString();
+          actions.remove();
+          button.classList.remove("is-unread");
+          updateNotificationBadges(
+            notificationsCache.filter((n) => !n.read_at).length);
+        } catch (error) {
+          console.error("ANIMSTAR: falha ao decidir indicação", error);
+          showToast("Não consegui fazer isso agora. Tente de novo.");
+          actions.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+        }
+      };
+      const accept = document.createElement("button");
+      accept.type = "button";
+      accept.className = "btn btn--amber btn--small";
+      accept.textContent = "✓ Colocar no Quero ver";
+      accept.addEventListener("click", () => decide("accepted"));
+      const decline = document.createElement("button");
+      decline.type = "button";
+      decline.className = "btn btn--ghost btn--small";
+      decline.textContent = "Recusar";
+      decline.addEventListener("click", () => decide("declined"));
+      actions.append(accept, decline);
+      li.appendChild(actions);
+    }
     list.appendChild(li);
   });
   box.appendChild(list);
@@ -15396,14 +15835,33 @@ async function loadForYou(mediaType) {
   }
 }
 
-/* ---------- Calendário de estreias (item 80) ---------- */
+/* ---------- Calendário da semana (v27, itens 96/97) ----------
+   Estilo Crunchyroll: grade de segunda a domingo só com o que
+   está lançando episódio agora, dos títulos da lista em
+   Assistindo, Quero ver e Dropado (Já assisti fica fora,
+   porque acabou). Quem só volta depois (ex.: Frieren em
+   2027) vai para a seção "Voltam depois", sem poluir a
+   semana. Anime: dia/horário do broadcast oficial do
+   MyAnimeList convertido para Brasília. Série: próximo
+   episódio da TMDB. Sem data na fonte, sem data inventada. */
 function setupCalendar() {
   document.getElementById("calendario-voltar")
     .addEventListener("click", () => goBackOrHome());
 }
 
-async function calendarDateFor(item) {
-  // Data real da fonte; sem data na fonte, sem inventar.
+const WEEKDAY_PT_SHORT = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
+function weekdayIndexOfDateKey(dateKey) {
+  const date = new Date(`${dateKey}T12:00:00Z`);
+  return (date.getUTCDay() + 6) % 7; // segunda = 0
+}
+function addDaysToDateKey(dateKey, days) {
+  const date = new Date(`${dateKey}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+async function calendarInfoFor(item) {
+  const today = localDateKey(new Date());
   try {
     if (item.media_type === "anime") {
       const page = await fetchAnimePage({
@@ -15411,33 +15869,102 @@ async function calendarDateFor(item) {
         "fields[anime]": "canonicalTitle,startDate,status",
       });
       const attrs = page.items[0]?.attributes || {};
-      if (attrs.startDate && attrs.startDate >= localDateKey(new Date())) {
-        return { date: attrs.startDate, label: "Estreia" };
+      const mal = await fetchMalAnime(item.external_id);
+      const airing = attrs.status === "current"
+        || mal?.status === "currently_airing";
+      if (airing && mal?.broadcast) {
+        return { kind: "weekly", weekday: mal.broadcast.weekday,
+          time: mal.broadcast.time,
+          label: `Episódio novo · ${mal.broadcast.label} (horário de Brasília)` };
       }
-      if (attrs.status === "current") {
-        return { date: null, label: "Em exibição (a Kitsu não informa o próximo episódio)" };
+      if (attrs.startDate && attrs.startDate > today) {
+        return { kind: "later", date: attrs.startDate, label: "Estreia" };
+      }
+      if (mal?.startDate && mal.startDate > today) {
+        return { kind: "later", date: mal.startDate, label: "Estreia (MyAnimeList)" };
+      }
+      if (airing) {
+        return { kind: "airing", date: null,
+          label: MAL_CONFIG.clientId
+            ? "Em exibição — o MyAnimeList não informa dia/horário deste"
+            : "Em exibição — dia e horário ligam com a chave do MyAnimeList" };
+      }
+      if (attrs.status === "upcoming" || attrs.status === "tba"
+          || mal?.status === "not_yet_aired") {
+        return { kind: "later", date: null,
+          label: "Volta depois — sem data anunciada" };
       }
       return null;
     }
     if (item.media_type === "series") {
       const data = await tmdbFetch(`tv/${item.external_id}`);
       const next = data.next_episode_to_air;
-      if (next?.air_date) {
-        return { date: next.air_date,
+      if (next?.air_date && next.air_date >= today
+          && next.air_date <= addDaysToDateKey(today, 6)) {
+        return { kind: "weekly",
+          weekday: weekdayIndexOfDateKey(next.air_date), time: null,
+          date: next.air_date,
+          label: `Episódio novo (T${next.season_number} E${next.episode_number})` };
+      }
+      if (next?.air_date && next.air_date > today) {
+        return { kind: "later", date: next.air_date,
           label: `Próximo episódio (T${next.season_number} E${next.episode_number})` };
       }
-      if (data.first_air_date && data.first_air_date >= localDateKey(new Date())) {
-        return { date: data.first_air_date, label: "Estreia da série" };
+      if (data.first_air_date && data.first_air_date > today) {
+        return { kind: "later", date: data.first_air_date,
+          label: "Estreia da série" };
+      }
+      if (["Returning Series", "In Production", "Planned"]
+          .includes(data.status)) {
+        return { kind: "later", date: null,
+          label: "Volta depois — sem data anunciada" };
       }
       return null;
     }
     const data = await tmdbFetch(`movie/${item.external_id}`);
-    if (data.release_date && data.release_date >= localDateKey(new Date())) {
-      return { date: data.release_date, label: "Estreia do filme" };
+    if (data.release_date && data.release_date >= today
+        && data.release_date <= addDaysToDateKey(today, 6)) {
+      return { kind: "weekly",
+        weekday: weekdayIndexOfDateKey(data.release_date), time: null,
+        date: data.release_date, label: "Estreia do filme" };
+    }
+    if (data.release_date && data.release_date > today) {
+      return { kind: "later", date: data.release_date,
+        label: "Estreia do filme" };
     }
     return null;
   } catch {
     return undefined; // erro de rede ≠ sem data
+  }
+}
+
+/* Lembrete de episódio novo no sininho (v27 item 106): quando
+   um título da lista lança episódio hoje, o banco cria a
+   notificação uma vez só por título/dia (RPC no SQL v15).
+   Antes do SQL, falha em silêncio — nada quebra. */
+async function notifyEpisodeNewToday(rows) {
+  if (!currentUser()) return;
+  const today = localDateKey(new Date());
+  const todayWeekday = weekdayIndexOfDateKey(today);
+  const due = rows.filter(({ info }) => info?.kind === "weekly"
+    && (info.date === today
+      || (!info.date && info.weekday === todayWeekday)));
+  for (const { item } of due.slice(0, 20)) {
+    const guardKey = `animstar.episode-reminder.${item.media_type}.${item.external_id}.${today}`;
+    try {
+      if (localStorage.getItem(guardKey)) continue;
+      localStorage.setItem(guardKey, "1");
+    } catch { /* segue sem trava local; o banco deduplica */ }
+    restFetch("/rest/v1/rpc/notify_episode_new", {
+      method: "POST",
+      body: {
+        p_media_type: item.media_type,
+        p_source: item.source,
+        p_external_id: String(item.external_id),
+        p_title: item.title_snapshot,
+        p_date: today,
+      },
+    }).then(() => refreshNotifications()).catch(() => {});
   }
 }
 
@@ -15454,35 +15981,30 @@ async function showCalendarView({ scroll = true } = {}) {
   box.replaceChildren();
   const loading = document.createElement("p");
   loading.className = "comments__note";
-  loading.textContent = "Consultando as datas nas fontes…";
+  loading.textContent = "Montando sua semana de episódios…";
   box.appendChild(loading);
   if (!myItemsLoaded) await loadMyItems().catch(() => {});
   const wanted = [...myItems.values()]
-    .filter((item) => item.status === "want" || item.status === "watching")
-    .slice(0, 60);
+    .filter((item) => ["watching", "want", "dropped"].includes(item.status))
+    .slice(0, 80);
   const results = await Promise.all(wanted.map(async (item) => ({
-    item, info: await calendarDateFor(item),
+    item, info: await calendarInfoFor(item),
   })));
   if (currentView !== "calendar") return;
+  notifyEpisodeNewToday(results.filter((r) => r.info));
   box.replaceChildren();
-  const dated = results.filter((r) => r.info?.date)
-    .sort((a, b) => a.info.date.localeCompare(b.info.date));
-  const undated = results.filter((r) => r.info && !r.info.date);
+
+  const today = localDateKey(new Date());
+  const todayWeekday = weekdayIndexOfDateKey(today);
+  const monday = addDaysToDateKey(today, -todayWeekday);
+  const weekly = results.filter((r) => r.info?.kind === "weekly");
+  const later = results.filter((r) => r.info?.kind === "later")
+    .sort((a, b) => String(a.info.date || "9999")
+      .localeCompare(String(b.info.date || "9999")));
+  const airing = results.filter((r) => r.info?.kind === "airing");
   const failed = results.filter((r) => r.info === undefined).length;
-  if (!dated.length && !undated.length) {
-    const note = document.createElement("p");
-    note.className = "comments__note";
-    note.textContent = wanted.length
-      ? "Nenhuma estreia futura encontrada para os títulos em Quero ver/Assistindo — as fontes (Kitsu/TMDB) não informam data para eles, e a gente não inventa. ✦"
-      : "Sua lista de Quero ver/Assistindo está vazia. Adicione títulos e as estreias deles aparecem aqui.";
-    box.appendChild(note);
-  }
-  const renderGroup = (titleText, rows) => {
-    if (!rows.length) return;
-    const title = document.createElement("h3");
-    title.className = "friends-subtitle";
-    title.textContent = titleText;
-    box.appendChild(title);
+
+  const renderRows = (rows, whenText) => {
     const list = document.createElement("ul");
     list.className = "calendar-list";
     rows.forEach(({ item, info }) => {
@@ -15492,7 +16014,7 @@ async function showCalendarView({ scroll = true } = {}) {
       button.className = "calendar-item";
       const when = document.createElement("span");
       when.className = "calendar-item__date";
-      when.textContent = info.date ? formatDate(info.date) : "sem data";
+      when.textContent = whenText(info);
       const texts = document.createElement("span");
       const name = document.createElement("span");
       name.className = "calendar-item__title";
@@ -15507,10 +16029,58 @@ async function showCalendarView({ scroll = true } = {}) {
       li.appendChild(button);
       list.appendChild(li);
     });
-    box.appendChild(list);
+    return list;
   };
-  renderGroup("📅 Próximas estreias", dated);
-  renderGroup("Em exibição, sem próximo episódio informado", undated);
+  const groupTitle = (text) => {
+    const title = document.createElement("h3");
+    title.className = "friends-subtitle";
+    title.textContent = text;
+    return title;
+  };
+
+  if (!wanted.length) {
+    const note = document.createElement("p");
+    note.className = "comments__note";
+    note.textContent = "Sua lista está vazia por aqui. Adicione títulos em "
+      + "Assistindo, Quero ver ou Dropado e os episódios novos deles "
+      + "aparecem neste calendário. ✦";
+    box.appendChild(note);
+  } else if (!weekly.length && !later.length && !airing.length) {
+    const note = document.createElement("p");
+    note.className = "comments__note";
+    note.textContent = "Nada lançando episódio nesta semana entre os títulos "
+      + "da sua lista — e a gente não inventa data. ✦";
+    box.appendChild(note);
+  }
+
+  // Grade da semana: segunda a domingo, hoje destacado.
+  for (let day = 0; day < 7; day += 1) {
+    const rows = weekly.filter((r) => r.info.weekday === day)
+      .sort((a, b) => String(a.info.time || "99")
+        .localeCompare(String(b.info.time || "99")));
+    if (!rows.length) continue;
+    const dateKey = addDaysToDateKey(monday, day);
+    const heading = groupTitle(
+      `${day === todayWeekday ? "⭐ Hoje · " : ""}`
+      + `${MAL_WEEKDAYS_PT[day]} (${formatDate(dateKey)})`);
+    if (day === todayWeekday) heading.classList.add("calendar-today");
+    box.append(heading, renderRows(rows,
+      (info) => info.time || WEEKDAY_PT_SHORT[day]));
+  }
+  if (airing.length) {
+    box.append(groupTitle("Em exibição agora"),
+      renderRows(airing, () => "no ar"));
+  }
+  if (later.length) {
+    box.append(groupTitle("🔭 Voltam depois"),
+      renderRows(later, (info) => info.date ? formatDate(info.date) : "sem data"));
+  }
+  const sourceNote = document.createElement("p");
+  sourceNote.className = "comments__note";
+  sourceNote.textContent = MAL_CONFIG.clientId
+    ? "Dia e horário dos animes: MyAnimeList (convertido para Brasília). Séries e filmes: TMDB."
+    : "Séries e filmes: TMDB. O dia/horário dos animes liga com a chave gratuita do MyAnimeList (o dono do site configura uma vez).";
+  box.appendChild(sourceNote);
   if (failed) {
     const note = document.createElement("p");
     note.className = "comments__note";
@@ -15518,229 +16088,6 @@ async function showCalendarView({ scroll = true } = {}) {
     box.appendChild(note);
   }
 }
-
-/* ---------- Resenhas curtas (item 82) ----------
-   Texto além da nota, estilo Letterboxd: uma resenha por
-   pessoa por título, pública (com spoiler opcional), editável
-   e apagável pelo dono; denúncia e bloqueio valem igual aos
-   comentários. A nota da resenha é a nota da lista da pessoa. */
-let reviewsToken = 0;
-async function renderReviews() {
-  const area = document.getElementById("detalhes-resenhas");
-  if (!area || !detailState) return;
-  const { snapshot, mediaType } = detailState;
-  const token = ++reviewsToken;
-  const stillHere = () => token === reviewsToken
-    && detailState?.snapshot.externalId === snapshot.externalId;
-  area.replaceChildren();
-  const title = document.createElement("h3");
-  title.className = "comments__title";
-  title.textContent = "📝 Resenhas";
-  area.appendChild(title);
-  let reviews = [];
-  let available = true;
-  try {
-    const rows = await publicRestFetch(
-      `/rest/v1/reviews?select=*&media_type=eq.${mediaType.id}`
-      + `&source=eq.${mediaType.source}`
-      + `&external_id=eq.${encodeURIComponent(String(snapshot.externalId))}`
-      + "&order=created_at.desc&limit=50");
-    reviews = Array.isArray(rows) ? rows : [];
-  } catch (error) {
-    available = !isMissingTableError(error);
-    if (!available) {
-      const note = document.createElement("p");
-      note.className = "comments__note";
-      note.textContent = "📝 As resenhas estão quase lá! Elas ligam depois da atualização do banco (SQL v14).";
-      area.appendChild(note);
-      return;
-    }
-  }
-  if (!stillHere()) return;
-  reviews = reviews.filter((r) => !blockedByMe.has(r.user_id));
-  const authors = await fetchCommentAuthors(reviews.map((r) => r.user_id));
-  if (!stillHere()) return;
-  title.textContent = `📝 Resenhas${reviews.length ? ` (${reviews.length})` : ""}`;
-
-  if (currentUser()) {
-    const mine = reviews.find((r) => r.user_id === currentUser().id);
-    const form = document.createElement("form");
-    form.className = "comment-form review-form";
-    const textarea = document.createElement("textarea");
-    textarea.rows = 3;
-    textarea.maxLength = 500;
-    textarea.placeholder = "Sua resenha curta… o que você achou, sem medo de ser feliz ✦";
-    textarea.setAttribute("aria-label", "Sua resenha curta");
-    textarea.value = mine?.body || "";
-    const row = document.createElement("div");
-    row.className = "comment-form__row";
-    const spoilerLabel = document.createElement("label");
-    spoilerLabel.className = "comment-form__spoiler";
-    const spoilerBox = document.createElement("input");
-    spoilerBox.type = "checkbox";
-    spoilerBox.checked = Boolean(mine?.is_spoiler);
-    spoilerLabel.append(spoilerBox, document.createTextNode("Contém spoiler"));
-    const counter = document.createElement("span");
-    counter.className = "comment-form__count";
-    counter.textContent = `${textarea.value.length}/500`;
-    textarea.addEventListener("input", () => {
-      counter.textContent = `${textarea.value.length}/500`;
-    });
-    const submit = document.createElement("button");
-    submit.type = "submit";
-    submit.className = "btn btn--amber btn--small";
-    submit.textContent = mine ? "Salvar resenha" : "Publicar resenha";
-    row.append(spoilerLabel, counter, submit);
-    const message = document.createElement("p");
-    message.className = "auth-message";
-    message.hidden = true;
-    form.append(textarea, row, message);
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const body = textarea.value.trim();
-      if (!body) {
-        message.textContent = "Escreva alguma coisa antes de publicar. ✦";
-        message.hidden = false;
-        return;
-      }
-      submit.disabled = true;
-      try {
-        const saved = myItems.get(
-          itemKey(mediaType.id, mediaType.source, snapshot.externalId));
-        await restFetch("/rest/v1/reviews?on_conflict=user_id,media_type,source,external_id", {
-          method: "POST",
-          body: {
-            user_id: currentUser().id,
-            media_type: mediaType.id,
-            source: mediaType.source,
-            external_id: String(snapshot.externalId),
-            title_snapshot: snapshot.title,
-            body,
-            is_spoiler: spoilerBox.checked,
-            rating: saved?.rating ?? null,
-          },
-          prefer: "resolution=merge-duplicates,return=representation",
-        });
-        showToast("📝 Resenha publicada!");
-        renderReviews();
-      } catch (error) {
-        console.error("ANIMSTAR: falha ao publicar resenha", error);
-        message.textContent = isMissingTableError(error)
-          ? "As resenhas ligam depois do SQL v14."
-          : /limite/i.test(error.message || "")
-            ? "Você publicou bastante em pouco tempo. Espere um pouquinho."
-            : "Não consegui publicar agora. Verifique sua internet e tente de novo.";
-        message.hidden = false;
-        submit.disabled = false;
-      }
-    });
-    area.appendChild(form);
-  }
-
-  if (!reviews.length) {
-    const empty = document.createElement("p");
-    empty.className = "comments__empty";
-    empty.textContent = "Nenhuma resenha ainda — a primeira pode ser a sua. ✦";
-    area.appendChild(empty);
-    return;
-  }
-  const list = document.createElement("ul");
-  list.className = "comments__list";
-  reviews.forEach((review) => {
-    const author = authors.get(review.user_id);
-    const li = document.createElement("li");
-    li.className = "comment review";
-    const head = document.createElement("div");
-    head.className = "comment__head";
-    const name = author?.display_name?.trim() || author?.username || "Usuário ANIMSTAR";
-    if (author?.username) {
-      const authorBtn = document.createElement("button");
-      authorBtn.type = "button";
-      authorBtn.className = "comment__author-btn";
-      authorBtn.appendChild(createAvatarFor(author, name, "avatar--small"));
-      const authorEl = document.createElement("span");
-      authorEl.className = "comment__author";
-      authorEl.textContent = name;
-      const username = document.createElement("span");
-      username.className = "comment__username";
-      username.textContent = `@${author.username}`;
-      authorBtn.append(authorEl, username);
-      authorBtn.addEventListener("click", () => openPublicProfile(author.username));
-      head.appendChild(authorBtn);
-    }
-    if (review.rating !== null && review.rating !== undefined) {
-      const rating = document.createElement("span");
-      rating.className = "review__rating";
-      rating.textContent = `★ ${Number(review.rating).toLocaleString("pt-BR")}`;
-      head.appendChild(rating);
-    }
-    const date = document.createElement("span");
-    date.className = "comment__date";
-    date.textContent = formatCommentDate(review.created_at);
-    head.appendChild(date);
-    li.appendChild(head);
-    if (review.is_spoiler) {
-      const wrap = document.createElement("div");
-      wrap.className = "comment__spoiler-wrap";
-      const body = document.createElement("p");
-      body.className = "comment__body comment__body--spoiler";
-      body.textContent = review.body;
-      body.setAttribute("aria-hidden", "true");
-      const reveal = document.createElement("button");
-      reveal.type = "button";
-      reveal.className = "comment__reveal";
-      reveal.textContent = "⚠ Spoiler — toque para revelar";
-      reveal.addEventListener("click", () => {
-        body.classList.remove("comment__body--spoiler");
-        body.removeAttribute("aria-hidden");
-        reveal.remove();
-      });
-      wrap.append(body, reveal);
-      li.appendChild(wrap);
-    } else {
-      const body = document.createElement("p");
-      body.className = "comment__body";
-      body.textContent = review.body;
-      li.appendChild(body);
-    }
-    const actions = document.createElement("div");
-    actions.className = "comment__actions";
-    const isOwn = currentUser() && review.user_id === currentUser().id;
-    if (isOwn || isAdmin()) {
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.className = "comment__delete";
-      remove.textContent = isOwn ? "Apagar minha resenha" : "Apagar (moderação)";
-      remove.addEventListener("click", async () => {
-        if (!window.confirm("Apagar esta resenha?")) return;
-        try {
-          await restFetch(`/rest/v1/reviews?id=eq.${review.id}`, { method: "DELETE" });
-          showToast("Resenha apagada.");
-          renderReviews();
-        } catch { showToast("Não consegui apagar agora."); }
-      });
-      actions.appendChild(remove);
-    }
-    if (currentUser() && !isOwn) {
-      const report = document.createElement("button");
-      report.type = "button";
-      report.className = "comment__action";
-      report.textContent = "⚑ Denunciar";
-      report.addEventListener("click", () => reportContent({ reviewId: review.id }, report));
-      const block = document.createElement("button");
-      block.type = "button";
-      block.className = "comment__action";
-      block.textContent = "🚫 Bloquear autor";
-      block.addEventListener("click", () =>
-        toggleBlock(author || { id: review.user_id, username: "" }, block));
-      actions.append(report, block);
-    }
-    if (actions.children.length) li.appendChild(actions);
-    list.appendChild(li);
-  });
-  area.appendChild(list);
-}
-
 
 /* ---------- Início ---------- */
 let initDone = false;
