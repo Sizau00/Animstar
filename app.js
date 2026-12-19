@@ -36,18 +36,25 @@ const TMDB_CONFIG = {
 };
 
 /* MyAnimeList (v27, itens 96/97/102): nota dos animes e
-   dia/horário de exibição vêm da API OFICIAL do MAL.
-   Para ligar: o Sizau cria um app gratuito em
-   myanimelist.net/apiconfig e cola aqui o Client ID dele
-   (é chave pública de cliente, feita para ficar no código,
-   como a publishable do Supabase — NUNCA o Client Secret).
-   Sem Client ID, o site degrada honestamente: nota da Kitsu
-   indicada como Kitsu e calendário sem dia/horário de anime.
-   Nada de Jikan (raspagem) nem AniList (termos proíbem
-   tracker concorrente). */
+   dia/horário de exibição vêm da API OFICIAL do MAL, com o
+   Client ID público do Sizau (chave pública de cliente,
+   feita para ficar no código, como a publishable do
+   Supabase — NUNCA o Client Secret).
+   ATENÇÃO (conferido ao vivo em 19/12/2026): a API do MAL
+   responde 200 com o Client ID, mas NÃO manda cabeçalho
+   CORS e o preflight responde 405 — ou seja, o navegador
+   bloqueia a chamada direta. Por isso a chamada passa pela
+   ponte gratuita no Supabase (Edge Function "mal-anime",
+   arquivo supabase-edge-mal-anime.ts): ela busca no MAL
+   fora do navegador e devolve só nota/horário, com CORS.
+   Sem a ponte publicada, degrada honestamente: nota da
+   Kitsu indicada como Kitsu e calendário sem dia/horário
+   de anime. Nada de Jikan (raspagem) nem AniList (termos
+   proíbem tracker concorrente). */
 const MAL_CONFIG = {
-  clientId: "", // ← colar aqui o Client ID do MyAnimeList
+  clientId: "81fbac33ed5b8080e30fa2bd2b7d8362",
   api: "https://api.myanimelist.net/v2",
+  proxy: `${SUPABASE_CONFIG.url}/functions/v1/mal-anime`,
 };
 
 /* Status da lista pessoal (iguais aos do banco de dados). */
@@ -567,10 +574,20 @@ async function fetchMalAnime(kitsuId) {
         saveMalCache();
         return null;
       }
-      const response = await fetch(
-        `${MAL_CONFIG.api}/anime/${encodeURIComponent(malId)}`
-        + "?fields=mean,broadcast,status,start_date,num_episodes,title",
-        { headers: { "X-MAL-CLIENT-ID": MAL_CONFIG.clientId } });
+      /* Ponte no Supabase primeiro (a API do MAL não libera
+         CORS para o navegador); direta como reserva. */
+      let response = null;
+      try {
+        response = await fetch(
+          `${MAL_CONFIG.proxy}?id=${encodeURIComponent(malId)}`);
+        if (!response.ok) response = null;
+      } catch { response = null; }
+      if (!response) {
+        response = await fetch(
+          `${MAL_CONFIG.api}/anime/${encodeURIComponent(malId)}`
+          + "?fields=mean,broadcast,status,start_date,num_episodes,title",
+          { headers: { "X-MAL-CLIENT-ID": MAL_CONFIG.clientId } });
+      }
       if (!response.ok) throw new Error(`MAL respondeu ${response.status}`);
       const data = await response.json();
       const result = {
