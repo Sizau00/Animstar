@@ -1560,7 +1560,7 @@ function itemWatchMinutes(item) {
 function isMissingColumnError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST204" || error?.code === "42703" ||
-    /episode_duration_minutes|season_counts|genres|age_rating|list_visibility|parent_id|watched_episodes|show_in_ranking|bio/.test(message) && /column|schema cache/i.test(message);
+    /episode_duration_minutes|season_counts|genres|age_rating|list_visibility|parent_id|watched_episodes|show_in_ranking|bio|featured_medal_ids|set_featured_medals/.test(message) && /column|schema cache/i.test(message);
 }
 
 function isMissingTableError(error) {
@@ -2731,21 +2731,29 @@ function renderProfile() {
     normalizeListVisibility(myProfile?.list_visibility);
   document.getElementById("perfil-ranking").checked =
     myProfile?.show_in_ranking === true;
+  // v29 itens 124/125: a bio mora só no perfil, em caixinha
+  // de destaque entre os contadores e os Favoritos — ver e
+  // editar aqui mesmo (saiu das Configurações).
   const bioReady = Boolean(myProfile && "bio" in myProfile);
   const bioText = bioReady ? String(myProfile.bio || "").trim() : "";
   const bioInput = document.getElementById("perfil-bio-input");
+  const bioEditor = document.getElementById("perfil-bio-editor");
+  const editingBio = bioEditor && !bioEditor.hidden;
   // Não apaga o que a pessoa está escrevendo agora.
-  if (document.activeElement !== bioInput) bioInput.value = bioText;
+  if (!editingBio && document.activeElement !== bioInput) bioInput.value = bioText;
   bioInput.disabled = !bioReady;
   document.getElementById("perfil-bio-salvar").disabled = !bioReady;
+  document.getElementById("perfil-bio-editar").disabled = !bioReady;
   document.getElementById("perfil-bio-hint").textContent = bioReady
-    ? "Escreva do seu jeito, até 160 caracteres. Aparece no seu perfil público, para todo mundo."
+    ? "Até 160 caracteres. Aparece no seu perfil, para todo mundo."
     : "A bio liga depois da atualização do banco (SQL v11 ou v14).";
   const bioDisplay = document.getElementById("perfil-bio-display");
   if (bioDisplay) {
-    bioDisplay.textContent = bioText;
-    bioDisplay.hidden = !bioText;
+    bioDisplay.textContent = bioText
+      || "Você ainda não escreveu sua bio. Toque em “Editar bio” e conte do seu jeito ✦";
+    bioDisplay.classList.toggle("is-empty", !bioText);
   }
+  updateBioCounter();
   const moderationBox = document.getElementById("perfil-moderacao");
   if (moderationBox) moderationBox.hidden = !isAdmin();
   if (myProfile?.is_suspended) {
@@ -3012,13 +3020,7 @@ async function handleProfileSubmit(event) {
   if (rankingColumnReady) {
     patch.show_in_ranking = document.getElementById("perfil-ranking").checked;
   }
-  const bio = document.getElementById("perfil-bio-input").value.trim();
-  if (bio.length > 160) {
-    setProfileMessage("A bio pode ter no máximo 160 caracteres.");
-    return;
-  }
-  const bioColumnReady = Boolean(myProfile && "bio" in myProfile);
-  if (bioColumnReady) patch.bio = bio || null;
+  // v29: a bio NÃO entra aqui — ela só se edita no perfil.
   save.disabled = true;
   save.textContent = "Salvando…";
   setProfileMessage(null);
@@ -3043,9 +3045,9 @@ async function handleProfileSubmit(event) {
     updateAuthUI();
     renderProfile();
     rankingLoaded = false; // opt-in pode ter mudado: recarrega na home
-    setProfileMessage(visibilityColumnReady && rankingColumnReady && bioColumnReady
+    setProfileMessage(visibilityColumnReady && rankingColumnReady
       ? "Perfil salvo! ✦"
-      : "Perfil salvo! ✦ Privacidade da lista, ranking e bio ligam depois das atualizações do banco (SQL v7, v10 e v14).", true);
+      : "Perfil salvo! ✦ Privacidade da lista e ranking ligam depois das atualizações do banco (SQL v7 e v10).", true);
     showToast("✦ Perfil atualizado.");
   } catch (error) {
     console.error("ANIMSTAR: falha ao salvar perfil", error);
@@ -3068,6 +3070,9 @@ function setupProfile() {
   document.getElementById("configuracoes-voltar")?.addEventListener("click", () => goBackOrHome());
   document.getElementById("perfil-estatisticas").addEventListener("click", openStats);
   document.getElementById("perfil-bio-salvar").addEventListener("click", saveBio);
+  document.getElementById("perfil-bio-editar").addEventListener("click", () => setBioEditorOpen(true));
+  document.getElementById("perfil-bio-cancelar").addEventListener("click", () => setBioEditorOpen(false));
+  document.getElementById("perfil-bio-input").addEventListener("input", updateBioCounter);
   document.getElementById("backup-json").addEventListener("click", () => exportBackup("json"));
   document.getElementById("backup-csv").addEventListener("click", () => exportBackup("csv"));
   document.getElementById("excluir-conta-btn").addEventListener("click", deleteMyAccount);
@@ -8149,6 +8154,7 @@ function setupDrawer() {
       return;
     }
     document.getElementById("drawer-search-input").value = "";
+    rememberSearch(query, activeMediaType);
     navigateTo({ name: "search", query, mediaType: activeMediaType });
   });
   document.querySelectorAll("[data-drawer-route]").forEach((item) => {
@@ -8759,6 +8765,71 @@ async function showSearchResults(query, { scroll = true, mediaTypeId = activeMed
   }
 }
 
+/* ---------- v29 item 127: histórico de busca ----------
+   Buscas recentes guardadas SÓ neste aparelho
+   (localStorage): tocar num chip repete a busca na aba
+   certa, e dá para limpar tudo. Nada vai para a conta. */
+const SEARCH_HISTORY_KEY = "animstar.searchHistory.v1";
+const SEARCH_HISTORY_MAX = 8;
+// SEARCH_HISTORY_PURE_START
+function normalizeSearchHistory(rows) {
+  const seen = new Set();
+  const clean = [];
+  (Array.isArray(rows) ? rows : []).forEach((row) => {
+    const query = String(row?.query || "").trim().slice(0, 80);
+    const mediaType = MEDIA_TYPES[row?.mediaType] ? row.mediaType : "anime";
+    const key = `${mediaType}:${query.toLocaleLowerCase("pt-BR")}`;
+    if (!query || seen.has(key) || clean.length >= SEARCH_HISTORY_MAX) return;
+    seen.add(key);
+    clean.push({ query, mediaType });
+  });
+  return clean;
+}
+function addSearchHistoryEntry(rows, query, mediaType) {
+  return normalizeSearchHistory([
+    { query: String(query || "").trim(), mediaType },
+    ...normalizeSearchHistory(rows),
+  ]);
+}
+// SEARCH_HISTORY_PURE_END
+function loadSearchHistory() {
+  try {
+    return normalizeSearchHistory(
+      JSON.parse(localStorage.getItem(SEARCH_HISTORY_KEY) || "[]"));
+  } catch { return []; }
+}
+function rememberSearch(query, mediaTypeId) {
+  const next = addSearchHistoryEntry(loadSearchHistory(), query, mediaTypeId);
+  try {
+    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
+  } catch { /* sem localStorage: histórico só nesta visita */ }
+  renderSearchHistory(next);
+}
+function renderSearchHistory(rows = loadSearchHistory()) {
+  const box = document.getElementById("search-history");
+  const chips = document.getElementById("search-history-chips");
+  if (!box || !chips) return;
+  const history = normalizeSearchHistory(rows);
+  box.hidden = !history.length;
+  chips.replaceChildren();
+  history.forEach(({ query, mediaType }) => {
+    const type = MEDIA_TYPES[mediaType] || MEDIA_TYPES.anime;
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "search-history__chip";
+    chip.dataset.searchQuery = query;
+    chip.dataset.searchType = mediaType;
+    chip.setAttribute("aria-label",
+      `Buscar de novo por ${query} em ${type.label.toLowerCase()}`);
+    chip.textContent = `${type.id === "anime" ? "✦" : type.id === "series" ? "▷" : "🎬"} ${query}`;
+    chip.addEventListener("click", () => {
+      rememberSearch(query, mediaType);
+      navigateTo({ name: "search", query, mediaType });
+    });
+    chips.appendChild(chip);
+  });
+}
+
 function setupSearch() {
   const form = document.getElementById("search-form");
   const input = document.getElementById("search-input");
@@ -8766,6 +8837,15 @@ function setupSearch() {
 
   // Voltar interno = voltar do navegador (mesmo passo).
   back.addEventListener("click", () => goBackOrHome());
+
+  // v29 item 127: buscas recentes num toque + limpar.
+  renderSearchHistory();
+  document.getElementById("search-history-clear")
+    ?.addEventListener("click", () => {
+      try { localStorage.removeItem(SEARCH_HISTORY_KEY); } catch { /* segue */ }
+      renderSearchHistory([]);
+      showToast("🕐 Histórico de busca limpo.");
+    });
 
   // Filtro rápido da busca (v28 item 120).
   ["busca-filtro-ano", "busca-filtro-nota", "busca-filtro-minha-lista"]
@@ -8812,6 +8892,7 @@ function setupSearch() {
       input.focus();
       return;
     }
+    rememberSearch(query, mediaType.id);
     navigateTo({ name: "search", query, mediaType: mediaType.id });
   });
 }
@@ -9752,6 +9833,7 @@ async function fetchProfilesQuery(query) {
   // Camadas conforme as atualizações do banco já rodadas:
   // bio (SQL v11) → list_visibility (SQL v7) → básico.
   const tiers = [
+    "id,username,display_name,avatar_url,created_at,list_visibility,bio,banner_url,featured_medal_ids",
     "id,username,display_name,avatar_url,created_at,list_visibility,bio,banner_url",
     "id,username,display_name,avatar_url,created_at,list_visibility,bio",
     "id,username,display_name,avatar_url,created_at,list_visibility",
@@ -9923,6 +10005,147 @@ function formatMedalCurrent(medal) {
     : `faltam ${Math.ceil(medal.remaining).toLocaleString("pt-BR")} (${current.toLocaleString("pt-BR")} de ${target})`;
 }
 
+/* ---------- v29 itens 129/130: 3 medalhas em destaque ----------
+   A pessoa escolhe até 3 medalhas conquistadas para exibir
+   no perfil. Só a dona da conta vê TODAS as medalhas dela;
+   as outras pessoas veem só as 3 escolhidas. Quem garante
+   isso é o banco (SQL v17): o resumo público devolve só o
+   nível e as 3 escolhidas, nunca os totais que revelariam
+   a lista completa. Antes do SQL v17, a escolha fica só
+   neste aparelho (aviso honesto na tela) e o site continua
+   mostrando só as escolhidas no perfil dos outros. */
+let achievementsPanelOpen = false;
+function medalById(id) {
+  return ACHIEVEMENT_MEDALS.find((medal) => medal.id === id) || null;
+}
+function normalizeFeaturedMedalIds(ids) {
+  const seen = new Set();
+  const clean = [];
+  (Array.isArray(ids) ? ids : []).forEach((id) => {
+    const key = String(id || "");
+    if (!seen.has(key) && medalById(key) && clean.length < 3) {
+      seen.add(key);
+      clean.push(key);
+    }
+  });
+  return clean;
+}
+function featuredMedalsLocalKey() {
+  return `animstar.featuredMedals.${currentUser()?.id || "visitante"}`;
+}
+function featuredMedalsPersisted() {
+  return Boolean(myProfile && "featured_medal_ids" in myProfile);
+}
+function getMyFeaturedMedalIds() {
+  if (featuredMedalsPersisted()) {
+    return normalizeFeaturedMedalIds(myProfile.featured_medal_ids);
+  }
+  try {
+    return normalizeFeaturedMedalIds(
+      JSON.parse(localStorage.getItem(featuredMedalsLocalKey()) || "[]"));
+  } catch { return []; }
+}
+async function saveFeaturedMedalIds(ids) {
+  const clean = normalizeFeaturedMedalIds(ids);
+  if (featuredMedalsPersisted()) {
+    const data = await restFetch("/rest/v1/rpc/set_featured_medals", {
+      method: "POST", body: { p_medal_ids: clean },
+    });
+    const saved = normalizeFeaturedMedalIds(
+      Array.isArray(data) ? data : data?.featured_medal_ids ?? clean);
+    if (myProfile) myProfile = { ...myProfile, featured_medal_ids: saved };
+    try { localStorage.removeItem(featuredMedalsLocalKey()); } catch { /* segue */ }
+    return saved;
+  }
+  try {
+    localStorage.setItem(featuredMedalsLocalKey(), JSON.stringify(clean));
+  } catch { /* sem localStorage: escolha só nesta visita */ }
+  return clean;
+}
+function buildFeaturedMedalSlots(featuredIds, { own = false } = {}) {
+  const wrap = document.createElement("div");
+  wrap.className = "featured-medals";
+  const chosen = normalizeFeaturedMedalIds(featuredIds);
+  for (let slot = 0; slot < 3; slot += 1) {
+    const medal = medalById(chosen[slot]);
+    const cell = document.createElement("div");
+    if (medal) {
+      cell.className = "featured-medal";
+      cell.dataset.featuredSlot = String(slot + 1);
+      const icon = document.createElement("span");
+      icon.className = "featured-medal__icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.textContent = medal.icon;
+      const title = document.createElement("span");
+      title.className = "featured-medal__title";
+      title.textContent = medal.title;
+      const desc = document.createElement("span");
+      desc.className = "featured-medal__desc";
+      desc.textContent = medal.desc;
+      cell.append(icon, title, desc);
+    } else {
+      cell.className = "featured-medal featured-medal--empty";
+      cell.dataset.featuredSlot = String(slot + 1);
+      const icon = document.createElement("span");
+      icon.className = "featured-medal__icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.textContent = "☆";
+      const title = document.createElement("span");
+      title.className = "featured-medal__title";
+      title.textContent = own ? "Vaga livre" : "—";
+      const desc = document.createElement("span");
+      desc.className = "featured-medal__desc";
+      desc.textContent = own
+        ? "Toque em “☆ Destaque” numa medalha conquistada aqui embaixo."
+        : "Nenhuma medalha escolhida para esta vaga.";
+      cell.append(icon, title, desc);
+    }
+    wrap.appendChild(cell);
+  }
+  return wrap;
+}
+function refreshFeaturedMedalUI(box, featuredIds) {
+  if (!box) return;
+  const chosen = normalizeFeaturedMedalIds(featuredIds);
+  const old = box.querySelector(".featured-medals");
+  if (old) old.replaceWith(buildFeaturedMedalSlots(chosen, { own: true }));
+  box.querySelectorAll("[data-featured-medal]").forEach((btn) => {
+    const active = chosen.includes(btn.dataset.featuredMedal);
+    btn.setAttribute("aria-pressed", String(active));
+    btn.textContent = active ? "⭐ Em destaque" : "☆ Destaque";
+    btn.classList.toggle("is-active", active);
+    btn.closest(".medal")?.classList.toggle("medal--featured", active);
+  });
+  const count = box.querySelector(".featured-medals__count");
+  if (count) {
+    count.textContent = `⭐ Medalhas em destaque (${chosen.length} de 3)`;
+  }
+}
+async function toggleFeaturedMedal(medal, box) {
+  const current = getMyFeaturedMedalIds();
+  let next;
+  if (current.includes(medal.id)) {
+    next = current.filter((id) => id !== medal.id);
+  } else if (current.length >= 3) {
+    showToast("Você já tem 3 medalhas em destaque. Tire uma para colocar outra. ⭐");
+    return;
+  } else {
+    next = [...current, medal.id];
+  }
+  refreshFeaturedMedalUI(box, next);
+  try {
+    const saved = await saveFeaturedMedalIds(next);
+    refreshFeaturedMedalUI(box, saved);
+    showToast(featuredMedalsPersisted()
+      ? "⭐ Medalhas em destaque salvas!"
+      : "⭐ Escolha guardada neste aparelho. Ela passa a valer para todo mundo depois da atualização do banco (SQL v17).");
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao salvar medalhas em destaque", error);
+    refreshFeaturedMedalUI(box, current);
+    showToast("Não consegui salvar as medalhas em destaque agora. Tente de novo.");
+  }
+}
+
 function buildAchievementsBox(stats, { own = false } = {}) {
   const result = computeAchievements(stats);
   const { stats: s, level, nextLevel } = result;
@@ -9982,90 +10205,172 @@ function buildAchievementsBox(stats, { own = false } = {}) {
   chips.textContent = chipTexts.join(" · ");
   box.appendChild(chips);
 
-  // Medalhas recolhidas por padrão (v17, item 45): a tela do
-  // perfil fica curta e só expande quando a pessoa tocar.
+  // v29 item 129: as 3 escolhidas em destaque, sempre
+  // visíveis no topo das conquistas.
+  const featuredIds = own ? getMyFeaturedMedalIds() : [];
+  const featuredTitle = document.createElement("p");
+  featuredTitle.className = "achievements__subtitle featured-medals__count";
+  featuredTitle.textContent = `⭐ Medalhas em destaque (${featuredIds.length} de 3)`;
+  box.appendChild(featuredTitle);
+  box.appendChild(buildFeaturedMedalSlots(featuredIds, { own }));
+  const featuredNote = document.createElement("p");
+  featuredNote.className = "profile-box__note";
+  featuredNote.textContent = featuredMedalsPersisted()
+    ? "São só essas 3 que as outras pessoas veem no seu perfil. Todas as suas medalhas, só você vê."
+    : "São só essas 3 que as outras pessoas veem no seu perfil — todas as suas medalhas, só você vê. "
+      + "Antes da atualização do banco (SQL v17), a escolha fica guardada só neste aparelho.";
+  box.appendChild(featuredNote);
+
+  // Medalhas recolhidas por padrão (v17, item 45) e, ao
+  // expandir, em grade quadradinha (v29, item 130): menos
+  // rolagem, tudo de uma vez na tela.
   const toggle = document.createElement("button");
   toggle.type = "button";
   toggle.className = "achievements__toggle";
-  toggle.setAttribute("aria-expanded", "false");
+  toggle.setAttribute("aria-expanded", String(achievementsPanelOpen));
   const toggleLabel = document.createElement("span");
   toggleLabel.textContent = result.earnedMedals.length
-    ? `🏅 Medalhas conquistadas (${result.earnedMedals.length} de ${result.medals.length})`
-    : `🏅 Medalhas (0 de ${result.medals.length})`;
+    ? `🏅 Todas as minhas medalhas (${result.earnedMedals.length} de ${result.medals.length})`
+    : `🏅 Todas as minhas medalhas (0 de ${result.medals.length})`;
   const toggleHint = document.createElement("small");
-  toggleHint.textContent = "ver ▾";
+  toggleHint.textContent = achievementsPanelOpen ? "esconder ▴" : "ver ▾";
   toggle.append(toggleLabel, toggleHint);
   const panel = document.createElement("div");
   panel.className = "achievements__medals";
-  panel.hidden = true;
+  panel.hidden = !achievementsPanelOpen;
   toggle.addEventListener("click", () => {
-    panel.hidden = !panel.hidden;
-    toggle.setAttribute("aria-expanded", String(!panel.hidden));
-    toggleHint.textContent = panel.hidden ? "ver ▾" : "esconder ▴";
+    achievementsPanelOpen = !achievementsPanelOpen;
+    panel.hidden = !achievementsPanelOpen;
+    toggle.setAttribute("aria-expanded", String(achievementsPanelOpen));
+    toggleHint.textContent = achievementsPanelOpen ? "esconder ▴" : "ver ▾";
   });
   box.append(toggle, panel);
 
-    const earnedTitle = document.createElement("p");
-    earnedTitle.className = "achievements__subtitle";
-    earnedTitle.textContent = result.earnedMedals.length
-      ? `Medalhas conquistadas (${result.earnedMedals.length} de ${result.medals.length})`
-      : "Medalhas";
-    panel.appendChild(earnedTitle);
+  const earnedTitle = document.createElement("p");
+  earnedTitle.className = "achievements__subtitle";
+  earnedTitle.textContent = result.earnedMedals.length
+    ? `Medalhas conquistadas (${result.earnedMedals.length} de ${result.medals.length}) — toque em “☆ Destaque” para exibir até 3 no perfil`
+    : "Medalhas";
+  panel.appendChild(earnedTitle);
 
-    if (result.earnedMedals.length) {
-      const grid = document.createElement("ul");
-      grid.className = "medal-grid";
-      result.earnedMedals.forEach((medal) => {
-        const li = document.createElement("li");
-        li.className = "medal medal--earned";
-        const medalIcon = document.createElement("span");
-        medalIcon.className = "medal__icon";
-        medalIcon.setAttribute("aria-hidden", "true");
-        medalIcon.textContent = medal.icon;
-        const medalTitle = document.createElement("span");
-        medalTitle.className = "medal__title";
-        medalTitle.textContent = medal.title;
-        const medalDesc = document.createElement("span");
-        medalDesc.className = "medal__desc";
-        medalDesc.textContent = medal.desc;
-        li.append(medalIcon, medalTitle, medalDesc);
-        grid.appendChild(li);
-      });
-      panel.appendChild(grid);
-    } else {
-      const note = document.createElement("p");
-      note.className = "profile-box__note";
-      note.textContent = own
-        ? "Nenhuma medalha ainda — conclua um título ou veja alguns episódios e a primeira aparece aqui. ✦"
-        : "Nenhuma medalha ainda.";
-      panel.appendChild(note);
-    }
-
-    if (result.nextMedals.length) {
-      const nextTitle = document.createElement("p");
-      nextTitle.className = "achievements__subtitle";
-      nextTitle.textContent = own ? "Próximas medalhas (quase lá!)" : "Próximas medalhas";
-      panel.appendChild(nextTitle);
-      const list = document.createElement("ul");
-      list.className = "medal-next";
-      result.nextMedals.slice(0, 4).forEach((medal) => {
-        const li = document.createElement("li");
-        const name = document.createElement("span");
-        name.textContent = `${medal.icon} ${medal.title} — ${medal.desc.toLowerCase()}`;
-        const progress = document.createElement("strong");
-        progress.textContent = formatMedalCurrent(medal);
-        li.append(name, progress);
-        list.appendChild(li);
-      });
-      panel.appendChild(list);
-    }
-
+  if (result.earnedMedals.length) {
+    const grid = document.createElement("ul");
+    grid.className = "medal-grid";
+    result.earnedMedals.forEach((medal) => {
+      const li = document.createElement("li");
+      const active = featuredIds.includes(medal.id);
+      li.className = `medal medal--earned${active ? " medal--featured" : ""}`;
+      const medalIcon = document.createElement("span");
+      medalIcon.className = "medal__icon";
+      medalIcon.setAttribute("aria-hidden", "true");
+      medalIcon.textContent = medal.icon;
+      const medalTitle = document.createElement("span");
+      medalTitle.className = "medal__title";
+      medalTitle.textContent = medal.title;
+      const medalDesc = document.createElement("span");
+      medalDesc.className = "medal__desc";
+      medalDesc.textContent = medal.desc;
+      const pin = document.createElement("button");
+      pin.type = "button";
+      pin.className = `medal__pin${active ? " is-active" : ""}`;
+      pin.dataset.featuredMedal = medal.id;
+      pin.setAttribute("aria-pressed", String(active));
+      pin.setAttribute("aria-label",
+        `${active ? "Tirar" : "Colocar"} a medalha ${medal.title} ${active ? "do" : "em"} destaque no perfil`);
+      pin.textContent = active ? "⭐ Em destaque" : "☆ Destaque";
+      pin.addEventListener("click", () => toggleFeaturedMedal(medal, box));
+      li.append(medalIcon, medalTitle, medalDesc, pin);
+      grid.appendChild(li);
+    });
+    panel.appendChild(grid);
+  } else {
     const note = document.createElement("p");
     note.className = "profile-box__note";
     note.textContent =
-      "O nível sobe com o tempo assistido estimado (episódios × duração média). "
-      + "As medalhas contam títulos concluídos, horas, episódios, dias com tempo registrado, sequência de dias, notas dadas, filmes concluídos, tamanho da lista e anos de conta.";
+      "Nenhuma medalha ainda — conclua um título ou veja alguns episódios e a primeira aparece aqui. ✦";
     panel.appendChild(note);
+  }
+
+  if (result.nextMedals.length) {
+    const nextTitle = document.createElement("p");
+    nextTitle.className = "achievements__subtitle";
+    nextTitle.textContent = "Próximas medalhas (quase lá!)";
+    panel.appendChild(nextTitle);
+    const list = document.createElement("ul");
+    list.className = "medal-grid medal-grid--next";
+    result.nextMedals.slice(0, 8).forEach((medal) => {
+      const li = document.createElement("li");
+      li.className = "medal medal--next";
+      const medalIcon = document.createElement("span");
+      medalIcon.className = "medal__icon";
+      medalIcon.setAttribute("aria-hidden", "true");
+      medalIcon.textContent = medal.icon;
+      const medalTitle = document.createElement("span");
+      medalTitle.className = "medal__title";
+      medalTitle.textContent = medal.title;
+      const medalDesc = document.createElement("span");
+      medalDesc.className = "medal__desc";
+      medalDesc.textContent = medal.desc;
+      const progress = document.createElement("strong");
+      progress.className = "medal__progress";
+      progress.textContent = formatMedalCurrent(medal);
+      li.append(medalIcon, medalTitle, medalDesc, progress);
+      list.appendChild(li);
+    });
+    panel.appendChild(list);
+  }
+
+  const note = document.createElement("p");
+  note.className = "profile-box__note";
+  note.textContent =
+    "O nível sobe com o tempo assistido estimado (episódios × duração média). "
+    + "As medalhas contam títulos concluídos, horas, episódios, dias com tempo registrado, sequência de dias, notas dadas, filmes concluídos, tamanho da lista e anos de conta.";
+  panel.appendChild(note);
+  return box;
+}
+
+/* Conquistas no perfil dos outros (v29, itens 129/130):
+   nível + SÓ as 3 medalhas escolhidas. Nenhum total, nenhuma
+   contagem de medalhas, nenhuma lista completa — nem se o
+   banco antigo ainda devolver os totais (eles são descartados
+   em fetchAchievementsSummary). */
+function buildPublicAchievementsBox(summary, profile) {
+  const box = document.createElement("div");
+  box.className = "profile-box achievements";
+  const title = document.createElement("h3");
+  title.className = "profile-box__title";
+  title.textContent = "🏆 Conquistas";
+  box.appendChild(title);
+  const levelNumber = Number(summary?.levelNumber) || null;
+  const level = levelNumber
+    ? ACHIEVEMENT_LEVELS[Math.min(ACHIEVEMENT_LEVELS.length, Math.max(1, levelNumber)) - 1]
+    : null;
+  if (level) {
+    const head = document.createElement("div");
+    head.className = "achievements__head";
+    const icon = document.createElement("span");
+    icon.className = "achievements__level-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = level.icon;
+    const levelName = document.createElement("p");
+    levelName.className = "achievements__level";
+    levelName.textContent = `Nível ${levelNumber} — ${level.name}`;
+    head.append(icon, levelName);
+    box.appendChild(head);
+  }
+  const featuredIds = normalizeFeaturedMedalIds(
+    profile?.featured_medal_ids ?? summary?.featuredMedalIds);
+  const featuredTitle = document.createElement("p");
+  featuredTitle.className = "achievements__subtitle";
+  featuredTitle.textContent = "⭐ Medalhas em destaque";
+  box.appendChild(featuredTitle);
+  box.appendChild(buildFeaturedMedalSlots(featuredIds));
+  const note = document.createElement("p");
+  note.className = "profile-box__note";
+  note.textContent = featuredIds.length
+    ? "Só as medalhas que esta pessoa escolheu exibir. Todas as medalhas dela, só ela vê. ✦"
+    : "Esta pessoa ainda não escolheu medalhas para exibir. Todas as medalhas dela, só ela vê. ✦";
+  box.appendChild(note);
   return box;
 }
 
@@ -10238,9 +10543,9 @@ function pumpMedalToastQueue() {
 
 /* ---------- Emoji do nível ao lado do nome (v17, item 46) ----------
    O nível vem do tempo assistido estimado. Para outra pessoa,
-   usamos o resumo agregado público das conquistas (SQL v7/v9):
-   só o total de minutos, nunca os títulos de quem escondeu a
-   lista. Sem resumo (antes do SQL), nenhum emoji é inventado:
+   usamos o resumo público das conquistas (SQL v17): só o
+   número do nível, nunca totais nem títulos. Sem resumo,
+   nenhum emoji é inventado:
    o espaço ao lado do nome simplesmente fica vazio. */
 const levelSummaryCache = new Map(); // userId -> {icon,name,progress,nextName} | null
 const levelSummaryPending = new Map(); // userId -> Promise
@@ -10254,6 +10559,17 @@ function levelInfoFromMinutes(minutes) {
     progress: result.progress,
     nextName: result.nextLevel?.name || null,
     hoursToNext: result.hoursToNext,
+  };
+}
+
+function levelInfoFromNumber(levelNumber) {
+  const number = Math.min(ACHIEVEMENT_LEVELS.length,
+    Math.max(1, Number(levelNumber) || 1));
+  const level = ACHIEVEMENT_LEVELS[number - 1];
+  const next = ACHIEVEMENT_LEVELS[number] || null;
+  return {
+    icon: level.icon, name: level.name, number,
+    progress: null, nextName: next?.name || null, hoursToNext: null,
   };
 }
 
@@ -10332,8 +10648,12 @@ async function ensureLevelInfos(userIds) {
     }
     wanted.forEach((id) => {
       const row = summaries[id];
+      // SQL v17: só o número do nível. Banco antigo: minutos
+      // (usados só para o nível e descartados em seguida).
       levelSummaryCache.set(id, row
-        ? levelInfoFromMinutes(row.minutes)
+        ? (row.level_number ?? row.levelNumber
+          ? levelInfoFromNumber(row.level_number ?? row.levelNumber)
+          : levelInfoFromMinutes(row.minutes))
         : null);
     });
     fillLevelEmojiPlaceholders();
@@ -10793,9 +11113,8 @@ function refreshOnlineIndicators() {
 
 /* ---------- Perfil público (#/perfil/@username) ---------- */
 
-/* Resumo agregado das conquistas (SQL v7): só números, mesmo
-   quando a lista da pessoa está escondida. Antes do SQL v7 a
-   função não existe e devolvemos null, sem quebrar. */
+/* Resumo público das conquistas (v29): só o nível e as 3
+   medalhas em destaque da pessoa — nunca os totais. */
 async function fetchAchievementsSummary(userId) {
   try {
     const path = "/rest/v1/rpc/profile_achievements_summary";
@@ -10805,15 +11124,20 @@ async function fetchAchievementsSummary(userId) {
       : await supabaseFetch(path, options);
     const row = Array.isArray(data) ? data[0] : data;
     if (!row || typeof row !== "object") return null;
+    // v29 itens 129/130: para outra pessoa, só nível + as 3
+    // medalhas escolhidas. Se o banco ainda for o antigo e
+    // devolver os totais (concluídos, horas, episódios…),
+    // eles são DESCARTADOS aqui — a tela nunca mostra a
+    // lista completa de medalhas de ninguém. A garantia no
+    // banco vem com o SQL v17.
+    const levelNumber = row.level_number ?? row.levelNumber
+      ?? (row.minutes !== undefined && row.minutes !== null
+        ? levelInfoFromMinutes(row.minutes).number
+        : null);
     return {
-      minutes: row.minutes,
-      completed: row.completed,
-      episodes: row.episodes,
-      movies: row.movies,
-      rated: row.rated,
-      totalTitles: row.total_titles,
-      activeDays: row.active_days,
-      bestStreak: row.best_streak,
+      levelNumber: levelNumber ? Number(levelNumber) : null,
+      featuredMedalIds: normalizeFeaturedMedalIds(
+        row.featured_medal_ids ?? row.featuredMedalIds),
     };
   } catch {
     return null;
@@ -11044,8 +11368,8 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
   const name = document.createElement("p");
   name.className = "profile-head__name";
   name.textContent = personDisplayName(profile);
-  if (summary) {
-    const info = levelInfoFromMinutes(summary.minutes);
+  if (summary?.levelNumber) {
+    const info = levelInfoFromNumber(summary.levelNumber);
     levelSummaryCache.set(profile.id, info);
     name.appendChild(createLevelEmoji(profile.id, info));
   } else {
@@ -11085,38 +11409,18 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
     socialBox.appendChild(buildSocialCounters(socialCounts, profile));
     card.appendChild(socialBox);
   }
-  if (bioText) {
-    const bioEl = document.createElement("p");
-    bioEl.className = "profile-bio";
-    bioEl.id = "pp-bio";
-    bioEl.textContent = bioText;
-    card.appendChild(bioEl);
-  }
-
-  if (summary) {
-    card.appendChild(buildAchievementsBox({ ...summary, accountYears: accountYearsFrom(profile.created_at) }));
-  } else if (visible && items.length) {
-    // Antes do SQL v7, calcula do que a lista visível mostra.
-    card.appendChild(buildAchievementsBox(
-      achievementStatsFromItems(items, null, profile.created_at)));
-  } else {
-    const box = document.createElement("div");
-    box.className = "profile-box";
-    const boxTitle = document.createElement("h3");
-    boxTitle.className = "profile-box__title";
-    boxTitle.textContent = "🏆 Conquistas";
-    const note = document.createElement("p");
-    note.className = "profile-box__note";
-    note.textContent =
-      "O nível e as medalhas desta pessoa aparecem depois da atualização "
-      + "do banco (SQL v7). O nome, a foto e o @ já estão aqui! ✦";
-    box.append(boxTitle, note);
-    card.appendChild(box);
-  }
+  // v29 itens 124/125: bio em caixinha de destaque entre os
+  // contadores e os Favoritos, igual ao perfil próprio.
+  const bioCard = buildBioCard(bioText);
+  if (bioCard) card.appendChild(bioCard);
 
   if (favorites?.length && !blockedByMe.has(profile.id)) {
     card.appendChild(buildFavoritesBox(favorites));
   }
+
+  // v29 itens 129/130: nível + só as 3 medalhas escolhidas.
+  card.appendChild(buildPublicAchievementsBox(summary, profile));
+
   if (visible && items?.length) {
     card.appendChild(buildTopGenresBox(normalizedItemsOf(items), { limit: 3 }));
   }
@@ -11338,6 +11642,8 @@ const HELP_CONTENT = {
         "O botão ☰ ao lado da logo abre o menu com busca rápida e toda a navegação. Animes, Séries e Filmes do menu abrem o catálogo completo daquele tipo — todos os títulos da fonte, do mais popular ao menos popular, reordenáveis por nota, nome ou data e filtráveis por gênero. A página inicial continua sendo a vitrine."],
       ["Mais populares e selo de idade",
         "Tocando em “Mais populares” (ou nas seções de séries e filmes) você cai no catálogo completo já ordenado por popularidade. O selinho no canto de cada capa é a classificação indicativa da fonte — sem dado na fonte, sem selo inventado."],
+      ["🕐 Buscas recentes e 📲 instalar o app",
+        "Suas últimas buscas ficam embaixo da caixa de busca, num toque para repetir — guardadas só neste aparelho, com botão para limpar. No celular, o cartão “ANIMSTAR na tela inicial” instala o aplicativo (no iPhone: Compartilhar → Adicionar à Tela de Início); o × esconde o convite por 30 dias."],
       ["🎲 Me surpreenda",
         "O botão dourado abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. Visitante sorteia por popularidade e nota."],
       ["🏆 Ranking ANIMSTAR",
@@ -11429,19 +11735,19 @@ const HELP_CONTENT = {
     title: "Como funciona o perfil",
     items: [
       ["Perfil limpo, edição em Configurações",
-        "O perfil fica como as outras pessoas veem. Foto, capa, nome, @, bio, privacidade, ranking, backup e excluir conta moram em ⚙️ Configurações, no menu ☰. O botão “Ver minhas estatísticas” continua aqui no perfil."],
+        "O perfil fica como as outras pessoas veem — com uma exceção: a bio, que você vê e edita aqui mesmo, na caixinha de destaque entre os contadores e os Favoritos. Foto, capa, nome, @, privacidade, ranking, backup e excluir conta moram em ⚙️ Configurações, no menu ☰. O botão “Ver minhas estatísticas” continua aqui no perfil."],
       ["Capa do perfil e gêneros",
         "Em Configurações você pode escolher uma capa (imagem larga de fundo do perfil), ver a prévia enquanto escolhe e ajustar a posição antes de salvar; depois de salvar, a prévia recolhe. O perfil mostra o top 3 dos seus gêneros mais assistidos; nas Estatísticas é top 5, com botão para expandir e ver todos. Quem vê seus gêneros segue a privacidade da sua lista. A cada ano de conta você ganha o selo 🎂 e uma medalha de aniversário (1 a 5 anos)."],
       ["Estatísticas",
         "O tempo assistido mora na tela de Estatísticas: Hoje, Semana, Mês, Ano e Total geral. Toque no botão azul para abrir."],
       ["Conquistas: nível e medalhas",
-        "Seu nível espacial (Cadete 0h, Explorador 25h, Viajante Estelar 75h, Navegador 150h, Capitão 300h, Comandante 600h, Almirante Estelar 1.200h, Guardião da Galáxia 2.500h, Mestre das Constelações 5.000h e Lenda do ANIMSTAR 10.000h) sobe com o tempo assistido estimado. O emoji do nível aparece ao lado do seu nome e a barrinha no topo mostra o progresso. São 50 medalhas — elas ficam recolhidas no perfil e expandem ao tocar."],
+        "Seu nível espacial (Cadete 0h, Explorador 25h, Viajante Estelar 75h, Navegador 150h, Capitão 300h, Comandante 600h, Almirante Estelar 1.200h, Guardião da Galáxia 2.500h, Mestre das Constelações 5.000h e Lenda do ANIMSTAR 10.000h) sobe com o tempo assistido estimado. O emoji do nível aparece ao lado do seu nome e a barrinha no topo mostra o progresso. São 50 medalhas — elas ficam recolhidas no perfil e, ao expandir, aparecem em grade quadradinha. Você escolhe até 3 para exibir em destaque (toque em “☆ Destaque” numa medalha conquistada): são só essas 3 que as outras pessoas veem; todas as suas medalhas, só você vê."],
       ["Quem pode ver minha lista",
-        "Você escolhe em Configurações: lista pública (qualquer pessoa), só amigos (padrão — só quem você aceitou) ou só você. Nome, foto, @, nível e medalhas aparecem no seu perfil público para todo mundo; os títulos da lista, só para quem você escolher. Seu e-mail nunca aparece."],
+        "Você escolhe em Configurações: lista pública (qualquer pessoa), só amigos (padrão — só quem você aceitou) ou só você. Nome, foto, @, bio, nível e as 3 medalhas em destaque aparecem no seu perfil público para todo mundo; todas as suas medalhas, só você vê; os títulos da lista, só para quem você escolher. Seu e-mail nunca aparece."],
       ["⭐ Favoritos e 🏆 ranking",
-        "Escolha 5 capas favoritas (anime, série ou filme misturados) para expor no seu perfil — toque numa vaga vazia, escolha da sua lista ou busque no catálogo, e use as setinhas para ordenar. Quem vê os favoritos segue a privacidade da sua lista. E se quiser disputar o top 5 de tempo assistido da página inicial, ligue “Aparecer no ranking” em Configurações: ele vem desligado e ninguém entra sem escolher."],
+        "Escolha 5 capas favoritas (anime, série ou filme misturados) para expor no seu perfil em escadinha — o nº 1 é o maior, diminuindo até o nº 5. Toque numa vaga vazia, escolha da sua lista ou busque no catálogo, e use as setinhas para ordenar. Quem vê os favoritos segue a privacidade da sua lista. E se quiser disputar o top 5 de tempo assistido da página inicial, ligue “Aparecer no ranking” em Configurações: ele vem desligado e ninguém entra sem escolher."],
       ["Bio, seguindo e seguidores",
-        "Entre os contadores e os Favoritos aparece a sua bio (edite em Configurações, até 160 caracteres). Os contadores mostram quantas pessoas você segue, quantas te seguem e quantos comentários você fez. Seguir de volta quem te segue vira amizade e libera a lista “só amigos”."],
+        "Entre os contadores e os Favoritos, na caixinha de destaque, aparece a sua bio — toque em “Editar bio” aqui mesmo no perfil (até 160 caracteres; ela não fica mais nas Configurações). Os contadores mostram quantas pessoas você segue, quantas te seguem e quantos comentários você fez. Seguir de volta quem te segue vira amizade e libera a lista “só amigos”."],
       ["🛡️ Moderação e privacidade",
         "Só o dono do site é o moderador — ninguém mais. No perfil dele fica a aba de moderação, com denúncias e comentários públicos para apagar, além de remover capa, bio ou foto ofensiva e suspender conta abusiva. Mas o moderador NÃO vê sua lista privada, seu e-mail, sua senha nem suas notificações — o banco bloqueia isso até para ele."],
       ["Amigos, backup e excluir conta",
@@ -11452,16 +11758,18 @@ const HELP_CONTENT = {
     title: "Como funcionam as Configurações",
     items: [
       ["Toda a edição da conta aqui",
-        "Foto, capa, nome de exibição, @, bio, quem pode ver sua lista, aparecer no ranking, backup e excluir conta. O perfil em si fica limpo, como as outras pessoas veem — só o botão de estatísticas continua lá."],
+        "Foto, capa, nome de exibição, @, quem pode ver sua lista, aparecer no ranking, backup e excluir conta. A bio não fica aqui: ela se edita no próprio perfil, na caixinha de destaque. O perfil em si fica limpo, como as outras pessoas veem — só o botão de estatísticas continua lá."],
       ["Capa do perfil",
         "Escolha uma imagem larga, confira a prévia e ajuste a posição. Depois de salvar, a prévia recolhe e fica só a capa no perfil."],
       ["Privacidade",
-        "Seu e-mail aparece só aqui, para você. Nome, foto, @, bio, nível e medalhas são públicos; os títulos da lista seguem a sua escolha de privacidade."],
+        "Seu e-mail aparece só aqui, para você. Nome, foto, @, bio, nível e as 3 medalhas em destaque são públicos; todas as suas medalhas, só você vê; os títulos da lista seguem a sua escolha de privacidade."],
     ],
   },
   search: {
     title: "Como funciona a busca",
     items: [
+      ["Buscas recentes",
+        "Embaixo da caixa de busca ficam as suas buscas recentes, num toque para repetir na aba certa. Elas ficam guardadas só neste aparelho — toque em “Limpar” para apagar tudo."],
       ["Filtro rápido",
         "Nos resultados, filtre por ano, nota mínima e “Só minha lista” sem buscar de novo. A nota do filtro é a da fonte do card."],
       ["Anime × animação ocidental",
@@ -11489,11 +11797,11 @@ const HELP_CONTENT = {
     title: "Como funciona o perfil público",
     items: [
       ["O que aparece para todo mundo",
-        "Capa, foto, nome, @, bio, desde quando a pessoa é membro, se ela está online agora, o nível, as medalhas, os contadores, os favoritos, o top 3 de gêneros (conforme a privacidade), amigos em comum e a comparação de estatísticas. Um botão só: seguir de volta quem te segue vira amizade e libera a lista “só amigos”."],
+        "Capa, foto, nome, @, bio na caixinha de destaque, desde quando a pessoa é membro, se ela está online agora, o nível, as 3 medalhas que ela escolheu exibir, os contadores, os favoritos em escadinha, o top 3 de gêneros (conforme a privacidade), amigos em comum e a comparação de estatísticas. Um botão só: seguir de volta quem te segue vira amizade e libera a lista “só amigos”."],
       ["A lista depende da privacidade",
         "Cada pessoa escolhe quem vê a própria lista: pública, só amigos (padrão — quem se segue dos dois lados) ou só ela mesma. Nem o admin do site vê lista privada, e-mail ou notificações de ninguém."],
       ["Conquistas",
-        "O nível sobe com o tempo assistido estimado e as medalhas premiam títulos concluídos, horas, episódios, dias de tela, sequência de dias e notas. Só os números aparecem — lista escondida continua escondida."],
+        "O nível sobe com o tempo assistido estimado. Das medalhas, você só vê as 3 que a pessoa escolheu exibir em destaque — todas as medalhas dela, só ela vê. Lista escondida continua escondida."],
     ],
   },
   season: {
@@ -13000,10 +13308,18 @@ function buildFavoritesBox(favorites, { own = false } = {}) {
 
   const row = document.createElement("div");
   row.className = "favorites-row";
+  // v29 item 128: escadinha — o nº 1 é o maior e vai
+  // diminuindo até o nº 5 (larguras no CSS, sem estourar
+  // a tela do celular).
   for (let slot = 1; slot <= 5; slot += 1) {
     const favorite = bySlot.get(slot);
     const cell = document.createElement("div");
-    cell.className = "favorite-slot";
+    cell.className = `favorite-slot favorite-slot--${slot}`;
+    cell.dataset.slot = String(slot);
+    const rank = document.createElement("span");
+    rank.className = "favorite-slot__rank";
+    rank.textContent = `nº ${slot}`;
+    cell.appendChild(rank);
     if (favorite) {
       const mediaType = MEDIA_TYPES[favorite.media_type] || MEDIA_TYPES.anime;
       const snapshot = favoriteSnapshot(favorite);
@@ -13065,8 +13381,8 @@ function buildFavoritesBox(favorites, { own = false } = {}) {
   const note = document.createElement("p");
   note.className = "profile-box__note";
   note.textContent = own
-    ? "Suas 5 capas em destaque, misturando anime, série e filme. Quem vê segue a privacidade da sua lista, aqui embaixo."
-    : "As 5 capas favoritas desta pessoa, misturando anime, série e filme.";
+    ? "Suas 5 capas em destaque em escadinha: o nº 1 é o maior. Misture anime, série e filme; use as setinhas para ordenar. Quem vê segue a privacidade da sua lista."
+    : "As 5 capas favoritas desta pessoa em escadinha: o nº 1 é o maior, misturando anime, série e filme.";
   box.appendChild(note);
   return box;
 }
@@ -16027,13 +16343,66 @@ function setupCrossover() {
    aviso honesto em vez de fingir que funciona.
    ============================================================ */
 
-/* ---------- Bio editável no lugar (item 71) ---------- */
+/* ---------- Bio no perfil (v29, itens 124/125) ----------
+   A bio saiu das Configurações: fica só no perfil, em
+   caixinha de destaque entre os contadores e os Favoritos,
+   para ver e editar no mesmo lugar. No perfil público ela
+   aparece na mesma caixinha, só para ler. */
+function setBioMessage(text, isOk = false) {
+  const box = document.getElementById("perfil-bio-message");
+  if (!box) return;
+  if (!text) { box.hidden = true; box.textContent = ""; return; }
+  box.textContent = text;
+  box.classList.toggle("is-ok", isOk);
+  box.hidden = false;
+}
+function updateBioCounter() {
+  const input = document.getElementById("perfil-bio-input");
+  const counter = document.getElementById("perfil-bio-count");
+  if (!input || !counter) return;
+  counter.textContent = `${input.value.trim().length} de 160 caracteres`;
+}
+function setBioEditorOpen(open) {
+  const editor = document.getElementById("perfil-bio-editor");
+  const editBtn = document.getElementById("perfil-bio-editar");
+  if (!editor || !editBtn) return;
+  editor.hidden = !open;
+  editBtn.setAttribute("aria-expanded", String(open));
+  editBtn.textContent = open ? "✏️ Editando a bio…" : "✏️ Editar bio";
+  if (open) {
+    setBioMessage(null);
+    const input = document.getElementById("perfil-bio-input");
+    input.value = String(myProfile?.bio || "").trim();
+    updateBioCounter();
+    input.focus({ preventScroll: true });
+  }
+}
+/* Caixinha da bio para o perfil público (só leitura). */
+function buildBioCard(bioText) {
+  const text = String(bioText || "").trim();
+  if (!text) return null;
+  const card = document.createElement("div");
+  card.className = "profile-bio-card";
+  card.id = "pp-bio";
+  const stars = document.createElement("span");
+  stars.className = "profile-bio-card__stars";
+  stars.setAttribute("aria-hidden", "true");
+  stars.textContent = "✦ · ✧ · ✦";
+  const label = document.createElement("p");
+  label.className = "profile-bio-card__label";
+  label.textContent = "✦ Bio";
+  const body = document.createElement("p");
+  body.className = "profile-bio profile-bio-card__text";
+  body.textContent = text;
+  card.append(stars, label, body);
+  return card;
+}
 async function saveBio() {
   if (!currentUser()) return;
   const input = document.getElementById("perfil-bio-input");
   const bio = input.value.trim();
   if (bio.length > 160) {
-    setProfileMessage("A bio pode ter no máximo 160 caracteres.");
+    setBioMessage("A bio pode ter no máximo 160 caracteres.");
     return;
   }
   const button = document.getElementById("perfil-bio-salvar");
@@ -16044,11 +16413,13 @@ async function saveBio() {
       prefer: "return=representation",
     });
     if (Array.isArray(rows) && rows[0]) myProfile = rows[0];
+    else if (myProfile) myProfile = { ...myProfile, bio: bio || null };
+    setBioEditorOpen(false);
+    renderProfile();
     showToast("✦ Bio salva!");
-    setProfileMessage("Bio salva! ✦", true);
   } catch (error) {
     console.error("ANIMSTAR: falha ao salvar bio", error);
-    setProfileMessage(isMissingColumnError(error)
+    setBioMessage(isMissingColumnError(error)
       ? "A bio liga depois da atualização do banco (SQL v14)."
       : "Não consegui salvar a bio agora. Verifique sua internet e tente de novo.");
   } finally {
@@ -16647,6 +17018,7 @@ async function exportBackup(kind) {
         username: myProfile.username,
         display_name: myProfile.display_name,
         bio: myProfile.bio || null,
+        medalhas_em_destaque: getMyFeaturedMedalIds(),
         membro_desde: myProfile.created_at || null,
       } : null,
       favoritos: favorites || [],
@@ -17015,8 +17387,30 @@ let initDone = false;
    O service worker guarda só a casca do site (HTML/CSS/JS,
    ícones e imagens do fundo) para abrir rápido e como app.
    Ele NUNCA intercepta Supabase/Kitsu/TMDB/YouTube — login,
-   listas e dados sempre vêm da rede, fresquinhos. */
+   listas e dados sempre vêm da rede, fresquinhos.
+   v29 item 126: o convite para instalar ficou bem visível
+   no celular — cartão na página inicial (além do botão do
+   rodapé), com caminho para iPhone (que não tem o botão
+   automático) e um × para esconder por 30 dias. */
 let deferredInstallPrompt = null;
+const INSTALL_DISMISSED_KEY = "animstar.installDismissedAt";
+
+function installCardDismissed() {
+  try {
+    const at = Number(localStorage.getItem(INSTALL_DISMISSED_KEY)) || 0;
+    return at > 0 && Date.now() - at < 30 * 24 * 60 * 60 * 1000;
+  } catch { return false; }
+}
+function isIosDevice() {
+  const ua = navigator.userAgent || "";
+  return /iphone|ipad|ipod/i.test(ua)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+function isMobileDevice() {
+  return isIosDevice()
+    || /android|mobile/i.test(navigator.userAgent || "")
+    || window.matchMedia("(pointer: coarse)").matches;
+}
 
 function setupPwa() {
   if ("serviceWorker" in navigator
@@ -17025,27 +17419,85 @@ function setupPwa() {
       /* sem service worker o site funciona igual, só não instala */
     });
   }
-  const button = document.getElementById("install-app");
-  if (!button) return;
+  const footerButton = document.getElementById("install-app");
+  const card = document.getElementById("install-card");
+  const cardButton = document.getElementById("install-card-btn");
+  const cardHint = document.getElementById("install-card-hint");
+  const dismiss = document.getElementById("install-card-dismiss");
   const standalone = window.matchMedia("(display-mode: standalone)").matches
     || window.navigator.standalone === true;
   if (standalone) return; // já é o aplicativo aberto
+
+  const showInvite = () => {
+    if (footerButton) footerButton.hidden = false;
+    // O cartão grande é do celular; no computador fica só o
+    // botão discreto do rodapé.
+    if (card && isMobileDevice() && !installCardDismissed()) {
+      card.hidden = false;
+    }
+  };
+  const hideInvite = () => {
+    if (footerButton) footerButton.hidden = true;
+    if (card) card.hidden = true;
+  };
+
+  // iPhone/iPad não disparam beforeinstallprompt: mostra o
+  // cartão com o caminho manual (Compartilhar → Adicionar à
+  // Tela de Início). Android sem o evento ainda (o Chrome só
+  // libera depois de um tempo de uso) também vê o cartão,
+  // com a dica do menu do navegador.
+  if (isMobileDevice() && card && !installCardDismissed()) {
+    card.hidden = false;
+    if (cardHint && isIosDevice()) {
+      cardHint.textContent =
+        "No iPhone: toque em Compartilhar e depois em “Adicionar à Tela de Início”.";
+    }
+  }
+
   window.addEventListener("beforeinstallprompt", (event) => {
     event.preventDefault();
     deferredInstallPrompt = event;
-    button.hidden = false;
+    if (cardHint) {
+      cardHint.textContent = "Instale o aplicativo: abre em tela cheia, igual a um app.";
+    }
+    showInvite();
   });
   window.addEventListener("appinstalled", () => {
     deferredInstallPrompt = null;
-    button.hidden = true;
+    hideInvite();
     showToast("✦ ANIMSTAR instalado! Ele está na sua tela inicial.");
   });
-  button.addEventListener("click", async () => {
-    if (!deferredInstallPrompt) return;
-    deferredInstallPrompt.prompt();
-    try { await deferredInstallPrompt.userChoice; } catch { /* pessoa desistiu */ }
-    deferredInstallPrompt = null;
-    button.hidden = true;
+
+  const install = async () => {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      try { await deferredInstallPrompt.userChoice; } catch { /* pessoa desistiu */ }
+      deferredInstallPrompt = null;
+      hideInvite();
+      return;
+    }
+    // Sem o botão automático do navegador: ensina o caminho.
+    if (isIosDevice()) {
+      showToast("📲 No iPhone: toque em Compartilhar (o quadradinho com seta) e depois em “Adicionar à Tela de Início”.");
+      if (cardHint) {
+        cardHint.textContent =
+          "Toque em Compartilhar (quadradinho com seta, embaixo) → “Adicionar à Tela de Início” → Adicionar.";
+      }
+    } else {
+      showToast("📲 Toque no menu do navegador (⋮) e escolha “Instalar aplicativo” ou “Adicionar à tela inicial”.");
+      if (cardHint) {
+        cardHint.textContent =
+          "Menu do navegador (⋮, no canto) → “Instalar aplicativo” ou “Adicionar à tela inicial”.";
+      }
+    }
+  };
+  footerButton?.addEventListener("click", install);
+  cardButton?.addEventListener("click", install);
+  dismiss?.addEventListener("click", () => {
+    try {
+      localStorage.setItem(INSTALL_DISMISSED_KEY, String(Date.now()));
+    } catch { /* segue */ }
+    if (card) card.hidden = true;
   });
 }
 

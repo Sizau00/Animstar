@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=28">
+  <link rel="stylesheet" href="styles.css?v=29">
 </head>
 <body data-media-type="anime">
   <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
@@ -134,6 +134,25 @@
         >
         <button type="submit" class="btn btn--cyan">Buscar</button>
       </form>
+      <!-- v29 item 127: buscas recentes guardadas só neste
+           aparelho (localStorage), num toque para repetir. -->
+      <div class="search-history" id="search-history" hidden>
+        <span class="search-history__label">🕐 Buscas recentes</span>
+        <div class="search-history__chips" id="search-history-chips"></div>
+        <button type="button" class="search-history__clear" id="search-history-clear">Limpar</button>
+      </div>
+      <!-- v29 item 126: instalar o aplicativo bem visível no
+           celular (antes ficava escondido no rodapé). -->
+      <div class="install-card" id="install-card" hidden>
+        <span class="install-card__icon" aria-hidden="true">⭐</span>
+        <span class="install-card__texts">
+          <strong>ANIMSTAR na tela inicial</strong>
+          <small id="install-card-hint">Instale o aplicativo: abre em tela cheia, igual a um app.</small>
+        </span>
+        <button type="button" class="btn btn--amber btn--small install-card__btn" id="install-card-btn">📲 Instalar</button>
+        <button type="button" class="install-card__dismiss" id="install-card-dismiss"
+                aria-label="Esconder o convite para instalar">×</button>
+      </div>
       <button type="button" class="btn btn--amber surprise-btn" id="surprise-btn">🎲 Me surpreenda</button>
       <p class="surprise-hint" id="surprise-hint">Um título aleatório da aba aberta, com a sua cara.</p>
       <button type="button" class="btn btn--ghost search__back" id="resultados-voltar" hidden>← Voltar para a página inicial</button>
@@ -209,7 +228,8 @@
       <div id="detalhes-conteudo"></div>
     </section>
 
-    <!-- Perfil limpo (v28): edição mora em Configurações -->
+    <!-- Perfil (v29): limpo, com a bio editável aqui mesmo;
+         o resto da edição mora em Configurações -->
     <section class="section profile" id="perfil" hidden aria-labelledby="perfil-title">
       <div class="section__head">
         <h2 class="section__title" id="perfil-title">Meu perfil</h2>
@@ -225,7 +245,31 @@
           </div>
         </div>
         <div id="perfil-social"></div>
-        <p class="profile-bio" id="perfil-bio-display" hidden></p>
+        <!-- v29 itens 124/125: a bio mora SÓ no perfil, em
+             caixinha de destaque entre os contadores e os
+             Favoritos — ver e editar aqui mesmo. -->
+        <div class="profile-bio-card" id="perfil-bio-card">
+          <span class="profile-bio-card__stars" aria-hidden="true">✦ · ✧ · ✦</span>
+          <p class="profile-bio-card__label">✦ Bio</p>
+          <p class="profile-bio profile-bio-card__text" id="perfil-bio-display"></p>
+          <button type="button" class="btn btn--ghost btn--small profile-bio-card__edit"
+                  id="perfil-bio-editar" aria-expanded="false" aria-controls="perfil-bio-editor">✏️ Editar bio</button>
+          <div class="profile-bio-editor" id="perfil-bio-editor" hidden>
+            <label class="field" id="perfil-bio-field">
+              <span>Sua bio</span>
+              <textarea id="perfil-bio-input" rows="2" maxlength="160"
+                        placeholder="Escreva do seu jeito… ex.: fã de Monster e de maratonas de madrugada ✦"
+                        aria-describedby="perfil-bio-hint"></textarea>
+              <span class="field__hint" id="perfil-bio-hint">Até 160 caracteres. Aparece no seu perfil, para todo mundo.</span>
+            </label>
+            <p class="profile-bio-editor__count" id="perfil-bio-count" aria-live="polite"></p>
+            <div class="profile-bio-editor__actions">
+              <button type="button" class="btn btn--cyan btn--small" id="perfil-bio-salvar">Salvar bio</button>
+              <button type="button" class="btn btn--ghost btn--small" id="perfil-bio-cancelar">Cancelar</button>
+            </div>
+            <p class="auth-message" id="perfil-bio-message" role="alert" hidden></p>
+          </div>
+        </div>
         <div id="perfil-favoritos"></div>
         <div id="perfil-conquistas"></div>
         <div id="perfil-recentes"></div>
@@ -247,19 +291,9 @@
     <section class="section profile" id="configuracoes" hidden aria-labelledby="configuracoes-title">
       <div class="section__head">
         <h2 class="section__title" id="configuracoes-title">⚙️ Configurações</h2>
-        <p class="section__season">foto, capa, nome, @, bio e privacidade</p>
+        <p class="section__season">foto, capa, nome, @ e privacidade</p>
       </div>
       <div class="profile-card">
-        <div class="profile-bio-box" id="perfil-bio-box">
-          <label class="field" id="perfil-bio-field">
-            <span>Bio</span>
-            <textarea id="perfil-bio-input" rows="2" maxlength="160"
-                      placeholder="Escreva do seu jeito… ex.: fã de Monster e de maratonas de madrugada ✦"
-                      aria-describedby="perfil-bio-hint"></textarea>
-            <span class="field__hint" id="perfil-bio-hint">Até 160 caracteres. Aparece no seu perfil público, para todo mundo.</span>
-          </label>
-          <button type="button" class="btn btn--cyan btn--small" id="perfil-bio-salvar">Salvar bio</button>
-        </div>
         <form id="perfil-form" novalidate>
           <div class="field">
             <span>Foto de perfil</span>
@@ -304,7 +338,7 @@
               <option value="public">Pública — qualquer pessoa pode ver</option>
               <option value="private">Só eu — ninguém mais vê</option>
             </select>
-            <span class="field__hint">Vale para o seu perfil público. Nome, foto, @, nível e medalhas aparecem para todo mundo; os títulos da lista, só para quem você escolher aqui. Seu e-mail nunca aparece.</span>
+            <span class="field__hint">Vale para o seu perfil público. Nome, foto, @, bio, nível e as 3 medalhas em destaque aparecem para todo mundo; os títulos da lista, só para quem você escolher aqui. Seu e-mail nunca aparece.</span>
           </label>
           <label class="field field--check">
             <span class="field__check-row">
@@ -831,6 +865,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=28"></script>
+  <script src="app.js?v=29"></script>
 </body>
 </html>
