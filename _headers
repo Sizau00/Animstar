@@ -1,5 +1,6 @@
 # Cabeçalhos de segurança do ANIMSTAR (v16; v21 liberou a
-# miniatura e o player do trailer do YouTube e o PWA).
+# miniatura e o player do trailer do YouTube e o PWA;
+# v28 liberou as capas assinadas da Kitsu e a capa do MAL).
 # O Cloudflare lê este arquivo no repositório e aplica os
 # cabeçalhos em todas as páginas do site. Ele precisa ir para
 # o GitHub junto com index.html, styles.css e app.js.
@@ -9,6 +10,10 @@
 # Origens reais que o ANIMSTAR usa (conferidas no app.js):
 #   * kitsu.io ................. dados dos animes (API)
 #   * media.kitsu.app .......... capas dos animes
+#   * kitsu-production-media... capas assinadas de animes novos
+#                                (só posterImage.original; sem esta
+#                                origem o navegador bloqueava a capa)
+#   * cdn.myanimelist.net ...... capa reserva oficial do MAL
 #   * api.themoviedb.org ....... dados de séries/filmes (API)
 #   * image.tmdb.org ........... capas de séries/filmes
 #   * www.themoviedb.org ....... logo da TMDB no rodapé
@@ -22,7 +27,7 @@
 # nova de dados/imagem, ela precisa ser adicionada aqui também,
 # senão o navegador bloqueia.
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://media.kitsu.app https://image.tmdb.org https://www.themoviedb.org https://i.ytimg.com; connect-src 'self' https://kitsu.io https://api.themoviedb.org https://djcfebghjmawdhdzddlh.supabase.co wss://djcfebghjmawdhdzddlh.supabase.co https://api.mymemory.translated.net https://api.myanimelist.net; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://www.youtube-nocookie.com; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://media.kitsu.app https://kitsu-production-media.s3.us-west-002.backblazeb2.com https://cdn.myanimelist.net https://image.tmdb.org https://www.themoviedb.org https://i.ytimg.com; connect-src 'self' https://kitsu.io https://api.themoviedb.org https://djcfebghjmawdhdzddlh.supabase.co wss://djcfebghjmawdhdzddlh.supabase.co https://api.mymemory.translated.net https://api.myanimelist.net; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://www.youtube-nocookie.com; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin

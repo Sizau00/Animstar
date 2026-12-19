@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=27">
+  <link rel="stylesheet" href="styles.css?v=28">
 </head>
 <body data-media-type="anime">
   <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
@@ -101,6 +101,7 @@
       <button type="button" class="drawer__item" data-drawer-route="calendar"><span aria-hidden="true">📅</span> Calendário da semana</button>
       <button type="button" class="drawer__item" data-drawer-route="notifications"><span aria-hidden="true">🔔</span> Notificações <span class="drawer__badge" id="drawer-notifications-badge" hidden></span></button>
       <p class="drawer__section">Conta</p>
+      <button type="button" class="drawer__item" data-drawer-route="settings"><span aria-hidden="true">⚙️</span> Configurações</button>
       <button type="button" class="drawer__item" data-drawer-route="auth" id="drawer-auth"><span aria-hidden="true">→</span> <span id="drawer-auth-label">Entrar</span></button>
     </nav>
   </aside>
@@ -141,6 +142,22 @@
     <section class="section" id="resultados" hidden aria-live="polite">
       <div class="section__head">
         <h2 class="section__title">Resultados para <span id="resultados-termo"></span></h2>
+      </div>
+      <div class="search-filters" id="resultados-filtros" aria-label="Filtrar resultados da busca">
+        <label class="season-nav__field"><span>Ano</span>
+          <input id="busca-filtro-ano" class="season-nav__year" type="number" inputmode="numeric" min="1900" max="2100" placeholder="ex.: 2024"></label>
+        <label class="season-nav__field"><span>Nota mínima</span>
+          <select id="busca-filtro-nota" class="list-select">
+            <option value="0">Qualquer nota</option>
+            <option value="7">7 ou mais</option>
+            <option value="8">8 ou mais</option>
+            <option value="9">9 ou mais</option>
+          </select></label>
+        <label class="search-filters__check">
+          <input id="busca-filtro-minha-lista" type="checkbox">
+          <span>Só minha lista</span>
+        </label>
+        <p class="search-filters__count" id="resultados-filtro-count" aria-live="polite"></p>
       </div>
       <div class="state" id="resultados-state"></div>
       <ul class="grid" id="resultados-grid"></ul>
@@ -192,7 +209,7 @@
       <div id="detalhes-conteudo"></div>
     </section>
 
-    <!-- Perfil e configurações da conta -->
+    <!-- Perfil limpo (v28): edição mora em Configurações -->
     <section class="section profile" id="perfil" hidden aria-labelledby="perfil-title">
       <div class="section__head">
         <h2 class="section__title" id="perfil-title">Meu perfil</h2>
@@ -204,11 +221,35 @@
           <div class="profile-head__info">
             <p class="profile-head__name" id="perfil-nome-exibicao">—</p>
             <p class="profile-head__username" id="perfil-username-exibicao">@—</p>
-            <p class="profile-head__email" id="perfil-email">—</p>
             <p class="profile-head__member" id="perfil-membro-desde" hidden></p>
           </div>
         </div>
         <div id="perfil-social"></div>
+        <p class="profile-bio" id="perfil-bio-display" hidden></p>
+        <div id="perfil-favoritos"></div>
+        <div id="perfil-conquistas"></div>
+        <div id="perfil-recentes"></div>
+        <div id="perfil-avaliacoes"></div>
+        <div id="perfil-generos"></div>
+        <button type="button" class="btn btn--cyan profile-stats-btn" id="perfil-estatisticas">📊 Ver minhas estatísticas</button>
+        <div class="profile-box moderation-box" id="perfil-moderacao" hidden>
+          <h3 class="profile-box__title">🛡️ Moderação</h3>
+          <p class="profile-box__note">Só você é o moderador. Aqui ficam as denúncias e os comentários públicos de todo mundo. Lista privada, e-mail e dados privados continuam fora do alcance, garantido pelo banco.</p>
+          <div id="perfil-denuncias"></div>
+          <div id="perfil-moderacao-comentarios"></div>
+        </div>
+      </div>
+      <button type="button" class="btn btn--ghost search__back" id="perfil-voltar">← Voltar para a página inicial</button>
+    </section>
+
+    <!-- Configurações (v28, item 112): toda a edição da conta
+         mora aqui; o perfil fica limpo, como os outros veem. -->
+    <section class="section profile" id="configuracoes" hidden aria-labelledby="configuracoes-title">
+      <div class="section__head">
+        <h2 class="section__title" id="configuracoes-title">⚙️ Configurações</h2>
+        <p class="section__season">foto, capa, nome, @, bio e privacidade</p>
+      </div>
+      <div class="profile-card">
         <div class="profile-bio-box" id="perfil-bio-box">
           <label class="field" id="perfil-bio-field">
             <span>Bio</span>
@@ -219,13 +260,6 @@
           </label>
           <button type="button" class="btn btn--cyan btn--small" id="perfil-bio-salvar">Salvar bio</button>
         </div>
-        <div id="perfil-favoritos"></div>
-        <div id="perfil-conquistas"></div>
-        <div id="perfil-recentes"></div>
-        <div id="perfil-avaliacoes"></div>
-        <div id="perfil-generos"></div>
-        <button type="button" class="btn btn--cyan profile-stats-btn" id="perfil-estatisticas">📊 Ver minhas estatísticas</button>
-
         <form id="perfil-form" novalidate>
           <div class="field">
             <span>Foto de perfil</span>
@@ -294,7 +328,6 @@
             <button type="button" class="btn btn--ghost btn--small" id="backup-csv">Baixar lista (CSV)</button>
           </div>
         </div>
-        <div id="perfil-denuncias"></div>
         <div class="profile-box profile-box--danger" id="perfil-excluir">
           <h3 class="profile-box__title">🗑️ Excluir minha conta</h3>
           <p class="profile-box__note">Apaga para sempre seu perfil, lista, comentários, favoritos, seguidores/amigos e pontos do Crossover. Não dá para desfazer. Para confirmar, digite sua senha e a palavra EXCLUIR.</p>
@@ -306,7 +339,7 @@
           <button type="button" class="btn btn--danger btn--small" id="excluir-conta-btn">Excluir minha conta para sempre</button>
         </div>
       </div>
-      <button type="button" class="btn btn--ghost search__back" id="perfil-voltar">← Voltar para a página inicial</button>
+      <button type="button" class="btn btn--ghost search__back" id="configuracoes-voltar">← Voltar</button>
     </section>
 
     <!-- Amigos: buscar pessoas, pedidos e quem está online -->
@@ -703,13 +736,12 @@
           <small>Não conta como hoje. Dá para informar as datas, se lembrar.</small></button>
         <button type="button" class="status-option" data-add-status="dropped">✕ Dropado</button>
       </div>
-      <!-- "Já assisti faz tempo": datas opcionais (correção 29) -->
-      <div class="completion-dates" id="completion-dates" hidden>
-        <p class="completion-dates__title">Quando você assistiu? <span>(opcional)</span></p>
-        <p class="completion-dates__hint">
-          Com as datas, o tempo cai nos períodos certos das Estatísticas.
-          Sem datas, ele entra só no Total geral, como “sem data” — nunca como hoje.
-        </p>
+      <!-- v28 item 114: datas opcionais na MESMA tela. Preencha
+           se lembrar e toque em "Já assisti faz tempo" — sem
+           segunda tela nem confirmação duplicada. -->
+      <div class="completion-dates" id="completion-dates">
+        <p class="completion-dates__title">Se já assistiu faz tempo, quando foi? <span>(opcional)</span></p>
+        <p class="completion-dates__hint">Preencha as datas se lembrar, ou deixe em branco. Depois toque em “Já assisti faz tempo” aqui em cima.</p>
         <div class="completion-dates__row">
           <label class="field">
             <span>Comecei em</span>
@@ -719,10 +751,6 @@
             <span>Terminei em</span>
             <input type="date" id="completion-finished">
           </label>
-        </div>
-        <div class="completion-dates__actions">
-          <button type="button" class="btn btn--ghost" id="completion-back">← Voltar</button>
-          <button type="button" class="btn btn--amber" id="completion-confirm">Salvar como já assisti</button>
         </div>
       </div>
       <p class="auth-message" id="status-message" role="alert" hidden></p>
@@ -803,6 +831,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=27"></script>
+  <script src="app.js?v=28"></script>
 </body>
 </html>

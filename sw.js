@@ -1,5 +1,5 @@
-/* Service worker do ANIMSTAR (v27 — calendário da semana, MAL, sem resenhas/tema;
- * Calçada da Fama e perfil social).
+/* Service worker do ANIMSTAR (v28 — Configurações, moderação,
+ * busca com filtros, gráfico do mês e comemorações).
  *
  * Guarda SÓ a casca do site (página, CSS, JS, ícones e imagens
  * do fundo) para o app abrir rápido e funcionar como aplicativo.
@@ -13,12 +13,12 @@
  * uma versão nova do site, troque o número em CACHE_NAME. */
 "use strict";
 
-const CACHE_NAME = "animstar-v27";
+const CACHE_NAME = "animstar-v28";
 const SHELL = [
   "./",
   "index.html",
-  "styles.css?v=27",
-  "app.js?v=27",
+  "styles.css?v=28",
+  "app.js?v=28",
   "manifest.webmanifest",
   "icons/icon-192.png",
   "icons/icon-512.png",

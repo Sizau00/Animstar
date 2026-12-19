@@ -314,8 +314,8 @@ function syncMediaTypeUI() {
    (a de anime carrega na abertura; séries/filmes, na 1ª visita
    à aba — depois ficam na tela, como as temporadas). */
 const homeSectionsLoaded = new Set();
-function loadHomeSections(mediaType) {
-  if (homeSectionsLoaded.has(mediaType.id)) return;
+function loadHomeSections(mediaType, { force = false } = {}) {
+  if (!force && homeSectionsLoaded.has(mediaType.id)) return;
   homeSectionsLoaded.add(mediaType.id);
   mediaType.homeSections().forEach((section) => {
     if (section.seasonLabelId) {
@@ -324,7 +324,14 @@ function loadHomeSections(mediaType) {
       if (section.season) {
         label.setAttribute("aria-label",
           `Ver todos os animes de ${section.seasonLabel}`);
-        label.addEventListener("click", () => openSeasonArchive(section.season));
+        if (!label.dataset.seasonBound) {
+          label.dataset.seasonBound = "1";
+          label.addEventListener("click", () => {
+            const season = label._seasonArchive;
+            if (season) openSeasonArchive(season);
+          });
+        }
+        label._seasonArchive = section.season;
       }
     }
     loadSection({ ...section, mediaType });
@@ -495,6 +502,182 @@ function formatRating(averageRating) {
 
 
 /* ============================================================
+   v28 item 122 — Temporada no card do anime (1ª, 2ª…)
+   Só quando a fonte sabe: título/abreviatura explícita
+   ("2nd Season", "Season 3", "2ª temporada") ou cadeia de
+   prequel da Kitsu até uma temporada explícita / até a raiz.
+   Sem certeza, nenhum rótulo é inventado (ex.: especial de TV
+   entre temporadas não vira "2ª temporada").
+   ============================================================ */
+// SEASON_LABEL_PURE_START
+function explicitSeasonFromTitles(titles) {
+  const list = (titles || []).filter(Boolean).map(String);
+  let part = null;
+  for (const title of list) {
+    const partMatch = /\b(?:part|parte|cour)\s+(\d{1,2})\b/i.exec(title);
+    if (partMatch) { part = Number(partMatch[1]); break; }
+  }
+  for (const title of list) {
+    const match =
+      /\b(\d{1,2})(?:st|nd|rd|th)\s+season\b/i.exec(title)
+      || /\bseason\s+(\d{1,2})\b/i.exec(title)
+      || /\b(\d{1,2})[ªa]\s+temporada\b/i.exec(title)
+      || /\btemporada\s+(\d{1,2})\b/i.exec(title);
+    if (match) return { season: Number(match[1]), part };
+  }
+  return null;
+}
+function seasonLabelText(season, part = null) {
+  if (!Number.isInteger(season) || season < 1) return null;
+  return part && part > 1
+    ? `${season}ª temporada · parte ${part}`
+    : `${season}ª temporada`;
+}
+function snapshotTitleList(snapshot) {
+  const titles = snapshot?.titles || {};
+  return [
+    snapshot?.title,
+    titles.en, titles.en_jp, titles.ja_jp,
+    ...(snapshot?.abbreviatedTitles || []),
+  ].filter(Boolean);
+}
+// SEASON_LABEL_PURE_END
+
+const SEASON_LABEL_CACHE_KEY = "animstar.seasonLabels.v1";
+const seasonLabelMemory = new Map();
+function loadSeasonLabelCache() {
+  try { return JSON.parse(localStorage.getItem(SEASON_LABEL_CACHE_KEY) || "{}") || {}; }
+  catch { return {}; }
+}
+function saveSeasonLabelCache(cache) {
+  try {
+    const entries = Object.entries(cache)
+      .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 400);
+    localStorage.setItem(SEASON_LABEL_CACHE_KEY,
+      JSON.stringify(Object.fromEntries(entries)));
+  } catch { /* cache só nesta visita */ }
+}
+async function fetchAnimeTitleAttrs(externalId) {
+  const response = await fetch(
+    `${KITSU_API}/${encodeURIComponent(externalId)}`
+    + "?fields[anime]=canonicalTitle,titles,abbreviatedTitles,subtype",
+    { headers: { Accept: "application/vnd.api+json" } });
+  if (!response.ok) return null;
+  const json = await response.json();
+  return json.data?.attributes || null;
+}
+async function resolveAnimeSeasonLabel(snapshot) {
+  const id = String(snapshot?.externalId || "");
+  if (!id) return null;
+  if (seasonLabelMemory.has(id)) return seasonLabelMemory.get(id);
+  const cache = loadSeasonLabelCache();
+  const cached = cache[id];
+  const maxAge = cached?.label ? 30 : 7;
+  if (cached && Date.now() - (cached.at || 0) < maxAge * 24 * 60 * 60 * 1000) {
+    seasonLabelMemory.set(id, cached.label || null);
+    return cached.label || null;
+  }
+  let label = null;
+  try {
+    let titles = snapshotTitleList(snapshot);
+    let subtype = snapshot.subtype || null;
+    let explicit = explicitSeasonFromTitles(titles);
+    if (!explicit && (!subtype || titles.length < 2)) {
+      const attrs = await fetchAnimeTitleAttrs(id).catch(() => null);
+      if (attrs) {
+        subtype = attrs.subtype || subtype;
+        titles = [attrs.canonicalTitle, attrs.titles?.en, attrs.titles?.en_jp,
+          attrs.titles?.ja_jp, ...(attrs.abbreviatedTitles || [])].filter(Boolean);
+        explicit = explicitSeasonFromTitles(titles);
+      }
+    }
+    if (explicit) {
+      label = seasonLabelText(explicit.season, explicit.part);
+    } else if (!subtype || subtype === "TV") {
+      // Sem número no título: sobe a cadeia de prequel. Raiz sem
+      // prequel = 1ª; ancestral explícito + passos = número;
+      // passos sem explícito em lugar nenhum = sem rótulo.
+      let currentId = id;
+      let steps = 0;
+      const visited = new Set([id]);
+      while (steps < 12) {
+        const relations = await fetchAnimeRelations(currentId).catch(() => null);
+        const prequel = relations?.previous;
+        if (!prequel) {
+          label = steps === 0 && subtype === "TV" ? seasonLabelText(1) : null;
+          break;
+        }
+        steps += 1;
+        const prequelId = String(prequel.snapshot.externalId);
+        if (visited.has(prequelId)) { label = null; break; }
+        visited.add(prequelId);
+        const ancestor = explicitSeasonFromTitles(
+          snapshotTitleList(prequel.snapshot));
+        if (ancestor) {
+          label = seasonLabelText(ancestor.season + steps);
+          break;
+        }
+        currentId = prequelId;
+      }
+    }
+  } catch { label = null; }
+  seasonLabelMemory.set(id, label);
+  cache[id] = { at: Date.now(), label };
+  saveSeasonLabelCache(cache);
+  return label;
+}
+const seasonLabelQueue = [];
+let seasonLabelActive = 0;
+function pumpSeasonLabelQueue() {
+  while (seasonLabelActive < 3 && seasonLabelQueue.length) {
+    const job = seasonLabelQueue.shift();
+    seasonLabelActive += 1;
+    job().catch(() => {}).finally(() => {
+      seasonLabelActive -= 1;
+      pumpSeasonLabelQueue();
+    });
+  }
+}
+const seasonLabelObserver = typeof IntersectionObserver !== "undefined"
+  ? new IntersectionObserver((records) => {
+      records.forEach((record) => {
+        if (!record.isIntersecting) return;
+        seasonLabelObserver.unobserve(record.target);
+        const job = record.target._seasonLabelJob;
+        if (job) { seasonLabelQueue.push(job); pumpSeasonLabelQueue(); }
+      });
+    }, { rootMargin: "200px" })
+  : null;
+function lazySeasonLabel(el, snapshot) {
+  if (!el || !snapshot?.externalId) return;
+  const explicit = explicitSeasonFromTitles(snapshotTitleList(snapshot));
+  if (explicit) {
+    el.textContent = seasonLabelText(explicit.season, explicit.part);
+    el.hidden = false;
+    return;
+  }
+  if (snapshot.subtype && snapshot.subtype !== "TV") return;
+  const job = async () => {
+    if (!el.isConnected) {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      if (!el.isConnected) return;
+    }
+    const label = await resolveAnimeSeasonLabel(snapshot);
+    if (label && el.isConnected) {
+      el.textContent = label;
+      el.hidden = false;
+    }
+  };
+  if (seasonLabelObserver) {
+    el._seasonLabelJob = job;
+    seasonLabelObserver.observe(el);
+  } else {
+    seasonLabelQueue.push(job);
+    pumpSeasonLabelQueue();
+  }
+}
+
+/* ============================================================
    v27 — MyAnimeList oficial (itens 96/97/102)
    Correspondência Kitsu ↔ MAL pelo mapeamento oficial da
    própria Kitsu (anime/{id}/mappings, externalSite
@@ -533,7 +716,7 @@ function malMeanLabel(mean) {
 }
 // MAL_PURE_END
 
-const MAL_CACHE_KEY = "animstar.mal.v1";
+const MAL_CACHE_KEY = "animstar.mal.v2"; // v28: inclui a capa do MAL
 let malCache = null;
 function loadMalCache() {
   if (malCache) return malCache;
@@ -585,7 +768,7 @@ async function fetchMalAnime(kitsuId) {
       if (!response) {
         response = await fetch(
           `${MAL_CONFIG.api}/anime/${encodeURIComponent(malId)}`
-          + "?fields=mean,broadcast,status,start_date,num_episodes,title",
+          + "?fields=mean,broadcast,status,start_date,num_episodes,title,main_picture",
           { headers: { "X-MAL-CLIENT-ID": MAL_CONFIG.clientId } });
       }
       if (!response.ok) throw new Error(`MAL respondeu ${response.status}`);
@@ -597,6 +780,10 @@ async function fetchMalAnime(kitsuId) {
         status: data.status || null,
         startDate: data.start_date || null,
         numEpisodes: data.num_episodes || null,
+        // v28 item 115: capa oficial do MAL como reserva quando
+        // a Kitsu não tem capa utilizável. Só para exibir; a URL
+        // assinada da Kitsu continua fora do banco.
+        picture: data.main_picture?.large || data.main_picture?.medium || null,
       };
       loadMalCache()[key] = { at: Date.now(), data: result };
       saveMalCache();
@@ -1797,6 +1984,37 @@ function createPosterWrap({ title, candidates = [], onOpen = null, large = false
   return button;
 }
 
+/* v28 item 115 — capa fresca/reserva para TODAS as telas.
+   Quando as URLs do card falham (assinada expirada, capa
+   removida da fonte), busca de novo na fonte e, no anime,
+   acrescenta a capa oficial do MAL antes da capa gerada. */
+async function freshPosterCandidates(snapshot, mediaType, { large = false } = {}) {
+  if (!snapshot?.externalId || !mediaType) return [];
+  if (mediaType.id === "anime") {
+    let candidates = [];
+    try {
+      const response = await fetch(
+        `${KITSU_API}/${encodeURIComponent(snapshot.externalId)}?fields[anime]=posterImage,coverImage`,
+        { headers: { Accept: "application/vnd.api+json" } });
+      if (response.ok) {
+        const json = await response.json();
+        candidates = posterCandidatesFromAttrs(
+          json.data?.attributes || {}, { largeFirst: large });
+      }
+    } catch { /* tenta o MAL abaixo */ }
+    const mal = await fetchMalAnime(snapshot.externalId).catch(() => null);
+    if (mal?.picture) candidates.push(mal.picture);
+    return [...new Set(candidates.filter(Boolean))];
+  }
+  const detail = await fetchTmdbDetail(mediaType, snapshot.externalId)
+    .catch(() => null);
+  return detail?.posterCandidates || [];
+}
+function posterRefreshFor(snapshot, mediaType, { large = false } = {}) {
+  return () => freshPosterCandidates(snapshot, mediaType, { large })
+    .catch(() => []);
+}
+
 /* ============================================================
    Supabase: sessão, autenticação e lista pessoal
    ============================================================ */
@@ -1813,6 +2031,7 @@ let pendingAdd = null; // { snapshot, mediaType } aguardando login
 let pendingOpenList = false;
 let pendingOpenStats = false;
 let pendingOpenProfile = false;
+let pendingOpenSettings = false;
 let pendingOpenFriends = false;
 let authHashCaptured = false; // voltou do link de confirmação de e-mail
 let sessionRestored = false; // restoreSession terminou (evita corrida com o resumo do nível)
@@ -2317,6 +2536,7 @@ function buildRecentBox(normalized) {
       title: item.title_snapshot,
       candidates: snapshot.posterCandidates,
       ageRating: snapshot.ageRating,
+      refreshCandidates: posterRefreshFor(snapshot, mediaType),
     });
     lazyAgeBadge(poster, snapshot, mediaType);
     const name = document.createElement("span");
@@ -2476,7 +2696,8 @@ function renderProfile() {
   if (ownSeal) profileNameEl.appendChild(ownSeal);
   document.getElementById("perfil-username-exibicao").textContent =
     `@${myProfile?.username || "—"}`;
-  document.getElementById("perfil-email").textContent = user.email || "";
+  // v28: e-mail só aparece em Configurações (campo somente
+  // leitura), nunca no perfil limpo nem para outras pessoas.
   const member = memberSinceLabel();
   const memberEl = document.getElementById("perfil-membro-desde");
   memberEl.textContent = member || "";
@@ -2490,9 +2711,15 @@ function renderProfile() {
   document.getElementById("perfil-capa-remover").hidden = !bannerUrl;
   const bannerPreview = document.getElementById("perfil-capa-preview");
   if (bannerPreview) {
-    bannerPreview.hidden = !bannerUrl;
-    if (bannerUrl) document.getElementById("perfil-capa-preview-img").src = bannerUrl;
-    document.getElementById("perfil-capa-posicao-field").hidden = !pendingBannerFile;
+    // v28 item 111: a prévia só aparece enquanto uma capa NOVA
+    // está sendo escolhida/ajustada. Depois de salvar (ou ao
+    // abrir Configurações), ela recolhe — nada de capa duplicada.
+    const choosingBanner = Boolean(pendingBannerFile && pendingBannerDataUrl);
+    bannerPreview.hidden = !choosingBanner;
+    if (choosingBanner) {
+      document.getElementById("perfil-capa-preview-img").src = pendingBannerDataUrl;
+    }
+    document.getElementById("perfil-capa-posicao-field").hidden = !choosingBanner;
     const posInput = document.getElementById("perfil-capa-posicao");
     if (document.activeElement !== posInput) posInput.value = String(pendingBannerPosition);
   }
@@ -2514,6 +2741,13 @@ function renderProfile() {
   document.getElementById("perfil-bio-hint").textContent = bioReady
     ? "Escreva do seu jeito, até 160 caracteres. Aparece no seu perfil público, para todo mundo."
     : "A bio liga depois da atualização do banco (SQL v11 ou v14).";
+  const bioDisplay = document.getElementById("perfil-bio-display");
+  if (bioDisplay) {
+    bioDisplay.textContent = bioText;
+    bioDisplay.hidden = !bioText;
+  }
+  const moderationBox = document.getElementById("perfil-moderacao");
+  if (moderationBox) moderationBox.hidden = !isAdmin();
   if (myProfile?.is_suspended) {
     setProfileMessage("⏸️ Sua conta está suspensa pela moderação: comentar e seguir estão pausados. Sua lista continua sua.", false);
   }
@@ -2521,11 +2755,12 @@ function renderProfile() {
   if (hasNeutralUsername()) {
     setProfileMessage(
       "✦ Sua conta nasceu com um nome temporário para proteger seu e-mail. "
-      + "Escolha seu nome e seu @ aqui embaixo, do seu jeito!", true);
+      + "Escolha seu nome e seu @ em Configurações, do seu jeito!", true);
   }
 
   updateOnlineUI();
   renderAdminReports();
+  renderAdminComments();
   renderOwnFavorites();
   renderProfileExtras();
 }
@@ -2640,6 +2875,43 @@ async function showProfileView({ scroll = true } = {}) {
     } catch (error) {
       if (error?.status === 401) { expireSessionAndAskLogin(); return; }
       setProfileMessage("Não consegui carregar seu perfil agora. Verifique sua internet e tente de novo.");
+    }
+  }
+}
+
+function openSettings() {
+  if (!currentUser()) {
+    pendingOpenSettings = true;
+    openAuthModal("login", "Entre ou crie sua conta grátis para abrir as Configurações.");
+    return;
+  }
+  navigateTo({ name: "settings" });
+}
+
+/* v28 item 112: Configurações concentra a edição da conta.
+   renderProfile() preenche os campos (mesmos ids de antes);
+   o perfil em si fica limpo, como as outras pessoas veem. */
+async function showSettingsView({ scroll = true } = {}) {
+  hideAllViews();
+  currentView = "settings";
+  detailState = null;
+  document.getElementById("configuracoes").hidden = false;
+  updateHelpButton();
+  updateDrawerActive();
+  if (scroll) document.getElementById("configuracoes").scrollIntoView({ behavior: "smooth" });
+  pendingAvatarDataUrl = undefined;
+  pendingBannerDataUrl = undefined;
+  pendingBannerFile = null;
+  pendingBannerPosition = 50;
+  setProfileMessage(null);
+  renderProfile();
+  if (!myProfile) {
+    try {
+      await loadMyProfile();
+      renderProfile();
+    } catch (error) {
+      if (error?.status === 401) { expireSessionAndAskLogin(); return; }
+      setProfileMessage("Não consegui carregar suas configurações agora. Verifique sua internet e tente de novo.");
     }
   }
 }
@@ -2793,6 +3065,7 @@ async function handleProfileSubmit(event) {
 function setupProfile() {
   document.getElementById("user-chip").addEventListener("click", openProfile);
   document.getElementById("perfil-voltar").addEventListener("click", () => goBackOrHome());
+  document.getElementById("configuracoes-voltar")?.addEventListener("click", () => goBackOrHome());
   document.getElementById("perfil-estatisticas").addEventListener("click", openStats);
   document.getElementById("perfil-bio-salvar").addEventListener("click", saveBio);
   document.getElementById("backup-json").addEventListener("click", () => exportBackup("json"));
@@ -2833,7 +3106,8 @@ function setupProfile() {
     try {
       pendingBannerDataUrl = await compressBannerFile(pendingBannerFile, pendingBannerPosition);
       paintProfileBanner(document.getElementById("perfil-banner"), pendingBannerDataUrl);
-      document.getElementById("perfil-capa-preview-img").src = pendingBannerDataUrl;
+      const previewImg = document.getElementById("perfil-capa-preview-img");
+      if (previewImg) previewImg.src = pendingBannerDataUrl;
     } catch { /* mantém a prévia anterior */ }
   });
   document.getElementById("perfil-capa-remover").addEventListener("click", () => {
@@ -2927,6 +3201,9 @@ async function onSignedIn(welcomeMessage) {
   } else if (pendingOpenStats) {
     pendingOpenStats = false;
     openStats();
+  } else if (pendingOpenSettings) {
+    pendingOpenSettings = false;
+    openSettings();
   } else if (pendingOpenProfile) {
     pendingOpenProfile = false;
     openProfile();
@@ -3192,6 +3469,7 @@ async function loadMyItems() {
     updateAuthUI();
     ensureItemDurations([...myItems.values()])
       .then(() => {
+        scheduleAchievementCheck();
         updateAuthUI();
         if (currentView === "list") renderMyList();
         if (currentView === "stats") showStatsView({ scroll: false });
@@ -3302,10 +3580,16 @@ function completionDatePatch(completion) {
 }
 
 function resetStatusPickerPanels() {
+  // v28 item 114: opções e datas opcionais na mesma tela.
   document.getElementById("status-options").hidden = false;
-  document.getElementById("completion-dates").hidden = true;
-  document.getElementById("completion-started").value = "";
-  document.getElementById("completion-finished").value = "";
+  document.getElementById("completion-dates").hidden = false;
+  const today = localDateKey(new Date());
+  const started = document.getElementById("completion-started");
+  const finished = document.getElementById("completion-finished");
+  started.value = "";
+  finished.value = "";
+  started.max = today;
+  finished.max = today;
   const message = document.getElementById("status-message");
   message.hidden = true;
   message.textContent = "";
@@ -3341,20 +3625,31 @@ function closeStatusPicker() {
   closeModal("status");
 }
 
-function requestAddToList(snapshot, mediaType) {
-  // v27 item 100: animação pela TMDB avisa antes de duplicar.
-  if (mediaType.source === "tmdb"
-      && (snapshot.genreIds || []).includes(16)
-      && !myItems.has(itemKey(mediaType.id, mediaType.source, snapshot.externalId))) {
-    const goAnime = window.confirm(
-      `“${snapshot.title}” é animação. No ANIMSTAR, anime e animação `
-      + `estilo anime ficam na aba Animes, para não duplicar a mesma obra.\n\n`
-      + `OK = buscar em Animes · Cancelar = adicionar como ${mediaType.singular} mesmo assim`);
-    if (goAnime) {
-      showSearchResults(snapshot.title, { mediaTypeId: "anime" });
-      return;
-    }
+/* v28 item 121: tudo que está no catálogo MAL/Kitsu é anime
+   (inclusive estilo anime de outro país, ex.: Cyberpunk).
+   Animação ocidental/norte-americana (ex.: Homem-Aranha no
+   Aranhaverso) NUNCA é anime: entra como filme/série, sem
+   aviso. O aviso só vale para animação JAPONESA vinda da
+   TMDB, que duplicaria a obra da aba Animes. */
+function needsAnimeWarning(snapshot, mediaType) {
+  return mediaType.source === "tmdb"
+    && (snapshot.genreIds || []).includes(16)
+    && String(snapshot.originalLanguage || "").toLowerCase() === "ja"
+    && !myItems.has(itemKey(mediaType.id, mediaType.source, snapshot.externalId));
+}
+function confirmJapaneseAnimation(snapshot, mediaType) {
+  if (!needsAnimeWarning(snapshot, mediaType)) return true;
+  const goAnime = window.confirm(
+    `“${snapshot.title}” é um anime japonês. No ANIMSTAR, ele fica na aba Animes, para não duplicar a mesma obra.\n\n`
+    + `OK = buscar em Animes · Cancelar = adicionar como ${mediaType.singular} mesmo assim`);
+  if (goAnime) {
+    showSearchResults(snapshot.title, { mediaTypeId: "anime" });
+    return false;
   }
+  return true;
+}
+function requestAddToList(snapshot, mediaType) {
+  if (!confirmJapaneseAnimation(snapshot, mediaType)) return;
   const saved = myItems.get(itemKey(mediaType.id, mediaType.source, snapshot.externalId));
   if (saved) {
     openMyList();
@@ -3516,6 +3811,7 @@ async function addSnapshotToList(snapshot, mediaType, status, completion = null,
   if (watched > 0) {
     recordEpisodeDelta(saved, watched, completion).catch(() => {});
   }
+  scheduleAchievementCheck(1200);
   return saved;
 }
 
@@ -3538,10 +3834,10 @@ async function savePickerChoice(status, completion = null) {
     }
     closeStatusPicker();
     showToast(completion?.when === "now"
-      ? `✦ “${snapshot.title}” marcado como assistido agora — contou no Hoje.`
+      ? "✓ Assistido agora."
       : completion?.when === "past"
-        ? `✦ “${snapshot.title}” marcado como já assisti faz tempo.`
-        : `✦ “${snapshot.title}” entrou na sua lista: ${STATUS_LABELS[status]}.`);
+        ? "✓ Já assisti faz tempo."
+        : `✓ Na lista: ${STATUS_LABELS[status]}.`);
   } catch (error) {
     console.error("ANIMSTAR: falha ao salvar pela escolha de status", error);
     if (error.status === 409) {
@@ -3558,17 +3854,40 @@ async function savePickerChoice(status, completion = null) {
   }
 }
 
+function readPastCompletionDates(startedId, finishedId, messageEl) {
+  const startedAt = document.getElementById(startedId)?.value || null;
+  const finishedAt = document.getElementById(finishedId)?.value || null;
+  const today = localDateKey(new Date());
+  const fail = (text) => {
+    if (messageEl) {
+      messageEl.textContent = text;
+      messageEl.hidden = false;
+    } else {
+      showToast(text);
+    }
+    return null;
+  };
+  if (Boolean(startedAt) !== Boolean(finishedAt)) {
+    return fail("Informe as duas datas ou deixe as duas em branco.");
+  }
+  if (startedAt && (startedAt > today || finishedAt > today)) {
+    return fail("Essas datas ainda não chegaram.");
+  }
+  if (startedAt && startedAt > finishedAt) {
+    return fail("O início não pode ser depois do fim.");
+  }
+  if (messageEl) messageEl.hidden = true;
+  return { when: "past", startedAt, finishedAt };
+}
+
 function addToList(choice) {
   if (!pickerTarget || !currentUser()) return;
   if (choice === "completed-past") {
-    // Segundo passo do modal: datas opcionais.
-    document.getElementById("status-options").hidden = true;
-    const panel = document.getElementById("completion-dates");
-    panel.hidden = false;
-    const today = localDateKey(new Date());
-    document.getElementById("completion-started").max = today;
-    document.getElementById("completion-finished").max = today;
-    document.getElementById("completion-started").focus();
+    // Uma escolha só: as datas já estão na mesma tela.
+    const completion = readPastCompletionDates(
+      "completion-started", "completion-finished",
+      document.getElementById("status-message"));
+    if (completion) savePickerChoice("completed", completion);
     return;
   }
   if (choice === "completed-now") {
@@ -3576,31 +3895,6 @@ function addToList(choice) {
     return;
   }
   savePickerChoice(choice);
-}
-
-function confirmPastCompletion() {
-  const startedAt = document.getElementById("completion-started").value || null;
-  const finishedAt = document.getElementById("completion-finished").value || null;
-  const message = document.getElementById("status-message");
-  const today = localDateKey(new Date());
-  const fail = (text) => {
-    message.textContent = text;
-    message.hidden = false;
-  };
-  if (Boolean(startedAt) !== Boolean(finishedAt)) {
-    fail("Informe as duas datas (comecei e terminei) ou deixe as duas em branco.");
-    return;
-  }
-  if (startedAt && (startedAt > today || finishedAt > today)) {
-    fail("Essas datas ainda não chegaram. Escolha dias até hoje.");
-    return;
-  }
-  if (startedAt && startedAt > finishedAt) {
-    fail("O início não pode ser depois do fim. Confira as datas.");
-    return;
-  }
-  message.hidden = true;
-  savePickerChoice("completed", { when: "past", startedAt, finishedAt });
 }
 
 function setupStatusPicker() {
@@ -3611,13 +3905,6 @@ function setupStatusPicker() {
   document.querySelectorAll("[data-add-status]").forEach((button) => {
     button.addEventListener("click", () => addToList(button.dataset.addStatus));
   });
-  document.getElementById("completion-back").addEventListener("click", () => {
-    document.getElementById("completion-dates").hidden = true;
-    document.getElementById("status-options").hidden = false;
-    document.getElementById("status-message").hidden = true;
-  });
-  document.getElementById("completion-confirm")
-    .addEventListener("click", confirmPastCompletion);
 }
 
 /* ---------- Navegação entre telas ---------- */
@@ -3631,6 +3918,7 @@ function hideAllViews() {
   document.getElementById("minha-lista").hidden = true;
   document.getElementById("anime-detalhes").hidden = true;
   document.getElementById("perfil").hidden = true;
+  document.getElementById("configuracoes").hidden = true;
   document.getElementById("estatisticas").hidden = true;
   document.getElementById("temporada-completa").hidden = true;
   document.getElementById("generos").hidden = true;
@@ -3893,6 +4181,7 @@ async function updateListItem(item, patch, { completion = null, forceKind = null
       await syncBulkDates(saved).catch(() => {});
       if (currentView === "stats") showStatsView({ scroll: false });
     }
+    scheduleAchievementCheck(800);
     return true;
   } catch (error) {
     console.error("ANIMSTAR: falha ao salvar item da lista", error);
@@ -3902,7 +4191,7 @@ async function updateListItem(item, patch, { completion = null, forceKind = null
     if (detailState) renderDetailListArea();
     if (detailState) renderDetailSeasons();
     showToast(error?.code === "ANIMSTAR_SQL_V10"
-      ? "✦ Marcar episódios por temporada liga depois da atualização do banco (SQL v10). O resto da sua lista continua igual."
+      ? "✦ Marcar por temporada liga após o SQL v10."
       : "Não consegui salvar essa mudança. Verifique sua internet e tente de novo.");
     return false;
   }
@@ -4159,7 +4448,7 @@ function createListControls(item) {
       }
       updateListItem(item, { [field]: next }).then((ok) => {
         if (ok && started && finished) {
-          showToast("✦ Datas salvas! O tempo em bloco agora se distribui entre esses dias nas Estatísticas.");
+          showToast("✓ Datas salvas.");
         }
       });
     });
@@ -4360,19 +4649,18 @@ async function refreshListPoster(item, wrapButton) {
       candidates = detail.posterCandidates || [];
       applyTmdbMetaToItem(item, detail);
     } else {
-      const response = await fetch(
-        `${KITSU_API}/${encodeURIComponent(item.external_id)}?fields[anime]=posterImage,coverImage`,
-        { headers: { Accept: "application/vnd.api+json" } }
-      );
-      if (!response.ok) return;
-      const json = await response.json();
-      candidates = posterCandidatesFromAttrs(json.data?.attributes || {});
+      candidates = await freshPosterCandidates(
+        snapshotFromListItem(item), MEDIA_TYPES.anime);
     }
     if (!candidates.length || !wrapButton.isConnected) return;
+    const freshSnapshot = snapshotFromListItem(item);
+    const freshMedia = MEDIA_TYPES[item.media_type] || MEDIA_TYPES.anime;
     const fresh = createPosterWrap({
       title: item.title_snapshot,
       candidates,
-      onOpen: () => openDetail(snapshotFromListItem(item), MEDIA_TYPES[item.media_type] || MEDIA_TYPES.anime),
+      ageRating: freshSnapshot.ageRating,
+      refreshCandidates: posterRefreshFor(freshSnapshot, freshMedia),
+      onOpen: () => openDetail(freshSnapshot, freshMedia),
     });
     wrapButton.replaceWith(fresh);
     const stable = candidates.find(isStableImageUrl);
@@ -4400,6 +4688,7 @@ function createListCard(item) {
     candidates: snapshot.posterCandidates,
     onOpen: () => openDetail(snapshot, mediaType),
     ageRating: snapshot.ageRating,
+    refreshCandidates: posterRefreshFor(snapshot, mediaType),
   });
   card.appendChild(posterButton);
   lazyAgeBadge(posterButton.querySelector(".card__poster-wrap"), snapshot, mediaType);
@@ -4432,6 +4721,13 @@ function createListCard(item) {
   typeBadge.className = "card__type-badge";
   typeBadge.textContent = mediaType.singular.charAt(0).toUpperCase() + mediaType.singular.slice(1);
   badgeRow.appendChild(typeBadge);
+  if (item.media_type === "anime") {
+    const seasonEl = document.createElement("span");
+    seasonEl.className = "card__season-label";
+    seasonEl.hidden = true;
+    badgeRow.appendChild(seasonEl);
+    lazySeasonLabel(seasonEl, snapshot);
+  }
   if (item.rating !== null && item.rating !== undefined) {
     const rating = document.createElement("span");
     rating.className = "card__rating";
@@ -4581,7 +4877,7 @@ async function fetchAnimeDetail(externalId) {
   const params = new URLSearchParams({
     include: "genres,animeProductions.producer,animeStaff.person",
     "fields[anime]":
-      "canonicalTitle,titles,synopsis,startDate,endDate,status,episodeCount,episodeLength,averageRating,ageRating,ageRatingGuide,subtype,posterImage,coverImage,youtubeVideoId",
+      "canonicalTitle,titles,abbreviatedTitles,synopsis,startDate,endDate,status,episodeCount,episodeLength,averageRating,ageRating,ageRatingGuide,subtype,posterImage,coverImage,youtubeVideoId",
     "fields[genres]": "name",
     "fields[animeProductions]": "role,producer",
     "fields[producers]": "name",
@@ -4922,6 +5218,8 @@ async function fetchTmdbDetail(mediaType, externalId) {
     genres: (data.genres || [])
       .map((genre) => TMDB_GENRE_PT[genre.name] || genre.name)
       .filter(Boolean),
+    genreIds: (data.genres || []).map((genre) => genre.id).filter(Boolean),
+    originalLanguage: data.original_language || null,
     ageRating: mediaType.id === "movie"
       ? pickTmdbCertification(
           (data.release_dates?.results || [])
@@ -5021,6 +5319,8 @@ function enrichSnapshotFromTmdb(snapshot, detail) {
   snapshot.seasonCounts = detail.seasonCounts?.length ? detail.seasonCounts : null;
   snapshot.episodeDurationMinutes = detail.episodeDurationMinutes || null;
   snapshot.genres = detail.genres?.length ? detail.genres : snapshot.genres;
+  if (detail.genreIds?.length) snapshot.genreIds = detail.genreIds;
+  if (detail.originalLanguage) snapshot.originalLanguage = detail.originalLanguage;
   snapshot.ageRating = detail.ageRating || snapshot.ageRating;
   snapshot.releaseDate = detail.releaseDate || detail.firstAirDate || snapshot.releaseDate;
   snapshot.metaLoaded = true;
@@ -5058,7 +5358,7 @@ async function fetchAnimeRelations(externalId) {
     "page[limit]": "20",
     "fields[mediaRelationships]": "role,destination",
     "fields[anime]":
-      "canonicalTitle,subtype,startDate,episodeCount,episodeLength,posterImage,coverImage",
+      "canonicalTitle,titles,abbreviatedTitles,subtype,startDate,episodeCount,episodeLength,posterImage,coverImage",
   });
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12000);
@@ -5119,6 +5419,7 @@ function seasonNavButton(entry, direction) {
   thumb.appendChild(createPosterWrap({
     title: snapshot.title,
     candidates: snapshot.posterCandidates,
+    refreshCandidates: posterRefreshFor(snapshot, MEDIA_TYPES.anime),
   }));
 
   const text = document.createElement("span");
@@ -5163,6 +5464,7 @@ function relatedCard(entry) {
   thumb.appendChild(createPosterWrap({
     title: snapshot.title,
     candidates: snapshot.posterCandidates,
+    refreshCandidates: posterRefreshFor(snapshot, MEDIA_TYPES.anime),
   }));
   const role = document.createElement("span");
   role.className = "detail__related-role";
@@ -5443,16 +5745,26 @@ function renderDetailListArea() {
       button.className = "status-option";
       button.textContent = label;
       button.addEventListener("click", async () => {
-        if (choice.startsWith("completed")) {
-          // A janelinha pergunta "agora ou faz tempo?" e já
-          // leva a nota escolhida aqui (v17, item 50).
-          openStatusPicker(snapshot, mediaType, { initialRating: detailRating });
-          return;
+        if (!confirmJapaneseAnimation(snapshot, mediaType)) return;
+        let completion = null;
+        let status = choice;
+        if (choice === "completed-now") {
+          status = "completed";
+          completion = { when: "now" };
+        } else if (choice === "completed-past") {
+          status = "completed";
+          completion = readPastCompletionDates(
+            "detalhes-completion-started", "detalhes-completion-finished", null);
+          if (!completion) return;
         }
         options.querySelectorAll("button").forEach((b) => { b.disabled = true; });
         try {
-          await addSnapshotToList(snapshot, mediaType, choice, null, detailRating);
-          showToast(`✦ “${snapshot.title}” entrou na sua lista: ${label}.`);
+          await addSnapshotToList(snapshot, mediaType, status, completion, detailRating);
+          showToast(completion?.when === "now"
+            ? "✓ Assistido agora."
+            : completion?.when === "past"
+              ? "✓ Já assisti faz tempo."
+              : `✓ Na lista: ${label}.`);
         } catch (error) {
           console.error("ANIMSTAR: falha ao adicionar pelos detalhes", error);
           if (error.status === 409) {
@@ -5460,7 +5772,7 @@ function renderDetailListArea() {
             refreshCardButtons();
             renderDetailListArea();
           } else {
-            showToast("Não consegui salvar agora. Verifique sua internet e tente de novo.");
+            showToast("Não consegui salvar agora. Tente de novo.");
             options.querySelectorAll("button").forEach((b) => { b.disabled = false; });
           }
         }
@@ -5468,6 +5780,30 @@ function renderDetailListArea() {
       options.appendChild(button);
     });
     area.appendChild(options);
+    // Datas opcionais na mesma tela (v28 item 114).
+    const dates = document.createElement("div");
+    dates.className = "completion-dates completion-dates--detail";
+    const datesTitle = document.createElement("p");
+    datesTitle.className = "completion-dates__title";
+    datesTitle.textContent = "Se já assistiu faz tempo, quando foi? (opcional)";
+    const datesRow = document.createElement("div");
+    datesRow.className = "completion-dates__row";
+    const today = localDateKey(new Date());
+    [["Comecei em", "detalhes-completion-started"],
+     ["Terminei em", "detalhes-completion-finished"]].forEach(([label, id]) => {
+      const field = document.createElement("label");
+      field.className = "field";
+      const span = document.createElement("span");
+      span.textContent = label;
+      const input = document.createElement("input");
+      input.type = "date";
+      input.id = id;
+      input.max = today;
+      field.append(span, input);
+      datesRow.appendChild(field);
+    });
+    dates.append(datesTitle, datesRow);
+    area.appendChild(dates);
     return;
   }
   const summary = document.createElement("p");
@@ -5990,6 +6326,7 @@ function renderTmdbDetail(detail, failed = false) {
   layout.className = "detail__layout";
   const detailPoster = createPosterWrap({
     title, candidates, large: true, ageRating: detail?.ageRating || snapshot.ageRating,
+    refreshCandidates: posterRefreshFor(snapshot, mediaType, { large: true }),
   });
   layout.appendChild(detailPoster);
   lazyAgeBadge(detailPoster, snapshot, mediaType);
@@ -6180,6 +6517,9 @@ function renderDetail(detail, failed = false) {
     const stable = candidates.find(isStableImageUrl);
     if (stable) snapshot.poster = stable;
     snapshot.posterCandidates = candidates;
+    snapshot.titles = attrs.titles || snapshot.titles;
+    snapshot.abbreviatedTitles = attrs.abbreviatedTitles || snapshot.abbreviatedTitles;
+    snapshot.subtype = attrs.subtype || snapshot.subtype;
     snapshot.genres = detail.genres.map((name) => GENRE_PT[name] || name);
     snapshot.ageRating = classifyAnimeAge(attrs.ageRating, attrs.ageRatingGuide)
       || snapshot.ageRating;
@@ -6192,6 +6532,7 @@ function renderDetail(detail, failed = false) {
   layout.className = "detail__layout";
   const detailPoster = createPosterWrap({
     title, candidates, large: true, ageRating: snapshot.ageRating,
+    refreshCandidates: posterRefreshFor(snapshot, detailState.mediaType, { large: true }),
   });
   layout.appendChild(detailPoster);
   lazyAgeBadge(detailPoster, snapshot, detailState.mediaType);
@@ -6203,6 +6544,11 @@ function renderDetail(detail, failed = false) {
   heading.id = "detalhes-title";
   heading.textContent = title;
   info.appendChild(heading);
+  const seasonEl = document.createElement("p");
+  seasonEl.className = "detail__season-label";
+  seasonEl.hidden = true;
+  info.appendChild(seasonEl);
+  lazySeasonLabel(seasonEl, snapshot);
 
   const altTitles = [attrs.titles?.en, attrs.titles?.ja_jp]
     .filter((t) => t && t !== title);
@@ -6912,6 +7258,8 @@ function entrySnapshot(entry, mediaType) {
     totalEpisodes: attrs.episodeCount || null,
     episodeDurationMinutes: attrs.episodeLength || null,
     subtype: attrs.subtype || null,
+    titles: attrs.titles || null,
+    abbreviatedTitles: attrs.abbreviatedTitles || [],
     genres: null, // vem dos detalhes ao adicionar/abrir
     ageRating: classifyAnimeAge(attrs.ageRating, attrs.ageRatingGuide),
     releaseDate: attrs.startDate || null,
@@ -6938,14 +7286,7 @@ function createCard(entry, mediaType = activeMedia(), { showFormat = false } = {
     candidates: snapshot.posterCandidates,
     onOpen: () => openDetail(snapshot, mediaType),
     ageRating: snapshot.ageRating,
-    refreshCandidates: mediaType.id === "anime" ? async () => {
-      const response = await fetch(
-        `${KITSU_API}/${encodeURIComponent(snapshot.externalId)}?fields[anime]=posterImage,coverImage`,
-        { headers: { Accept: "application/vnd.api+json" } });
-      if (!response.ok) return [];
-      const json = await response.json();
-      return posterCandidatesFromAttrs(json.data?.attributes || {});
-    } : null,
+    refreshCandidates: posterRefreshFor(snapshot, mediaType),
   });
   item.appendChild(posterButton);
   // Série/filme: selo busca a classificação BR quando o card
@@ -6974,6 +7315,13 @@ function createCard(entry, mediaType = activeMedia(), { showFormat = false } = {
     format.className = "card__format";
     format.textContent = FORMAT_LABELS[attrs.subtype] || attrs.subtype;
     meta.appendChild(format);
+  }
+  if (mediaType.id === "anime") {
+    const seasonEl = document.createElement("span");
+    seasonEl.className = "card__season-label";
+    seasonEl.hidden = true;
+    meta.appendChild(seasonEl);
+    lazySeasonLabel(seasonEl, snapshot);
   }
   const isTmdb = mediaType.source === "tmdb";
   const rating = isTmdb
@@ -7128,7 +7476,7 @@ async function fetchSurprisePool(mediaType, affinity) {
 
   if (mediaType.id === "anime") {
     const fields =
-      "canonicalTitle,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide,genres";
+      "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide,genres";
     const offsets = [0, 20, 40, 60, 100, 160];
     const randomOffset = () => offsets[Math.floor(Math.random() * offsets.length)];
     const requests = [{
@@ -7220,6 +7568,7 @@ function renderSurpriseResult(candidate, mediaType, affinity) {
     title: snapshot.title,
     candidates: snapshot.posterCandidates,
     ageRating: snapshot.ageRating,
+    refreshCandidates: posterRefreshFor(snapshot, mediaType),
     onOpen: () => openDetail(snapshot, mediaType),
   }));
   const info = document.createElement("div");
@@ -7452,7 +7801,7 @@ function seasonArchiveParams(offset) {
     "page[limit]": String(SEASON_PAGE_SIZE),
     "page[offset]": String(offset),
     "fields[anime]":
-      "canonicalTitle,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
+      "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
   };
   const formats = normalizeSeasonFormats(seasonArchive.format);
   if (formats.length) params["filter[subtype]"] = formats.join(",");
@@ -7743,7 +8092,7 @@ function setupSeasonArchive() {
 /* ---------- Menu lateral (☰) ---------- */
 function updateDrawerActive() {
   const activeByView = {
-    list: "list", stats: "stats", profile: "profile",
+    list: "list", stats: "stats", profile: "profile", settings: "settings",
     season: "season", genres: "genres", friends: "friends",
     publicProfile: "friends", crossover: "crossover", hall: "hall",
     notifications: "notifications", calendar: "calendar",
@@ -7805,7 +8154,11 @@ function setupDrawer() {
   document.querySelectorAll("[data-drawer-route]").forEach((item) => {
     item.addEventListener("click", () => {
       const route = item.dataset.drawerRoute;
-      if (route === "home") navigateTo({ name: "home", mediaType: "anime" });
+      if (route === "home") {
+        homeSectionsLoaded.delete("anime");
+        rankingLoaded = false;
+        navigateTo({ name: "home", mediaType: "anime" });
+      }
       else if (route === "anime" || route === "series" || route === "movie") {
         // Correção 36: catálogo completo do tipo, no ranking
         // de popularidade (a vitrine continua no Início/abas).
@@ -7828,6 +8181,11 @@ function setupDrawer() {
           pendingOpenProfile = true;
           openAuthModal("login", "Entre ou crie sua conta grátis para ver seu perfil.");
         } else navigateTo({ name: "profile" });
+      } else if (route === "settings") {
+        if (!currentUser()) {
+          pendingOpenSettings = true;
+          openAuthModal("login", "Entre ou crie sua conta grátis para abrir as Configurações.");
+        } else navigateTo({ name: "settings" });
       } else if (route === "friends") {
         navigateTo({ name: "friends" });
       } else if (route === "notifications" || route === "calendar") {
@@ -7983,7 +8341,7 @@ async function loadCatalogPage() {
         "page[limit]": "20",
         "page[offset]": String(catalogState.offset),
         "fields[anime]":
-          "canonicalTitle,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
+          "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
       };
       if (catalogState.genreId !== "all") {
         params["filter[categories]"] = String(catalogState.genreId);
@@ -8271,10 +8629,96 @@ function showReleasesView(mediaTypeId, { genre = "all", sortRecent = "popularida
 }
 
 /* ---------- Busca ---------- */
+/* v28 item 120: filtro rápido nos resultados já buscados —
+   ano, nota mínima e só minha lista, sem nova chamada à fonte.
+   A nota do filtro é a da fonte do card (anime: Kitsu, que é a
+   nota inicial antes do MAL carregar; série/filme: TMDB). */
+// SEARCH_FILTER_PURE_START
+function searchEntryYear(entry, mediaType) {
+  const raw = mediaType.source === "tmdb"
+    ? (entry.first_air_date || entry.release_date)
+    : entry.attributes?.startDate;
+  const year = Number(String(raw || "").slice(0, 4));
+  return Number.isInteger(year) && year > 0 ? year : null;
+}
+function searchEntryVote(entry, mediaType) {
+  const vote = mediaType.source === "tmdb"
+    ? Number(entry.vote_average)
+    : Number(entry.attributes?.averageRating) / 10;
+  return Number.isFinite(vote) && vote > 0 ? vote : null;
+}
+function filterSearchEntries(entries, mediaType,
+  { year = null, minRating = 0, onlyMine = false, myKeys = new Set() } = {}) {
+  return (entries || []).filter((entry) => {
+    if (year && searchEntryYear(entry, mediaType) !== year) return false;
+    if (minRating > 0) {
+      const vote = searchEntryVote(entry, mediaType);
+      if (!vote || vote < minRating) return false;
+    }
+    if (onlyMine) {
+      const key = `${mediaType.id}:${mediaType.source}:${entry.id}`;
+      if (!myKeys.has(key)) return false;
+    }
+    return true;
+  });
+}
+// SEARCH_FILTER_PURE_END
+
+let lastSearchKey = null;
+let searchState = { query: "", mediaType: null, entries: [], loaded: false };
+
+function currentSearchFilters() {
+  const yearRaw = Number(document.getElementById("busca-filtro-ano")?.value);
+  return {
+    year: Number.isInteger(yearRaw) && yearRaw >= 1900 && yearRaw <= 2100
+      ? yearRaw : null,
+    minRating: Number(document.getElementById("busca-filtro-nota")?.value) || 0,
+    onlyMine: Boolean(document.getElementById("busca-filtro-minha-lista")?.checked),
+    myKeys: new Set(myItems.keys()),
+  };
+}
+
+function renderSearchResults() {
+  const grid = document.getElementById("resultados-grid");
+  const state = document.getElementById("resultados-state");
+  const count = document.getElementById("resultados-filtro-count");
+  const { query, mediaType, entries, loaded } = searchState;
+  if (!grid || !mediaType || !loaded) return;
+  const filtered = filterSearchEntries(entries, mediaType, currentSearchFilters());
+  grid.replaceChildren();
+  state.replaceChildren();
+  if (count) {
+    count.textContent = entries.length
+      ? `${filtered.length} de ${entries.length} ${entries.length === 1 ? "resultado" : "resultados"}`
+      : "";
+  }
+  if (!entries.length) {
+    setEmpty(state,
+      `${mediaType.none} ${mediaType.singular} ${mediaType.found} para “${query}”. Tente outro nome.`);
+    return;
+  }
+  if (!filtered.length) {
+    setEmpty(state, "Nenhum resultado com esses filtros. Ajuste o ano, a nota ou desmarque “Só minha lista”.");
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  filtered.forEach((entry) => fragment.appendChild(createCard(entry, mediaType)));
+  grid.appendChild(fragment);
+  applyPendingScroll();
+}
+
+function resetSearchFilters() {
+  const year = document.getElementById("busca-filtro-ano");
+  const rating = document.getElementById("busca-filtro-nota");
+  const mine = document.getElementById("busca-filtro-minha-lista");
+  if (year) year.value = "";
+  if (rating) rating.value = "0";
+  if (mine) mine.checked = false;
+}
+
 /* Desenha a tela de resultados de um termo (link direto,
    voltar do navegador ou busca nova passam por aqui). */
-let lastSearchKey = null;
-function showSearchResults(query, { scroll = true, mediaTypeId = activeMediaType } = {}) {
+async function showSearchResults(query, { scroll = true, mediaTypeId = activeMediaType } = {}) {
   const input = document.getElementById("search-input");
   const term = document.getElementById("resultados-termo");
   const back = document.getElementById("resultados-voltar");
@@ -8284,19 +8728,35 @@ function showSearchResults(query, { scroll = true, mediaTypeId = activeMediaType
   term.textContent = `“${query}”`;
   showSearchView();
   if (scroll) back.scrollIntoView({ behavior: "smooth", block: "center" });
-  // Voltando pelo histórico para a mesma busca, reaproveita os
-  // resultados já na tela (preserva contexto e rolagem).
-  const grid = document.getElementById("resultados-grid");
   const searchKey = `${mediaType.id}:${query}`;
-  if (!scroll && lastSearchKey === searchKey && grid.children.length) return;
+  // Voltando pelo histórico para a mesma busca, reaproveita os
+  // resultados e filtros já na tela (preserva contexto/rolagem).
+  if (!scroll && lastSearchKey === searchKey && searchState.loaded) {
+    renderSearchResults();
+    return;
+  }
   lastSearchKey = searchKey;
-  loadSection({
-    gridId: "resultados-grid",
-    stateId: "resultados-state",
-    params: mediaType.buildSearchParams(query),
-    emptyMessage: `${mediaType.none} ${mediaType.singular} ${mediaType.found} para “${query}”. Tente outro nome.`,
-    mediaType,
-  });
+  resetSearchFilters();
+  searchState = { query, mediaType, entries: [], loaded: false };
+  const grid = document.getElementById("resultados-grid");
+  const state = document.getElementById("resultados-state");
+  const count = document.getElementById("resultados-filtro-count");
+  grid.replaceChildren();
+  if (count) count.textContent = "";
+  setLoading(state, mediaType);
+  try {
+    const entries = await mediaType.fetchItems(mediaType.buildSearchParams(query));
+    if (lastSearchKey !== searchKey) return;
+    searchState = { query, mediaType, entries: entries || [], loaded: true };
+    renderSearchResults();
+  } catch (error) {
+    console.error(`ANIMSTAR: falha ao buscar ${mediaType.label.toLowerCase()}`, error);
+    if (lastSearchKey !== searchKey) return;
+    state.replaceChildren();
+    setError(state,
+      () => showSearchResults(query, { scroll: false, mediaTypeId: mediaType.id }),
+      mediaType);
+  }
 }
 
 function setupSearch() {
@@ -8307,13 +8767,36 @@ function setupSearch() {
   // Voltar interno = voltar do navegador (mesmo passo).
   back.addEventListener("click", () => goBackOrHome());
 
-  // Logo e "Início" sempre vão para a página inicial (passo
-  // novo no histórico), limpando a busca.
+  // Filtro rápido da busca (v28 item 120).
+  ["busca-filtro-ano", "busca-filtro-nota", "busca-filtro-minha-lista"]
+    .forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener("input", renderSearchResults);
+      el.addEventListener("change", () => {
+        if (id === "busca-filtro-minha-lista" && el.checked && !currentUser()) {
+          el.checked = false;
+          showToast("Entre na conta para filtrar pela sua lista. ✦");
+          return;
+        }
+        if (id === "busca-filtro-minha-lista" && el.checked && !myItemsLoaded) {
+          loadMyItems().then(renderSearchResults).catch(renderSearchResults);
+          return;
+        }
+        renderSearchResults();
+      });
+    });
+
+  // v28 item 123: logo volta para a inicial E recarrega as
+  // informações (vitrines, ranking e "Pra você"), sem precisar
+  // puxar para atualizar.
   function goHome(event) {
     event.preventDefault();
     input.value = "";
+    homeSectionsLoaded.delete(activeMediaType);
+    rankingLoaded = false;
     if (currentView === "home") {
-      document.getElementById("inicio").scrollIntoView({ behavior: "smooth" });
+      showHomeView(true, activeMediaType);
       return;
     }
     navigateTo({ name: "home", mediaType: activeMediaType });
@@ -8385,6 +8868,7 @@ function parseRoute(hash) {
     return { name: "publicProfile", username: arg.replace(/^@/, "") };
   }
   if (head === "perfil") return { name: "profile" };
+  if (head === "configuracoes") return { name: "settings" };
   if (head === "estatisticas") return { name: "stats" };
   if (head === "crossover") {
     const de = Number(query.get("de"));
@@ -8473,6 +8957,8 @@ function routeHash(route) {
       return "#/minha-lista";
     case "profile":
       return "#/perfil";
+    case "settings":
+      return "#/configuracoes";
     case "friends":
       return "#/amigos";
     case "notifications":
@@ -8570,7 +9056,7 @@ function setNavActive() {
   updateDrawerActive();
 }
 
-const AUTH_VIEWS = ["list", "profile", "stats", "notifications", "calendar"];
+const AUTH_VIEWS = ["list", "profile", "settings", "stats", "notifications", "calendar"];
 
 /* Desenha a tela de uma rota (sem mexer no histórico). */
 function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
@@ -8585,7 +9071,7 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
       hideAllViews();
       currentView = route.name;
       detailState = null;
-      const sectionId = { list: "minha-lista", profile: "perfil", stats: "estatisticas", notifications: "notificacoes", calendar: "calendario" }[route.name];
+      const sectionId = { list: "minha-lista", profile: "perfil", settings: "configuracoes", stats: "estatisticas", notifications: "notificacoes", calendar: "calendario" }[route.name];
       document.getElementById(sectionId).hidden = false;
       const stateId = { list: "minha-lista-state", stats: "estatisticas-state" }[route.name];
       if (stateId) setLoading(document.getElementById(stateId), MEDIA_TYPES.anime);
@@ -8603,6 +9089,7 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
     showHomeView(false, activeMediaType);
     if (route.name === "list") pendingOpenList = true;
     if (route.name === "profile") pendingOpenProfile = true;
+    if (route.name === "settings") pendingOpenSettings = true;
     if (route.name === "stats") pendingOpenStats = true;
     openAuthModal("login", "Entre ou crie sua conta grátis para ver esta tela.");
     return;
@@ -8622,6 +9109,9 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
       break;
     case "profile":
       showProfileView({ scroll });
+      break;
+    case "settings":
+      showSettingsView({ scroll });
       break;
     case "friends":
       showFriendsView({ scroll });
@@ -8698,7 +9188,7 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
     // Uma tela quebrando não pode travar o site inteiro nem
     // jogar a pessoa de volta para a home sem explicação.
     console.error("ANIMSTAR: falha ao abrir a tela", route.name, error);
-    const sectionId = { list: "minha-lista", profile: "perfil", stats: "estatisticas",
+    const sectionId = { list: "minha-lista", profile: "perfil", settings: "configuracoes", stats: "estatisticas",
       friends: "amigos", crossover: "crossover", hall: "calcada" }[route.name];
     if (sectionId) {
       hideAllViews();
@@ -8782,6 +9272,7 @@ function handleAuthRouteWithoutUser(message = "Entre ou crie sua conta grátis p
     showHomeView(false, activeMediaType);
     if (route.name === "list") pendingOpenList = true;
     if (route.name === "profile") pendingOpenProfile = true;
+    if (route.name === "settings") pendingOpenSettings = true;
     if (route.name === "stats") pendingOpenStats = true;
     openAuthModal("login", message);
   } else if (message.includes("expirou")) {
@@ -9578,6 +10069,173 @@ function buildAchievementsBox(stats, { own = false } = {}) {
   return box;
 }
 
+/* ---------- v28 itens 113/118: subir de nível e medalha ----------
+   Na primeira vez neste aparelho, o nível/medalhas atuais
+   viram a base em silêncio (nada de comemorar o passado).
+   Depois, nível novo ganha chuva de estrelas + sininho, e
+   medalha nova ganha aviso estilo conquista Steam + sininho.
+   O sininho é gravado pela função notify_achievements do
+   SQL v16 (só para si mesmo, sem duplicar); antes do SQL,
+   a comemoração na tela funciona e o sininho espera. */
+const ACHIEVEMENT_SEEN_KEY = "animstar.achievementsSeen.v1";
+let achievementCheckTimer = null;
+let achievementChecking = false;
+let achievementCheckQueued = false;
+
+function loadAchievementSeen() {
+  try { return JSON.parse(localStorage.getItem(ACHIEVEMENT_SEEN_KEY) || "{}") || {}; }
+  catch { return {}; }
+}
+function saveAchievementSeen(all) {
+  try { localStorage.setItem(ACHIEVEMENT_SEEN_KEY, JSON.stringify(all)); }
+  catch { /* sem localStorage: base só nesta visita */ }
+}
+function scheduleAchievementCheck(delay = 600) {
+  if (!currentUser()) return;
+  clearTimeout(achievementCheckTimer);
+  achievementCheckTimer = setTimeout(() => {
+    checkAchievements().catch(() => {});
+  }, delay);
+}
+async function checkAchievements() {
+  if (!currentUser() || !myItemsLoaded) return;
+  if (achievementChecking) { achievementCheckQueued = true; return; }
+  achievementChecking = true;
+  try {
+    const activities = await fetchActivities().catch(() => null);
+    if (!currentUser()) return;
+    // Sem atividades não dá p/ saber medalhas de dias seguidos:
+    // não grava a base inicial agora (senão elas "chegariam"
+    // depois como novas). Espera uma leitura completa.
+    if (activities === null && !loadAchievementSeen()[currentUser().id]) return;
+    const result = computeAchievements(achievementStatsFromItems(
+      [...myItems.values()], activities || null,
+      myProfile?.created_at || currentUser()?.created_at));
+    const all = loadAchievementSeen();
+    const userId = currentUser().id;
+    const seen = all[userId];
+    const earnedIds = result.earnedMedals.map((m) => m.id);
+    if (!seen) {
+      all[userId] = { level: result.level.number, medals: earnedIds };
+      saveAchievementSeen(all);
+      return;
+    }
+    const newLevel = result.level.number > (seen.level || 1)
+      ? result.level : null;
+    const seenMedals = new Set(seen.medals || []);
+    const newMedals = result.earnedMedals.filter((m) => !seenMedals.has(m.id));
+    all[userId] = {
+      level: Math.max(seen.level || 1, result.level.number),
+      medals: [...new Set([...(seen.medals || []), ...earnedIds])],
+    };
+    saveAchievementSeen(all);
+    if (!newLevel && !newMedals.length) return;
+    if (newLevel) celebrateLevelUp(newLevel);
+    newMedals.forEach((medal) => queueMedalToast(medal));
+    try {
+      await restFetch("/rest/v1/rpc/notify_achievements", {
+        method: "POST",
+        body: {
+          p_level_number: newLevel ? newLevel.number : null,
+          p_level_name: newLevel ? newLevel.name : null,
+          p_level_icon: newLevel ? newLevel.icon : null,
+          p_medal_ids: newMedals.map((m) => m.id),
+          p_medal_titles: newMedals.map((m) => m.title),
+          p_medal_icons: newMedals.map((m) => m.icon),
+        },
+      });
+      refreshNotifications().catch(() => {});
+    } catch { /* pré-SQL v16: comemora na tela, sininho depois */ }
+  } finally {
+    achievementChecking = false;
+    if (achievementCheckQueued) {
+      achievementCheckQueued = false;
+      scheduleAchievementCheck(400);
+    }
+  }
+}
+function celebrateLevelUp(level) {
+  document.querySelector(".level-up-celebration")?.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "level-up-celebration";
+  overlay.setAttribute("role", "status");
+  overlay.setAttribute("aria-live", "polite");
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!reduced) {
+    for (let i = 0; i < 42; i += 1) {
+      const star = document.createElement("span");
+      star.className = "level-up-star";
+      star.textContent = i % 5 === 0 ? "★" : "✦";
+      star.setAttribute("aria-hidden", "true");
+      star.style.left = `${Math.random() * 100}%`;
+      star.style.animationDelay = `${(Math.random() * 0.9).toFixed(2)}s`;
+      star.style.fontSize = `${14 + Math.random() * 26}px`;
+      overlay.appendChild(star);
+    }
+  }
+  const card = document.createElement("div");
+  card.className = "level-up-card";
+  const icon = document.createElement("span");
+  icon.className = "level-up-card__icon";
+  icon.textContent = level.icon;
+  icon.setAttribute("aria-hidden", "true");
+  const title = document.createElement("strong");
+  title.textContent = `Nível ${level.number} — ${level.name}!`;
+  const note = document.createElement("span");
+  note.textContent = "Você subiu de nível ✦";
+  card.append(icon, title, note);
+  overlay.appendChild(card);
+  document.body.appendChild(overlay);
+  setTimeout(() => overlay.remove(), 3800);
+}
+const medalToastQueue = [];
+let medalToastShowing = false;
+function queueMedalToast(medal) {
+  medalToastQueue.push(medal);
+  pumpMedalToastQueue();
+}
+function pumpMedalToastQueue() {
+  if (medalToastShowing || !medalToastQueue.length) return;
+  medalToastShowing = true;
+  const medal = medalToastQueue.shift();
+  const toast = document.createElement("button");
+  toast.type = "button";
+  toast.className = "achievement-toast";
+  toast.setAttribute("aria-label",
+    `Medalha conquistada: ${medal.title}. Abrir meu perfil.`);
+  const icon = document.createElement("span");
+  icon.className = "achievement-toast__icon";
+  icon.textContent = medal.icon;
+  icon.setAttribute("aria-hidden", "true");
+  const texts = document.createElement("span");
+  texts.className = "achievement-toast__texts";
+  const eyebrow = document.createElement("small");
+  eyebrow.textContent = "🏅 Medalha conquistada";
+  const title = document.createElement("strong");
+  title.textContent = medal.title;
+  const desc = document.createElement("span");
+  desc.textContent = medal.desc;
+  texts.append(eyebrow, title, desc);
+  toast.append(icon, texts);
+  let dismissed = false;
+  const dismiss = () => {
+    if (dismissed) return;
+    dismissed = true;
+    toast.classList.add("is-leaving");
+    setTimeout(() => {
+      toast.remove();
+      medalToastShowing = false;
+      pumpMedalToastQueue();
+    }, 320);
+  };
+  toast.addEventListener("click", () => {
+    dismiss();
+    navigateTo({ name: "profile" });
+  });
+  document.body.appendChild(toast);
+  setTimeout(dismiss, 5600);
+}
+
 /* ---------- Emoji do nível ao lado do nome (v17, item 46) ----------
    O nível vem do tempo assistido estimado. Para outra pessoa,
    usamos o resumo agregado público das conquistas (SQL v7/v9):
@@ -10221,6 +10879,7 @@ function buildPublicListSection(profile, items, visible) {
         title: item.title_snapshot,
         candidates: snapshot.posterCandidates,
         ageRating: snapshot.ageRating,
+        refreshCandidates: posterRefreshFor(snapshot, mediaType),
       });
       const name = document.createElement("span");
       name.className = "recent-card__title";
@@ -10672,7 +11331,7 @@ const HELP_CONTENT = {
       ["Três abas, uma lista só",
         "Animes, Séries e Filmes têm páginas iniciais próprias, mas a sua lista é uma só: na Minha lista você filtra por Tudo, Animes, Séries ou Filmes."],
       ["Busca dentro da aba",
-        "A busca procura no tipo da aba aberta: na aba Séries, ela acha séries; na de Filmes, filmes; na de Animes, animes."],
+        "A busca procura no tipo da aba aberta: na aba Séries, ela acha séries; na de Filmes, filmes; na de Animes, animes. Nos resultados dá para filtrar rápido por ano, nota mínima e “Só minha lista”. Animação ocidental (ex.: Homem-Aranha no Aranhaverso) é filme; anime é o que está no catálogo de animes. Tocar na logo ANIMSTAR volta para a inicial e recarrega as informações."],
       ["De onde vêm os dados",
         "Animes vêm da Kitsu; séries e filmes, da TMDB, já com sinopse em português. Toque numa capa para ver detalhes, adicionar à lista e comentar."],
       ["Menu lateral e catálogo completo",
@@ -10688,7 +11347,7 @@ const HELP_CONTENT = {
       ["✨ Pra você e 📅 Calendário da semana",
         "Logado, a home mostra “Pra você”: títulos dos gêneros que você mais assiste e avalia bem, sem repetir o que já está na sua lista. No menu ☰, o Calendário da semana mostra, de segunda a domingo, os episódios novos dos títulos em Assistindo, Quero ver e Dropado — anime com dia/horário do MyAnimeList em horário de Brasília, série pela TMDB. Quem só volta depois fica em “Voltam depois”. Sem data na fonte, sem data inventada. A nota dos animes é a do MyAnimeList; a de séries e filmes, a da TMDB — a fonte aparece do lado da nota."],
       ["🔔 Notificações",
-        "O sininho no topo avisa dentro do app: novo seguidor, amizade formada, resposta e curtida nos seus comentários, desafio de Crossover, episódio novo de título da sua lista e indicação de amigo (você decide se coloca no Quero ver). Toque numa notificação para ir direto ao lugar."],
+        "O sininho no topo avisa dentro do app: novo seguidor, amizade formada, resposta e curtida nos seus comentários, desafio de Crossover, episódio novo de título da sua lista, indicação de amigo (você decide se coloca no Quero ver), subida de nível e medalha nova. Toque numa notificação para ir direto ao lugar."],
       ["🎲 Roleta do Quero ver",
         "Não sabe o que assistir? A roleta gira entre os títulos guardados em “Quero ver” e cai em um. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
       ["Voltar do celular",
@@ -10704,6 +11363,8 @@ const HELP_CONTENT = {
         "Porque o sistema registra quando você marca. Se você marcar 12 episódios de uma vez, não dá para saber em quais dias assistiu — então esse tempo entra como registro “em bloco” e, sem datas, aparece só no Total geral, como “sem data”."],
       ["Como fazer o bloco cair nos dias certos",
         "Na Minha lista (em “+ mais informações”) ou na página do anime, informe “Comecei em” e “Terminei em”. O tempo do bloco é dividido igualmente entre esses dias e passa a contar nos períodos certos."],
+      ["Gráfico do mês",
+        "Logo abaixo dos cartões, cada barra é um dia do mês atual com o tempo registrado naquele dia. Tempo sem data não entra no gráfico."],
       ["Tudo junto e separado por tipo",
         "Os cartões grandes somam animes, séries e filmes. Logo abaixo, a tabela “Tempo por tipo” mostra cada um separado — Hoje, Semana, Mês, Ano e Total."],
       ["Pastas, notas e gêneros",
@@ -10767,24 +11428,46 @@ const HELP_CONTENT = {
   profile: {
     title: "Como funciona o perfil",
     items: [
-      ["Foto, nome e @",
-        "Escolha uma foto (ela é recortada e comprimida no seu aparelho), um nome de exibição e um nome de usuário único. Depois toque em “Salvar alterações”."],
+      ["Perfil limpo, edição em Configurações",
+        "O perfil fica como as outras pessoas veem. Foto, capa, nome, @, bio, privacidade, ranking, backup e excluir conta moram em ⚙️ Configurações, no menu ☰. O botão “Ver minhas estatísticas” continua aqui no perfil."],
       ["Capa do perfil e gêneros",
-        "Você pode escolher uma capa (imagem larga de fundo do perfil), ver a prévia e ajustar a posição antes de salvar. O perfil mostra o top 3 dos seus gêneros mais assistidos; nas Estatísticas é top 5, com botão para expandir e ver todos. Quem vê seus gêneros segue a privacidade da sua lista. A cada ano de conta você ganha o selo 🎂 e uma medalha de aniversário (1 a 5 anos)."],
+        "Em Configurações você pode escolher uma capa (imagem larga de fundo do perfil), ver a prévia enquanto escolhe e ajustar a posição antes de salvar; depois de salvar, a prévia recolhe. O perfil mostra o top 3 dos seus gêneros mais assistidos; nas Estatísticas é top 5, com botão para expandir e ver todos. Quem vê seus gêneros segue a privacidade da sua lista. A cada ano de conta você ganha o selo 🎂 e uma medalha de aniversário (1 a 5 anos)."],
       ["Estatísticas",
         "O tempo assistido mora na tela de Estatísticas: Hoje, Semana, Mês, Ano e Total geral. Toque no botão azul para abrir."],
       ["Conquistas: nível e medalhas",
         "Seu nível espacial (Cadete 0h, Explorador 25h, Viajante Estelar 75h, Navegador 150h, Capitão 300h, Comandante 600h, Almirante Estelar 1.200h, Guardião da Galáxia 2.500h, Mestre das Constelações 5.000h e Lenda do ANIMSTAR 10.000h) sobe com o tempo assistido estimado. O emoji do nível aparece ao lado do seu nome e a barrinha no topo mostra o progresso. São 50 medalhas — elas ficam recolhidas no perfil e expandem ao tocar."],
       ["Quem pode ver minha lista",
-        "Você escolhe aqui no perfil: lista pública (qualquer pessoa), só amigos (padrão — só quem você aceitou) ou só você. Nome, foto, @, nível e medalhas aparecem no seu perfil público para todo mundo; os títulos da lista, só para quem você escolher. Seu e-mail nunca aparece."],
+        "Você escolhe em Configurações: lista pública (qualquer pessoa), só amigos (padrão — só quem você aceitou) ou só você. Nome, foto, @, nível e medalhas aparecem no seu perfil público para todo mundo; os títulos da lista, só para quem você escolher. Seu e-mail nunca aparece."],
       ["⭐ Favoritos e 🏆 ranking",
-        "Escolha 5 capas favoritas (anime, série ou filme misturados) para expor no seu perfil — toque numa vaga vazia, escolha da sua lista ou busque no catálogo, e use as setinhas para ordenar. Quem vê os favoritos segue a privacidade da sua lista. E se quiser disputar o top 5 de tempo assistido da página inicial, ligue “Aparecer no ranking” aqui no perfil: ele vem desligado e ninguém entra sem escolher."],
+        "Escolha 5 capas favoritas (anime, série ou filme misturados) para expor no seu perfil — toque numa vaga vazia, escolha da sua lista ou busque no catálogo, e use as setinhas para ordenar. Quem vê os favoritos segue a privacidade da sua lista. E se quiser disputar o top 5 de tempo assistido da página inicial, ligue “Aparecer no ranking” em Configurações: ele vem desligado e ninguém entra sem escolher."],
       ["Bio, seguindo e seguidores",
-        "Entre os contadores e os Favoritos fica a caixinha da bio: escreva do seu jeito (até 160 caracteres) e toque em “Salvar bio” — ela aparece no seu perfil público. Os contadores mostram quantas pessoas você segue, quantas te seguem e quantos comentários você fez. Seguir de volta quem te segue vira amizade e libera a lista “só amigos”."],
+        "Entre os contadores e os Favoritos aparece a sua bio (edite em Configurações, até 160 caracteres). Os contadores mostram quantas pessoas você segue, quantas te seguem e quantos comentários você fez. Seguir de volta quem te segue vira amizade e libera a lista “só amigos”."],
       ["🛡️ Moderação e privacidade",
-        "O dono do site (admin) pode apagar comentário ofensivo, resolver denúncias, remover capa, bio ou foto ofensiva e suspender conta abusiva. Mas o admin NÃO vê sua lista privada, seu e-mail, sua senha nem suas notificações — o banco bloqueia isso até para ele."],
+        "Só o dono do site é o moderador — ninguém mais. No perfil dele fica a aba de moderação, com denúncias e comentários públicos para apagar, além de remover capa, bio ou foto ofensiva e suspender conta abusiva. Mas o moderador NÃO vê sua lista privada, seu e-mail, sua senha nem suas notificações — o banco bloqueia isso até para ele."],
       ["Amigos, backup e excluir conta",
-        "Na tela Amigos (menu ☰) você busca pessoas pelo nome ou @, segue e segue de volta e vê quem está online. No fim do perfil dá para baixar um backup da sua lista (JSON/CSV) e, se um dia quiser, excluir a conta para sempre — com senha e confirmação, apagando perfil, lista, comentários, favoritos e pontos."],
+        "Na tela Amigos (menu ☰) você busca pessoas pelo nome ou @, segue e segue de volta e vê quem está online. Em Configurações dá para baixar um backup da sua lista (JSON/CSV) e, se um dia quiser, excluir a conta para sempre — com senha e confirmação, apagando perfil, lista, comentários, favoritos e pontos. Ao subir de nível, chovem estrelas na tela; medalha nova aparece como conquista no canto — e os dois caem também no sininho."],
+    ],
+  },
+  settings: {
+    title: "Como funcionam as Configurações",
+    items: [
+      ["Toda a edição da conta aqui",
+        "Foto, capa, nome de exibição, @, bio, quem pode ver sua lista, aparecer no ranking, backup e excluir conta. O perfil em si fica limpo, como as outras pessoas veem — só o botão de estatísticas continua lá."],
+      ["Capa do perfil",
+        "Escolha uma imagem larga, confira a prévia e ajuste a posição. Depois de salvar, a prévia recolhe e fica só a capa no perfil."],
+      ["Privacidade",
+        "Seu e-mail aparece só aqui, para você. Nome, foto, @, bio, nível e medalhas são públicos; os títulos da lista seguem a sua escolha de privacidade."],
+    ],
+  },
+  search: {
+    title: "Como funciona a busca",
+    items: [
+      ["Filtro rápido",
+        "Nos resultados, filtre por ano, nota mínima e “Só minha lista” sem buscar de novo. A nota do filtro é a da fonte do card."],
+      ["Anime × animação ocidental",
+        "Tudo que está no catálogo de animes é anime. Animação norte-americana/ocidental, como Homem-Aranha no Aranhaverso, entra como filme — sem aviso."],
+      ["Temporada no card",
+        "Card de anime mostra “1ª temporada”, “2ª temporada” etc. quando a fonte sabe. Sem certeza na fonte, nenhum número é inventado."],
     ],
   },
   friends: {
@@ -11402,7 +12085,20 @@ function computeWatchStats(items, activities, now = new Date()) {
     const sumRange = ({ start, end }) => Object.entries(bucket.byDate)
       .filter(([date]) => date >= start && date <= end)
       .reduce((sum, [, value]) => sum + value, 0);
+    // v28 item 119: uma barra por dia do mês atual, com o
+    // tempo registrado naquele dia (sem data fica de fora).
+    const monthByDay = [];
+    for (let date = ranges.month.start;
+         date && date <= ranges.month.end;
+         date = addDaysToKey(date, 1)) {
+      monthByDay.push({
+        date,
+        day: Number(date.slice(8, 10)),
+        minutes: Math.max(0, bucket.byDate[date] || 0),
+      });
+    }
     return {
+      monthByDay,
       today: Math.max(0, sumRange(ranges.today)),
       week: Math.max(0, sumRange(ranges.week)),
       month: Math.max(0, sumRange(ranges.month)),
@@ -11530,14 +12226,14 @@ async function recordEpisodeDelta(item, delta, completion = null, forceKind = nu
 function maybeBulkToast(item, delta, completion = null, forceKind = null) {
   if (completion?.when === "now") return;
   if (completion?.when === "past") {
-    if (completion.startedAt && completion.finishedAt) {
-      showToast("✦ Registrado nas datas que você informou — o tempo se distribui entre elas nas Estatísticas.");
-    } else {
+    // Quem chamou já mostra o aviso curto ("✓ Já assisti faz
+    // tempo."). Sem datas, só abre "+ mais informações" para a
+    // pessoa poder informar depois, sem texto gigante (item 117).
+    if (!(completion.startedAt && completion.finishedAt)) {
       const key = itemKey(item.media_type, item.source, item.external_id);
       expandedItems.add(key);
       if (currentView === "list") renderMyList();
       if (detailState) renderDetailListArea();
-      showToast("✦ Marcado como já assisti faz tempo: não conta como hoje. Se lembrar, informe “Comecei em” e “Terminei em” em “+ mais informações”.");
     }
     return;
   }
@@ -11548,15 +12244,7 @@ function maybeBulkToast(item, delta, completion = null, forceKind = null) {
   if (currentView === "list") renderMyList();
   if (detailState) renderDetailListArea();
   if (item.media_type === "movie") return; // filme não é salto
-  if (item.started_at && item.finished_at) {
-    showToast(
-      `✦ ${delta} episódios registrados em bloco, distribuídos entre as datas que você informou. Veja em Estatísticas.`
-    );
-  } else {
-    showToast(
-      `✦ Você marcou ${delta} episódios de uma vez. Isso não conta como “hoje” nas Estatísticas — informe “Comecei em” e “Terminei em” em “+ mais informações” para distribuir o tempo.`
-    );
-  }
+  showToast(`✓ ${delta} episódios registrados.`);
 }
 
 /* Correção para baixo: reduz os registros mais recentes. */
@@ -11746,6 +12434,55 @@ async function renderStats() {
   });
   content.appendChild(cardsBox);
 
+  // Gráfico do mês (v28 item 119): barras por dia.
+  const monthBox = document.createElement("div");
+  monthBox.className = "stats-box stats-month";
+  const monthTitle = document.createElement("h3");
+  monthTitle.className = "stats-box__title";
+  monthTitle.textContent = `📊 ${monthName} dia a dia`;
+  monthBox.appendChild(monthTitle);
+  if (tableMissing) {
+    const note = document.createElement("p");
+    note.className = "profile-box__note";
+    note.textContent = "O gráfico liga depois da atualização do banco (SQL v3).";
+    monthBox.appendChild(note);
+  } else {
+    const days = stats.monthByDay || [];
+    const maxMinutes = Math.max(0, ...days.map((d) => d.minutes));
+    const todayKey = localDateKey(now);
+    const chart = document.createElement("div");
+    chart.className = "month-chart";
+    chart.setAttribute("role", "img");
+    chart.setAttribute("aria-label",
+      `Gráfico de barras de ${monthName}: ${formatWatchTime(stats.month)} registrados no mês`
+      + (maxMinutes
+        ? `; dia mais forte com ${formatWatchTime(maxMinutes)}.`
+        : "; nenhum tempo registrado ainda neste mês."));
+    days.forEach(({ date, day, minutes }) => {
+      const col = document.createElement("div");
+      col.className = `month-chart__col${date === todayKey ? " is-today" : ""}`;
+      col.title = `${day} de ${monthName}: ${minutes ? formatWatchTime(minutes) : "sem registro"}`;
+      const bar = document.createElement("span");
+      bar.className = "month-chart__bar";
+      bar.style.height = minutes && maxMinutes
+        ? `${Math.max(4, Math.round((minutes / maxMinutes) * 100))}%`
+        : "2px";
+      const label = document.createElement("span");
+      label.className = "month-chart__day";
+      label.textContent = String(day);
+      col.append(bar, label);
+      chart.appendChild(col);
+    });
+    monthBox.appendChild(chart);
+    const note = document.createElement("p");
+    note.className = "profile-box__note";
+    note.textContent = maxMinutes
+      ? `Cada barra é um dia de ${monthName}. Tempo sem data registrada não entra no gráfico.`
+      : `Nenhum tempo registrado em ${monthName} ainda. Marque episódios ou um filme e as barras aparecem.`;
+    monthBox.appendChild(note);
+  }
+  content.appendChild(monthBox);
+
   // Sua constelação em números (v26, item 70): saiu do perfil
   // e mora só aqui — total, por tipo e por pasta.
   const constellation = document.createElement("div");
@@ -11890,6 +12627,7 @@ async function renderStats() {
           title: item.title_snapshot,
           candidates: snapshot.posterCandidates,
           ageRating: snapshot.ageRating,
+          refreshCandidates: posterRefreshFor(snapshot, mediaType),
         });
         lazyAgeBadge(poster, snapshot, mediaType);
         const titleEl = document.createElement("span");
@@ -12277,6 +13015,7 @@ function buildFavoritesBox(favorites, { own = false } = {}) {
       const poster = createPosterWrap({
         title: favorite.title_snapshot,
         candidates: snapshot.posterCandidates,
+        refreshCandidates: posterRefreshFor(snapshot, mediaType),
       });
       const name = document.createElement("span");
       name.className = "recent-card__title";
@@ -12391,7 +13130,7 @@ async function removeFavorite(slot) {
       { method: "DELETE" }
     );
     await refreshMyFavorites();
-    showToast("✦ Favorito removido. A vaga ficou livre para outra estrela.");
+    showToast("✓ Favorito removido.");
   } catch (error) {
     console.error("ANIMSTAR: falha ao remover favorito", error);
     showToast("Não consegui remover agora. Verifique sua internet e tente de novo.");
@@ -12447,6 +13186,7 @@ function favoriteCandidateCard(candidate) {
     title: candidate.snapshot.title,
     candidates: candidate.snapshot.posterCandidates
       || (candidate.snapshot.poster ? [candidate.snapshot.poster] : []),
+    refreshCandidates: posterRefreshFor(candidate.snapshot, mediaType),
   });
   const name = document.createElement("span");
   name.className = "recent-card__title";
@@ -12611,7 +13351,7 @@ async function ensureSeasonMarkingAvailable() {
   const available = await probeWatchedEpisodesColumn();
   if (available === false) {
     renderDetailSeasons();
-    showToast("✦ Marcar episódios por temporada liga depois da atualização do banco (SQL v10). O resto da sua lista continua igual.");
+    showToast("✦ Marcar por temporada liga após o SQL v10.");
     return false;
   }
   return true;
@@ -12693,7 +13433,7 @@ async function ensureDetailSeriesItem() {
   }
   const { snapshot, mediaType } = detailState;
   const saved = await addSnapshotToList(snapshot, mediaType, "watching");
-  showToast(`✦ “${snapshot.title}” entrou na sua lista como Assistindo.`);
+  showToast("✓ Na lista: Assistindo.");
   return saved;
 }
 
@@ -12711,7 +13451,7 @@ async function markSeasonEpisode(seasonNumber, episodeNumber) {
     if (ok) {
       showToast(wasMarked
         ? `Episódio ${episodeNumber} da temporada ${seasonNumber} desmarcado.`
-        : `✓ T${seasonNumber} E${episodeNumber} assistido — contou no Hoje.`);
+        : `✓ T${seasonNumber} E${episodeNumber} assistido.`);
     }
   } catch (error) {
     console.error("ANIMSTAR: falha ao marcar episódio", error);
@@ -12738,10 +13478,7 @@ async function markWholeSeason(season) {
     // Temporada inteira de uma vez: bloco, nunca "Hoje".
     const ok = await applyWatchedMap(item, map, "bulk", detailState.detail);
     if (ok && !allWatched) {
-      showToast(
-        `✓ ${season.name} marcada como assistida. Como foi de uma vez, `
-        + "não conta no “Hoje” — informe as datas em “+ mais informações” "
-        + "para distribuir o tempo.");
+      showToast(`✓ ${season.name} marcada como assistida.`);
     } else if (ok) {
       showToast(`${season.name} desmarcada.`);
     }
@@ -15453,6 +16190,167 @@ async function renderAdminReports() {
   box.appendChild(wrap);
 }
 
+/* v28 item 116: aba de moderação no perfil do admin —
+   comentários públicos de todo mundo, com atalho para o
+   título e apagar. Só aparece para is_admin (só o Sizau,
+   garantido pelo SQL v16); comentários já são públicos e
+   nenhuma lista privada/e-mail entra aqui. */
+let adminCommentsOffset = 0;
+let adminCommentsToken = 0;
+async function renderAdminComments({ append = false } = {}) {
+  const box = document.getElementById("perfil-moderacao-comentarios");
+  if (!box) return;
+  if (!currentUser() || !isAdmin()) { box.replaceChildren(); return; }
+  const token = ++adminCommentsToken;
+  if (!append) {
+    adminCommentsOffset = 0;
+    box.replaceChildren();
+    const loading = document.createElement("p");
+    loading.className = "profile-box__note";
+    loading.textContent = "Carregando comentários públicos…";
+    box.appendChild(loading);
+  }
+  let rows = [];
+  try {
+    rows = await restFetch(
+      "/rest/v1/comments?select=*&order=created_at.desc&limit=50"
+      + `&offset=${adminCommentsOffset}`) || [];
+  } catch {
+    if (token !== adminCommentsToken || append) return;
+    box.replaceChildren();
+    const note = document.createElement("p");
+    note.className = "profile-box__note";
+    note.textContent = "Não consegui carregar os comentários agora.";
+    box.appendChild(note);
+    return;
+  }
+  if (token !== adminCommentsToken) return;
+  const authors = await fetchCommentAuthors(rows.map((r) => r.user_id))
+    .catch(() => new Map());
+  // Nome do título: anime em lote na Kitsu; série/filme pelo
+  // que já estiver na lista/detalhes, senão só o tipo (sem inventar).
+  const animeIds = [...new Set(rows
+    .filter((r) => r.media_type === "anime").map((r) => String(r.external_id)))];
+  const animeTitles = new Map();
+  if (animeIds.length) {
+    try {
+      const response = await fetch(
+        `${KITSU_API}?filter[id]=${animeIds.join(",")}`
+        + "&page[limit]=50&fields[anime]=canonicalTitle",
+        { headers: { Accept: "application/vnd.api+json" } });
+      if (response.ok) {
+        const json = await response.json();
+        (json.data || []).forEach((entry) => animeTitles.set(
+          String(entry.id), entry.attributes?.canonicalTitle));
+      }
+    } catch { /* atalho continua valendo sem o nome */ }
+  }
+  if (token !== adminCommentsToken) return;
+  let list = box.querySelector(".moderation-comments");
+  if (!append || !list) {
+    box.replaceChildren();
+    const title = document.createElement("h4");
+    title.className = "achievements__subtitle";
+    title.textContent = "💬 Comentários públicos recentes";
+    box.appendChild(title);
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "profile-box__note";
+      empty.textContent = "Nenhum comentário ainda.";
+      box.appendChild(empty);
+      return;
+    }
+    list = document.createElement("ul");
+    list.className = "moderation-comments";
+    box.appendChild(list);
+  }
+  rows.forEach((comment) => {
+    const author = authors.get(comment.user_id);
+    const mediaType = MEDIA_TYPES[comment.media_type] || MEDIA_TYPES.anime;
+    const knownTitle = comment.media_type === "anime"
+      ? animeTitles.get(String(comment.external_id))
+      : (detailSnapshots.get(`${comment.media_type}:${comment.external_id}`)?.snapshot?.title
+        || [...myItems.values()].find((item) =>
+          item.media_type === comment.media_type
+          && String(item.external_id) === String(comment.external_id))?.title_snapshot);
+    const li = document.createElement("li");
+    li.className = "moderation-comment";
+    const head = document.createElement("div");
+    head.className = "moderation-comment__head";
+    const authorBtn = document.createElement("button");
+    authorBtn.type = "button";
+    authorBtn.className = "comment__author-btn";
+    const authorName = author?.display_name?.trim() || author?.username || "Usuário ANIMSTAR";
+    authorBtn.textContent = author?.username
+      ? `${authorName} (@${author.username})` : authorName;
+    if (author?.username) {
+      authorBtn.addEventListener("click", () => openPublicProfile(author.username));
+    } else {
+      authorBtn.disabled = true;
+    }
+    const date = document.createElement("span");
+    date.className = "comment__date";
+    date.textContent = formatCommentDate(comment.created_at)
+      + (comment.parent_id ? " · resposta" : "");
+    head.append(authorBtn, date);
+    const titleBtn = document.createElement("button");
+    titleBtn.type = "button";
+    titleBtn.className = "moderation-comment__title";
+    titleBtn.textContent = `↗ ${knownTitle || mediaType.singular}`;
+    titleBtn.setAttribute("aria-label",
+      `Abrir ${knownTitle || mediaType.singular} (${mediaType.singular})`);
+    titleBtn.addEventListener("click", () => navigateTo({
+      name: "detail", mediaType: comment.media_type,
+      externalId: String(comment.external_id),
+    }));
+    const body = document.createElement("p");
+    body.className = "comment__body";
+    if (comment.is_spoiler) {
+      body.textContent = "⚠ Spoiler — toque para revelar";
+      body.classList.add("moderation-comment__spoiler");
+      body.addEventListener("click", () => {
+        body.textContent = comment.body;
+        body.classList.remove("moderation-comment__spoiler");
+      }, { once: true });
+    } else {
+      body.textContent = comment.body;
+    }
+    const actions = document.createElement("div");
+    actions.className = "profile-box__actions";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn btn--danger btn--small";
+    remove.textContent = "Apagar comentário";
+    remove.addEventListener("click", async () => {
+      if (!window.confirm("Apagar este comentário? (moderação)")) return;
+      remove.disabled = true;
+      try {
+        await restFetch(`/rest/v1/comments?id=eq.${comment.id}`, { method: "DELETE" });
+        li.remove();
+        showToast("✓ Comentário apagado.");
+      } catch {
+        remove.disabled = false;
+        showToast("Não consegui apagar agora.");
+      }
+    });
+    actions.appendChild(remove);
+    li.append(head, titleBtn, body, actions);
+    list.appendChild(li);
+  });
+  box.querySelector(".moderation-more")?.remove();
+  if (rows.length === 50) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "btn btn--ghost btn--small moderation-more";
+    more.textContent = "Ver comentários mais antigos";
+    more.addEventListener("click", () => {
+      adminCommentsOffset += 50;
+      renderAdminComments({ append: true });
+    });
+    box.appendChild(more);
+  }
+}
+
 /* ---------- Notificações (item 74): sino dentro do app ----------
    Sem push do sistema operacional nesta rodada: o sino avisa
    dentro do ANIMSTAR (ao abrir, a cada minuto e ao voltar
@@ -15510,6 +16408,10 @@ function notificationText(notification, actor) {
       return `📺 Episódio novo de “${payload.title || "um título da sua lista"}” hoje!`;
     case "recommendation":
       return `🎁 ${name} te indicou “${payload.title || "um título"}”. Quer colocar na sua lista?`;
+    case "level_up":
+      return `${payload.level_icon || "⭐"} Você subiu para o nível ${payload.level_number || ""} — ${payload.level_name || "novo nível"}!`;
+    case "medal":
+      return `${payload.medal_icon || "🏅"} Medalha conquistada: ${payload.medal_title || "nova medalha"}!`;
     case "weekly_champion":
       return `🏅 Você foi a estrela da semana no ANIMSTAR! Quem mais assistiu na semana passada foi você.`;
     default:
@@ -15534,7 +16436,7 @@ async function openNotification(notification) {
     location.hash = payload.hash;
     return;
   }
-  if (notification.type === "weekly_champion") {
+  if (["weekly_champion", "level_up", "medal"].includes(notification.type)) {
     navigateTo({ name: "profile" });
     return;
   }
@@ -15753,7 +16655,7 @@ async function exportBackup(kind) {
     downloadTextFile(`animstar-backup-${stamp}.json`,
       JSON.stringify(data, null, 2), "application/json");
   }
-  showToast("💾 Backup baixado! Guarde o arquivo num lugar seguro.");
+  showToast("💾 Backup baixado!");
 }
 
 /* ---------- Excluir a própria conta (item 76) ---------- */

@@ -1955,3 +1955,126 @@ a.watch-chip:hover { border-color: rgba(103, 232, 249, 0.7); }
 .notification-actions { display: flex; flex-wrap: wrap; gap: .45rem; padding: .45rem .8rem .8rem; }
 .anniversary-seal { display: inline-block; margin-left: .45rem; padding: .08rem .5rem; border-radius: 999px; border: 1px solid rgba(251,191,36,.55); color: var(--amber); font-size: .78rem; font-weight: 800; vertical-align: middle; }
 .weekly-champion { margin-top: .7rem; font-weight: 800; color: var(--amber); }
+
+/* ============================================================
+   v28 — Configurações, moderação, busca, gráfico do mês,
+   temporada no card e comemorações. Camadas decorativas de
+   comemoração NUNCA capturam clique.
+   ============================================================ */
+.card__season-label {
+  color: var(--cyan-soft); font-weight: 850; font-size: .78rem;
+  border: 1px solid rgba(103, 232, 249, .45); border-radius: 999px;
+  padding: .05rem .5rem; white-space: nowrap;
+}
+.detail__season-label {
+  display: inline-block; margin: .2rem 0 .5rem; color: var(--cyan-soft);
+  font-weight: 850; border: 1px solid rgba(103, 232, 249, .45);
+  border-radius: 999px; padding: .12rem .65rem;
+}
+.profile-bio { margin: .6rem 0 1rem; color: var(--muted); font-weight: 650; overflow-wrap: anywhere; }
+.search-filters {
+  display: flex; flex-wrap: wrap; gap: .8rem 1rem; align-items: end;
+  margin: .4rem 0 1rem;
+}
+.search-filters__check {
+  display: inline-flex; gap: .45rem; align-items: center;
+  font-weight: 750; color: var(--muted); padding-bottom: .45rem; cursor: pointer;
+}
+.search-filters__check input { width: 1.1rem; height: 1.1rem; accent-color: var(--amber); }
+.search-filters__count { margin: 0; color: var(--muted); font-weight: 700; padding-bottom: .45rem; }
+.completion-dates--detail { margin-top: .8rem; }
+.moderation-box { margin-top: 1.2rem; }
+.moderation-comments { list-style: none; margin: .6rem 0; padding: 0; display: grid; gap: .7rem; }
+.moderation-comment {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: .7rem .85rem; background: rgba(255,255,255,.03);
+}
+.moderation-comment__head {
+  display: flex; flex-wrap: wrap; gap: .4rem .8rem;
+  align-items: center; justify-content: space-between;
+}
+.moderation-comment__title {
+  background: none; border: 0; padding: .25rem 0; cursor: pointer;
+  color: var(--cyan-soft); font: inherit; font-weight: 850; text-align: left;
+  overflow-wrap: anywhere;
+}
+.moderation-comment__spoiler { cursor: pointer; color: var(--amber); font-weight: 750; }
+.stats-month { max-width: 46rem; margin-bottom: 1.1rem; }
+.month-chart {
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+  gap: 2px; align-items: end; height: 150px; margin: .8rem 0 .4rem;
+  border-bottom: 1px solid var(--border);
+}
+.month-chart__col {
+  display: flex; flex-direction: column; align-items: center;
+  justify-content: flex-end; height: 100%; min-width: 0; gap: .3rem;
+}
+.month-chart__bar {
+  display: block; width: 100%; max-width: 22px; min-height: 2px;
+  border-radius: 5px 5px 0 0;
+  background: linear-gradient(180deg, var(--cyan), var(--violet));
+}
+.month-chart__col.is-today .month-chart__bar {
+  background: linear-gradient(180deg, var(--amber), var(--amber-strong));
+}
+.month-chart__day { font-size: .62rem; color: var(--muted); font-weight: 700; line-height: 1; }
+.month-chart__col.is-today .month-chart__day { color: var(--amber); font-weight: 900; }
+@media (max-width: 640px) {
+  .month-chart { height: 120px; gap: 1px; }
+  .month-chart__day { font-size: .52rem; }
+}
+/* Chuva de estrelas do nível: decorativa, sem clique. */
+.level-up-celebration {
+  position: fixed; inset: 0; z-index: 90; overflow: hidden;
+  pointer-events: none !important;
+  display: grid; place-items: center;
+}
+.level-up-celebration, .level-up-celebration * { pointer-events: none !important; }
+.level-up-star {
+  position: absolute; top: -4rem; color: var(--amber);
+  text-shadow: 0 0 14px rgba(251, 191, 36, .85);
+  animation: level-star-fall 2.6s ease-in forwards;
+}
+@keyframes level-star-fall {
+  0% { transform: translateY(0) rotate(0deg); opacity: 0; }
+  12% { opacity: 1; }
+  100% { transform: translateY(112vh) rotate(320deg); opacity: .15; }
+}
+.level-up-card {
+  display: grid; justify-items: center; gap: .2rem; text-align: center;
+  background: rgba(13, 20, 51, .94); border: 1px solid rgba(251, 191, 36, .7);
+  border-radius: 22px; padding: 1.4rem 2rem; box-shadow: var(--shadow);
+  animation: level-card-pop .45s cubic-bezier(.2, 1.6, .4, 1) both;
+  max-width: min(92vw, 26rem);
+}
+.level-up-card__icon { font-size: 3rem; line-height: 1; }
+.level-up-card strong { font-size: 1.35rem; color: var(--amber); }
+.level-up-card span { color: var(--muted); font-weight: 750; }
+@keyframes level-card-pop {
+  from { transform: scale(.7); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+/* Conquista estilo Steam: canto inferior, clicável só ela. */
+.achievement-toast {
+  position: fixed; right: 1rem; bottom: 1rem; z-index: 91;
+  display: flex; gap: .8rem; align-items: center; text-align: left;
+  max-width: min(92vw, 24rem); cursor: pointer; font: inherit; color: var(--text);
+  background: linear-gradient(160deg, rgba(23,31,68,.97), rgba(13,20,51,.97));
+  border: 1px solid rgba(251, 191, 36, .75); border-radius: 16px;
+  padding: .85rem 1rem; box-shadow: var(--shadow);
+  animation: achievement-in .4s cubic-bezier(.2, 1.4, .4, 1) both;
+}
+.achievement-toast.is-leaving { opacity: 0; transform: translateY(12px); transition: opacity .3s ease, transform .3s ease; }
+.achievement-toast__icon { font-size: 2.2rem; line-height: 1; }
+.achievement-toast__texts { display: grid; gap: .05rem; }
+.achievement-toast__texts small { color: var(--amber); font-weight: 900; letter-spacing: .03em; }
+.achievement-toast__texts strong { font-size: 1.05rem; }
+.achievement-toast__texts span { color: var(--muted); font-weight: 650; font-size: .9rem; }
+@keyframes achievement-in {
+  from { transform: translateY(24px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .level-up-star { display: none; }
+  .level-up-card, .achievement-toast { animation: none; }
+}
