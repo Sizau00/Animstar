@@ -1176,7 +1176,7 @@ function isMissingTableError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST205" || error?.code === "42P01" ||
     error?.code === "PGRST202" ||
-    (error?.status === 404 && /comments|comment_likes|watch_activity|friendships|profile_favorites|set_profile_favorite|move_profile_favorite|watch_time_ranking|follows|crossover_scores|crossover_daily_results|hall_of_fame|my_ranking_position|profile_social_counts|record_crossover_result|my_crossover_record|relation|table|schema cache/i.test(message));
+    (error?.status === 404 && /comments|comment_likes|watch_activity|friendships|profile_favorites|set_profile_favorite|move_profile_favorite|watch_time_ranking|follows|crossover_scores|crossover_daily_results|hall_of_fame|my_ranking_position|profile_social_counts|record_crossover_result|my_crossover_record|notifications|user_blocks|comment_reports|delete_my_account|search_people|notify_crossover_challenge|relation|table|schema cache/i.test(message));
 }
 
 /* Garante duração (e, p/ série, episódios por temporada) dos
@@ -1566,6 +1566,8 @@ let myItems = new Map(); // chave: media_type:source:external_id → item do ban
 let myItemsLoaded = false;
 let listFilter = "all";
 let listTypeFilter = "all"; // all | anime | series | movie
+let listRatingFilter = 0; // 0 qualquer, -1 sem nota, 7/8/9/10 mínima
+let listGenreFilter = "all";
 let pendingAdd = null; // { snapshot, mediaType } aguardando login
 let pendingOpenList = false;
 let pendingOpenStats = false;
@@ -1844,6 +1846,9 @@ function updateAuthUI() {
     chip.replaceChildren();
     button.textContent = "Entrar";
   }
+  const bell = document.getElementById("notificacoes-btn");
+  if (bell) bell.hidden = !user;
+  if (!user) updateNotificationBadges(0);
   const drawerLabel = document.getElementById("drawer-auth-label");
   if (drawerLabel) drawerLabel.textContent = user ? "Sair" : "Entrar";
 }
@@ -1872,6 +1877,19 @@ function setProfileMessage(text, isOk = false) {
 }
 
 let pendingAvatarDataUrl = undefined; // undefined = não mexeu; null = remover; string = nova foto
+let pendingBannerDataUrl = undefined;
+const PROFILE_THEMES = { violeta: "#8b5cf6", dourado: "#fbbf24", ciano: "#22d3ee", rosa: "#f472b6", verde: "#34d399", vermelho: "#f87171" };
+function applyProfileTheme(card, profile) {
+  if (!card) return;
+  const color = PROFILE_THEMES[profile?.theme_color] || PROFILE_THEMES.violeta;
+  card.style.setProperty("--profile-accent", color);
+}
+function paintProfileBanner(el, url) {
+  if (!el) return;
+  el.replaceChildren();
+  el.classList.toggle("has-banner", Boolean(url));
+  if (url) { const img = document.createElement("img"); img.src = url; img.alt = ""; img.addEventListener("error", () => { el.classList.remove("has-banner"); img.remove(); }, { once: true }); el.appendChild(img); }
+}
 
 
 /* ---------- Perfil v12: membro desde, recentes, notas, gêneros ---------- */
@@ -1960,8 +1978,10 @@ function buildRatingAveragesBox(normalized) {
 }
 
 /* Gêneros mais assistidos (regra escrita na tela). */
-function buildTopGenresBox(normalized) {
-  const { ranked, watchedTitles, unknownTitles } = topGenres(normalized, 8);
+function buildTopGenresBox(normalized, { limit = 3, expandable = false } = {}) {
+  const all = topGenres(normalized, 999);
+  const { watchedTitles, unknownTitles } = all;
+  let ranked = all.ranked.slice(0, limit);
   const box = document.createElement("div");
   box.className = "profile-box";
   const title = document.createElement("h3");
@@ -1980,7 +2000,9 @@ function buildTopGenresBox(normalized) {
   const max = ranked[0].count;
   const list = document.createElement("ul");
   list.className = "genre-rank";
-  ranked.forEach(({ genre, count }) => {
+  const paintRows = (rows) => {
+    list.replaceChildren();
+    rows.forEach(({ genre, count }) => {
     const li = document.createElement("li");
     const name = document.createElement("span");
     name.className = "genre-rank__name";
@@ -1995,8 +2017,25 @@ function buildTopGenresBox(normalized) {
     value.textContent = `${count} ${count === 1 ? "título" : "títulos"}`;
     li.append(name, bar, value);
     list.appendChild(li);
-  });
+    });
+  };
+  paintRows(ranked);
   box.appendChild(list);
+  if (expandable && all.ranked.length > limit) {
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "btn btn--ghost btn--small";
+    toggle.textContent = `Expandir e ver todos os ${all.ranked.length} gêneros ▾`;
+    let expanded = false;
+    toggle.addEventListener("click", () => {
+      expanded = !expanded;
+      paintRows(expanded ? all.ranked : all.ranked.slice(0, limit));
+      toggle.textContent = expanded
+        ? "Mostrar só o top 5 ▴"
+        : `Expandir e ver todos os ${all.ranked.length} gêneros ▾`;
+    });
+    box.appendChild(toggle);
+  }
   const note = document.createElement("p");
   note.className = "profile-box__note";
   note.textContent =
@@ -2075,8 +2114,14 @@ async function renderProfileExtras() {
         { own: true }));
     }
     recentBox.replaceChildren(buildRecentBox(normalized));
+    const reviewsBox = document.getElementById("perfil-resenhas");
+    if (reviewsBox && currentUser()) {
+      buildProfileReviewsBox(currentUser().id, true).then((box) => {
+        if (token === profileExtrasToken) reviewsBox.replaceChildren(box);
+      }).catch(() => {});
+    }
     ratingsBox.replaceChildren(buildRatingAveragesBox(normalized));
-    genresBox.replaceChildren(buildTopGenresBox(normalized));
+    genresBox.replaceChildren(buildTopGenresBox(normalized, { limit: 3 }));
   };
   paint(myActivities || []);
   try {
@@ -2204,21 +2249,35 @@ function renderProfile() {
   document.getElementById("perfil-display-name").value = myProfile?.display_name || "";
   document.getElementById("perfil-username").value = myProfile?.username || "";
   document.getElementById("perfil-foto-remover").hidden = !previewUrl;
+  const bannerUrl = pendingBannerDataUrl === undefined ? myProfile?.banner_url : pendingBannerDataUrl;
+  paintProfileBanner(document.getElementById("perfil-banner"), bannerUrl);
+  applyProfileTheme(document.getElementById("perfil-card"), myProfile);
+  document.getElementById("perfil-capa-remover").hidden = !bannerUrl;
+  const bannerReady = Boolean(myProfile && "banner_url" in myProfile);
+  document.getElementById("perfil-capa-hint").textContent = bannerReady
+    ? "Imagem larga de fundo do seu perfil, comprimida no aparelho. Sem capa, fica o fundo espacial padrão."
+    : "A capa e o tema de cor ligam depois da atualização do banco (SQL v14).";
+  const themeSelect = document.getElementById("perfil-tema");
+  if (themeSelect && document.activeElement !== themeSelect) {
+    themeSelect.value = PROFILE_THEMES[myProfile?.theme_color] ? myProfile.theme_color : "violeta";
+  }
   document.getElementById("perfil-visibilidade").value =
     normalizeListVisibility(myProfile?.list_visibility);
   document.getElementById("perfil-ranking").checked =
     myProfile?.show_in_ranking === true;
   const bioReady = Boolean(myProfile && "bio" in myProfile);
   const bioText = bioReady ? String(myProfile.bio || "").trim() : "";
-  const bioEl = document.getElementById("perfil-bio");
-  bioEl.textContent = bioText;
-  bioEl.hidden = !bioText;
   const bioInput = document.getElementById("perfil-bio-input");
-  bioInput.value = bioText;
+  // Não apaga o que a pessoa está escrevendo agora.
+  if (document.activeElement !== bioInput) bioInput.value = bioText;
   bioInput.disabled = !bioReady;
+  document.getElementById("perfil-bio-salvar").disabled = !bioReady;
   document.getElementById("perfil-bio-hint").textContent = bioReady
-    ? "Até 160 caracteres. Aparece no seu perfil público, para todo mundo."
-    : "A bio liga depois da atualização do banco (SQL v11).";
+    ? "Escreva do seu jeito, até 160 caracteres. Aparece no seu perfil público, para todo mundo."
+    : "A bio liga depois da atualização do banco (SQL v11 ou v14).";
+  if (myProfile?.is_suspended) {
+    setProfileMessage("⏸️ Sua conta está suspensa pela moderação: comentar, resenhar e seguir estão pausados. Sua lista continua sua.", false);
+  }
   renderOwnSocialCounters();
   if (hasNeutralUsername()) {
     setProfileMessage(
@@ -2226,17 +2285,8 @@ function renderProfile() {
       + "Escolha seu nome e seu @ aqui embaixo, do seu jeito!", true);
   }
 
-  const all = [...myItems.values()];
-  const byType = Object.values(MEDIA_TYPES).map(
-    (type) => `${type.label}: ${all.filter((i) => i.media_type === type.id).length}`
-  );
-  const counts = Object.keys(STATUS_LABELS).map(
-    (status) => `${STATUS_LABELS[status]}: ${all.filter((i) => i.status === status).length}`
-  );
-  document.getElementById("perfil-stats").textContent = all.length
-    ? `✦ ${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação · ${byType.join(" · ")} · ${counts.join(" · ")}`
-    : "✦ Sua constelação ainda está vazia — adicione um anime, série ou filme para estrear.";
   updateOnlineUI();
+  renderAdminReports();
   renderOwnFavorites();
   renderProfileExtras();
 }
@@ -2336,6 +2386,7 @@ async function showProfileView({ scroll = true } = {}) {
   updateHelpButton();
   if (scroll) document.getElementById("perfil").scrollIntoView({ behavior: "smooth" });
   pendingAvatarDataUrl = undefined;
+  pendingBannerDataUrl = undefined;
   setProfileMessage(null);
   renderProfile();
   if (!myItemsLoaded) {
@@ -2387,6 +2438,33 @@ async function compressAvatarFile(file) {
   throw new Error("Não consegui comprimir essa foto o bastante. Tente outra imagem.");
 }
 
+async function compressBannerFile(file) {
+  if (!file.type.startsWith("image/")) throw new Error("Esse arquivo não é uma imagem. Escolha uma foto JPG ou PNG.");
+  if (file.size > 12 * 1024 * 1024) throw new Error("Essa imagem é muito grande (mais de 12 MB). Escolha uma menor.");
+  const bitmap = await createImageBitmap(file).catch(() => null);
+  let source = bitmap;
+  if (!source) {
+    source = await new Promise((resolve, reject) => {
+      const img = new Image(); const url = URL.createObjectURL(file);
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Não consegui abrir essa imagem. Tente outra.")); };
+      img.src = url;
+    });
+  }
+  const ratio = 3; // capa larga 3:1
+  let sw = source.width, sh = source.height;
+  if (sw / sh > ratio) sw = Math.round(sh * ratio); else sh = Math.round(sw / ratio);
+  const sx = (source.width - sw) / 2, sy = (source.height - sh) / 2;
+  for (const [w, q] of [[1200, 0.8], [1000, 0.74], [800, 0.68], [640, 0.6]]) {
+    const canvas = document.createElement("canvas");
+    canvas.width = w; canvas.height = Math.round(w / ratio);
+    canvas.getContext("2d").drawImage(source, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL("image/jpeg", q);
+    if (dataUrl.length <= 260000) return dataUrl;
+  }
+  throw new Error("Não consegui comprimir essa capa o bastante. Tente outra imagem.");
+}
+
 async function handleProfileSubmit(event) {
   event.preventDefault();
   if (!currentUser()) return;
@@ -2410,6 +2488,12 @@ async function handleProfileSubmit(event) {
     display_name: displayName || null,
   };
   if (pendingAvatarDataUrl !== undefined) patch.avatar_url = pendingAvatarDataUrl;
+  if (myProfile && "banner_url" in myProfile && pendingBannerDataUrl !== undefined) {
+    patch.banner_url = pendingBannerDataUrl;
+  }
+  if (myProfile && "theme_color" in myProfile) {
+    patch.theme_color = document.getElementById("perfil-tema").value;
+  }
   const visibility = document.getElementById("perfil-visibilidade").value;
   const visibilityColumnReady = Boolean(myProfile && "list_visibility" in myProfile);
   if (visibilityColumnReady) patch.list_visibility = normalizeListVisibility(visibility);
@@ -2443,12 +2527,13 @@ async function handleProfileSubmit(event) {
     }
     myProfile = rows[0];
     pendingAvatarDataUrl = undefined;
+    pendingBannerDataUrl = undefined;
     updateAuthUI();
     renderProfile();
     rankingLoaded = false; // opt-in pode ter mudado: recarrega na home
     setProfileMessage(visibilityColumnReady && rankingColumnReady && bioColumnReady
       ? "Perfil salvo! ✦"
-      : "Perfil salvo! ✦ Privacidade da lista, ranking e bio ligam depois das atualizações do banco (SQL v7, v10 e v11).", true);
+      : "Perfil salvo! ✦ Privacidade da lista, ranking e bio ligam depois das atualizações do banco (SQL v7, v10 e v14).", true);
     showToast("✦ Perfil atualizado.");
   } catch (error) {
     console.error("ANIMSTAR: falha ao salvar perfil", error);
@@ -2469,7 +2554,10 @@ function setupProfile() {
   document.getElementById("user-chip").addEventListener("click", openProfile);
   document.getElementById("perfil-voltar").addEventListener("click", () => goBackOrHome());
   document.getElementById("perfil-estatisticas").addEventListener("click", openStats);
-  document.getElementById("perfil-amigos").addEventListener("click", openFriends);
+  document.getElementById("perfil-bio-salvar").addEventListener("click", saveBio);
+  document.getElementById("backup-json").addEventListener("click", () => exportBackup("json"));
+  document.getElementById("backup-csv").addEventListener("click", () => exportBackup("csv"));
+  document.getElementById("excluir-conta-btn").addEventListener("click", deleteMyAccount);
   document.getElementById("perfil-form").addEventListener("submit", handleProfileSubmit);
   document.getElementById("perfil-foto-input").addEventListener("change", async (event) => {
     const file = event.target.files?.[0];
@@ -2483,6 +2571,27 @@ function setupProfile() {
     } catch (error) {
       setProfileMessage(error.message || "Não consegui usar essa foto. Tente outra imagem.");
     }
+  });
+  document.getElementById("perfil-capa-input").addEventListener("change", async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setProfileMessage(null);
+    try {
+      pendingBannerDataUrl = await compressBannerFile(file);
+      renderProfile();
+      setProfileMessage("Capa pronta! Toque em “Salvar alterações” para guardar.", true);
+    } catch (error) {
+      setProfileMessage(error.message || "Não consegui usar essa capa. Tente outra imagem.");
+    }
+  });
+  document.getElementById("perfil-capa-remover").addEventListener("click", () => {
+    pendingBannerDataUrl = null;
+    renderProfile();
+    setProfileMessage("Capa removida da prévia. Toque em “Salvar alterações” para confirmar.", true);
+  });
+  document.getElementById("perfil-tema").addEventListener("change", (event) => {
+    applyProfileTheme(document.getElementById("perfil-card"), { theme_color: event.target.value });
   });
   document.getElementById("perfil-foto-remover").addEventListener("click", () => {
     pendingAvatarDataUrl = null;
@@ -2552,6 +2661,7 @@ async function onSignedIn(welcomeMessage) {
   await loadMyProfile().catch(() => {});
   await loadMyItems().catch(() => {});
   await loadFriendships(true).catch(() => {});
+  refreshNotifications().catch(() => {});
   rankingLoaded = false; // colocação própria depende de quem logou
   mySocialCounts = null;
   refreshCardButtons();
@@ -2661,6 +2771,8 @@ async function signOut() {
   pendingOpenProfile = false;
   pendingOpenFriends = false;
   friendships = [];
+  myFollows = []; myBlocks = []; blockedByMe = new Set();
+  notificationsCache = []; updateNotificationBadges(0);
   friendshipsLoaded = false;
   friendsSearchResults = null;
   rankingLoaded = false;
@@ -3266,6 +3378,9 @@ function hideAllViews() {
   document.getElementById("ranking").hidden = true;
   document.getElementById("crossover").hidden = true;
   document.getElementById("calcada").hidden = true;
+  document.getElementById("notificacoes").hidden = true;
+  document.getElementById("calendario").hidden = true;
+  document.getElementById("pra-voce").hidden = true;
 }
 
 /* ---------- Minha lista: tela, filtros e edição ---------- */
@@ -3282,6 +3397,7 @@ function showHomeView(scroll = true, mediaTypeId = activeMediaType) {
   // SQL v10 ele se esconde sozinho dentro de loadRanking().
   document.getElementById("ranking").hidden = false;
   loadRanking();
+  loadForYou(mediaType);
   syncMediaTypeUI();
   loadHomeSections(mediaType);
   updateHelpButton();
@@ -3354,14 +3470,46 @@ async function showMyListView({ scroll = true } = {}) {
   renderMyList();
 }
 
+function syncListGenreFilterOptions(all) {
+  const select = document.getElementById("list-genre-filter");
+  if (!select) return;
+  const genres = [...new Set(all.flatMap((item) => itemGenres(item) || []))]
+    .filter(Boolean).sort((a, b) => String(a).localeCompare(String(b), "pt-BR"));
+  const signature = genres.join("|");
+  if (select.dataset.signature === signature) return;
+  select.dataset.signature = signature;
+  const current = listGenreFilter;
+  select.replaceChildren();
+  const allOption = document.createElement("option");
+  allOption.value = "all";
+  allOption.textContent = "Todos os gêneros";
+  select.appendChild(allOption);
+  genres.forEach((genre) => {
+    const option = document.createElement("option");
+    option.value = String(genre);
+    option.textContent = String(genre);
+    select.appendChild(option);
+  });
+  select.value = genres.some((g) => String(g) === current) ? current : "all";
+  listGenreFilter = select.value;
+}
+
 function renderMyList() {
   const grid = document.getElementById("minha-lista-grid");
   const state = document.getElementById("minha-lista-state");
   const count = document.getElementById("minha-lista-count");
   const all = [...myItems.values()];
+  syncListGenreFilterOptions(all);
   const visible = all.filter((item) =>
     (listTypeFilter === "all" || item.media_type === listTypeFilter) &&
-    (listFilter === "all" || item.status === listFilter));
+    (listFilter === "all" || item.status === listFilter) &&
+    (listRatingFilter === 0
+      || (listRatingFilter === -1
+        ? item.rating === null || item.rating === undefined
+        : Number(item.rating) >= listRatingFilter)) &&
+    (listGenreFilter === "all"
+      || (itemGenres(item) || []).some((g) =>
+        String(g).toLowerCase() === listGenreFilter.toLowerCase())));
   count.textContent = all.length
     ? `${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação`
     : "";
@@ -3374,7 +3522,7 @@ function renderMyList() {
     const text = document.createElement("p");
     const typeLabel = listTypeFilter === "all" ? "" : `${MEDIA_TYPES[listTypeFilter].label.toLowerCase()} `;
     text.textContent = all.length
-      ? `Nada ${typeLabel ? `em ${typeLabel}` : ""}${listFilter === "all" ? "" : `em “${STATUS_LABELS[listFilter]}” `}por enquanto.`.replace("  ", " ")
+      ? "Nada com esses filtros por enquanto. Tente afrouxar a nota ou o gênero. ✦"
       : "Sua lista ainda está vazia — que tal estrear com um anime, série ou filme? ✦";
     box.appendChild(text);
     if (!all.length) {
@@ -4073,12 +4221,31 @@ function createListCard(item) {
   return card;
 }
 
+
+/* Item 93: filme não tem "Dropado" — o filtro some em Filmes
+   e, se estava ativo, volta para Todos. */
+function syncDroppedFilterVisibility() {
+  const droppedBtn = document.querySelector('[data-status-filter="dropped"]');
+  if (!droppedBtn) return;
+  const hide = listTypeFilter === "movie";
+  droppedBtn.hidden = hide;
+  if (hide && listFilter === "dropped") {
+    listFilter = "all";
+    document.querySelectorAll("[data-status-filter]").forEach((other) => {
+      const isActive = other.dataset.statusFilter === "all";
+      other.classList.toggle("is-active", isActive);
+      other.setAttribute("aria-pressed", String(isActive));
+    });
+  }
+}
+
 function setupMyList() {
   document.getElementById("minha-lista-voltar").addEventListener("click", () => goBackOrHome());
   document.getElementById("minha-lista-estatisticas").addEventListener("click", openStats);
   document.querySelectorAll("[data-type-filter]").forEach((button) => {
     button.addEventListener("click", () => {
       listTypeFilter = button.dataset.typeFilter;
+      syncDroppedFilterVisibility();
       document.querySelectorAll("[data-type-filter]").forEach((other) => {
         const isActive = other === button;
         other.classList.toggle("is-active", isActive);
@@ -4086,6 +4253,14 @@ function setupMyList() {
       });
       renderMyList();
     });
+  });
+  document.getElementById("list-rating-filter").addEventListener("change", (event) => {
+    listRatingFilter = Number(event.target.value) || 0;
+    renderMyList();
+  });
+  document.getElementById("list-genre-filter").addEventListener("change", (event) => {
+    listGenreFilter = event.target.value;
+    renderMyList();
   });
   document.querySelectorAll("[data-status-filter]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -5619,6 +5794,15 @@ function renderTmdbDetail(detail, failed = false) {
   layout.appendChild(info);
   content.appendChild(layout);
 
+  const whoArea = document.createElement("div");
+  whoArea.className = "comments who-watched";
+  whoArea.id = "detalhes-quem-assistiu";
+  whoArea.hidden = true;
+  content.appendChild(whoArea);
+  const reviewsArea = document.createElement("div");
+  reviewsArea.className = "comments reviews";
+  reviewsArea.id = "detalhes-resenhas";
+  content.appendChild(reviewsArea);
   const commentsArea = document.createElement("div");
   commentsArea.className = "comments";
   commentsArea.id = "detalhes-comentarios";
@@ -5626,6 +5810,8 @@ function renderTmdbDetail(detail, failed = false) {
 
   renderDetailListArea();
   renderDetailSeasons();
+  renderReviews();
+  renderWhoWatched();
   renderComments();
   if (detail) applyPendingScroll();
 }
@@ -5779,6 +5965,15 @@ function renderDetail(detail, failed = false) {
   layout.appendChild(info);
   content.appendChild(layout);
 
+  const whoArea = document.createElement("div");
+  whoArea.className = "comments who-watched";
+  whoArea.id = "detalhes-quem-assistiu";
+  whoArea.hidden = true;
+  content.appendChild(whoArea);
+  const reviewsArea = document.createElement("div");
+  reviewsArea.className = "comments reviews";
+  reviewsArea.id = "detalhes-resenhas";
+  content.appendChild(reviewsArea);
   const commentsArea = document.createElement("div");
   commentsArea.className = "comments";
   commentsArea.id = "detalhes-comentarios";
@@ -5786,6 +5981,8 @@ function renderDetail(detail, failed = false) {
 
   renderDetailRelations();
   renderDetailListArea();
+  renderReviews();
+  renderWhoWatched();
   renderComments();
   if (detail) applyPendingScroll();
 }
@@ -6085,6 +6282,20 @@ function createCommentElement(comment, author, context = {}) {
   }
 
   const isOwnComment = currentUser() && comment.user_id === currentUser().id;
+  if (currentUser() && !isOwnComment) {
+    const report = document.createElement("button");
+    report.type = "button";
+    report.className = "comment__action";
+    report.textContent = "⚑ Denunciar";
+    report.addEventListener("click", () => reportContent({ commentId: comment.id }, report));
+    const block = document.createElement("button");
+    block.type = "button";
+    block.className = "comment__action";
+    block.textContent = "🚫 Bloquear autor";
+    block.addEventListener("click", () =>
+      toggleBlock(author || { id: comment.user_id, username: "" }, block));
+    actions.append(report, block);
+  }
   if (isOwnComment || isAdmin()) {
     const remove = document.createElement("button");
     remove.type = "button";
@@ -6282,8 +6493,11 @@ async function renderComments() {
       listForParent.push(reply);
       repliesByParent.set(reply.parent_id, listForParent);
     });
-    repliesByParent.forEach((listForParent) =>
-      listForParent.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))));
+    repliesByParent.forEach((listForParent, parentId) => {
+      repliesByParent.set(parentId,
+        listForParent.filter((r) => !blockedByMe.has(r.user_id))
+          .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))));
+    });
     const context = {
       authors,
       repliesByParent,
@@ -6293,7 +6507,7 @@ async function renderComments() {
     const list = document.createElement("ul");
     list.className = "comments__list";
     list.id = "comentarios-lista";
-    comments.filter((c) => !c.parent_id).forEach((comment) =>
+    comments.filter((c) => !c.parent_id && !blockedByMe.has(c.user_id)).forEach((comment) =>
       list.appendChild(createCommentElement(comment, authors.get(comment.user_id), context)));
     listWrap.appendChild(list);
   } catch (error) {
@@ -6748,18 +6962,78 @@ async function drawSurprise() {
   }
 }
 
+
+/* Roleta do "Quero ver" (item 88): gira entre os títulos que
+   a pessoa guardou para depois e cai em um. */
+let rouletteTimer = null;
+function openRoulette() {
+  const want = [...myItems.values()].filter((item) => item.status === "want");
+  openModal("surprise");
+  const title = document.getElementById("surprise-title");
+  const content = document.getElementById("surprise-content");
+  document.querySelector("#surprise-modal .modal__eyebrow").textContent = "🎲 Roleta do Quero ver";
+  if (!want.length) {
+    title.textContent = "Sua roleta está vazia";
+    content.replaceChildren();
+    const note = document.createElement("p");
+    note.className = "comments__note";
+    note.textContent = "Guarde títulos em “Quero ver” e a roleta sorteia um deles para você assistir.";
+    content.appendChild(note);
+    return;
+  }
+  title.textContent = "Girando a roleta…";
+  content.replaceChildren();
+  const stage = document.createElement("p");
+  stage.className = "roulette-stage"; stage.setAttribute("aria-live", "polite");
+  content.appendChild(stage);
+  clearInterval(rouletteTimer);
+  let ticks = 0;
+  const totalTicks = 18;
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const finish = () => {
+    const picked = want[Math.floor(Math.random() * want.length)];
+    const mediaType = MEDIA_TYPES[picked.media_type] || MEDIA_TYPES.anime;
+    title.textContent = "🎉 Caiu este!";
+    stage.textContent = picked.title_snapshot;
+    const actions = document.createElement("div");
+    actions.className = "profile-box__actions";
+    const open = document.createElement("button");
+    open.type = "button"; open.className = "btn btn--amber btn--small";
+    open.textContent = "Ver este título";
+    open.addEventListener("click", () => {
+      closeSurprise();
+      openDetail(snapshotFromListItem(picked), mediaType);
+    });
+    const again = document.createElement("button");
+    again.type = "button"; again.className = "btn btn--ghost btn--small";
+    again.textContent = "🎲 Girar de novo";
+    again.addEventListener("click", openRoulette);
+    actions.append(open, again);
+    content.appendChild(actions);
+  };
+  if (reduced || want.length === 1) { finish(); return; }
+  rouletteTimer = setInterval(() => {
+    stage.textContent = want[Math.floor(Math.random() * want.length)].title_snapshot;
+    ticks += 1;
+    if (ticks >= totalTicks) { clearInterval(rouletteTimer); finish(); }
+  }, 90);
+}
+
 function openSurprise() {
+  document.querySelector("#surprise-modal .modal__eyebrow").textContent = "🎲 Me surpreenda";
   openModal("surprise");
   drawSurprise();
 }
 
 function closeSurprise() {
+  clearInterval(rouletteTimer);
   surpriseToken += 1;
   closeModal("surprise");
 }
 
 function setupSurprise() {
   document.getElementById("surprise-btn").addEventListener("click", openSurprise);
+  document.getElementById("roleta-btn")?.addEventListener("click", openRoulette);
   document.getElementById("surprise-close").addEventListener("click", closeSurprise);
   document.getElementById("surprise-modal").addEventListener("click", (event) => {
     if (event.target.id === "surprise-modal") closeSurprise();
@@ -6784,6 +7058,15 @@ const SEASON_SORTS = {
   nome: null,
 };
 let seasonArchive = null;
+const SEASON_FORMATS = ["TV", "movie", "OVA", "ONA", "special", "music"];
+/* Formatos da Temporada (v26, item 69): vários ao mesmo tempo.
+   Aceita lista, texto "TV,OVA" do endereço ou o formato único
+   das versões antigas; vazio/"all" = todos. */
+function normalizeSeasonFormats(value) {
+  const raw = Array.isArray(value) ? value : String(value || "").split(",");
+  return [...new Set(raw.map((f) => String(f).trim())
+    .filter((f) => SEASON_FORMATS.includes(f)))];
+}
 // { season, format, sort, offset, total, shown, loading, token }
 // Qual seção da Temporada está aberta: "anime" ou o tipo dos
 // lançamentos. Carregamento atrasado de uma seção nunca
@@ -6799,7 +7082,8 @@ function seasonArchiveParams(offset) {
     "fields[anime]":
       "canonicalTitle,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
   };
-  if (seasonArchive.format !== "all") params["filter[subtype]"] = seasonArchive.format;
+  const formats = normalizeSeasonFormats(seasonArchive.format);
+  if (formats.length) params["filter[subtype]"] = formats.join(",");
   if (seasonArchive.genre && seasonArchive.genre !== "all") {
     params["filter[categories]"] = seasonArchive.genre;
   }
@@ -6856,7 +7140,12 @@ function updateSeasonArchiveHead() {
     : `${total.toLocaleString("pt-BR")} ${total === 1 ? "anime" : "animes"} · mostrando ${shown.toLocaleString("pt-BR")}`;
   document.getElementById("temporada-estacao").value = season.key;
   document.getElementById("temporada-ano").value = String(season.year);
-  document.getElementById("temporada-formato").value = seasonArchive.format;
+  const activeFormats = normalizeSeasonFormats(seasonArchive.format);
+  document.querySelectorAll("#temporada-formatos .format-chip").forEach((chip) => {
+    const on = activeFormats.includes(chip.dataset.format);
+    chip.classList.toggle("is-active", on);
+    chip.setAttribute("aria-pressed", String(on));
+  });
   document.getElementById("temporada-ordem").value = seasonArchive.sort;
   fillGenreSelect(document.getElementById("temporada-genero"), "anime",
     seasonArchive.genre || "all", { allLabel: "Todos os gêneros" });
@@ -6938,13 +7227,14 @@ function openSeasonArchive(season, { keepFilters = false, replace = false } = {}
     name: "season",
     seasonKey: season.key,
     seasonYear: season.year,
-    format: keepFilters ? (seasonArchive?.format || "all") : "all",
+    format: keepFilters ? normalizeSeasonFormats(seasonArchive?.format).join(",") : "",
     sort: keepFilters ? (seasonArchive?.sort || "popularidade") : "popularidade",
     genre: keepFilters ? (seasonArchive?.genre || "all") : "all",
   }, { replace });
 }
 
-function showSeasonView(season, { format = "all", sort = "popularidade", genre = "all", scroll = true } = {}) {
+function showSeasonView(season, { format = "", sort = "popularidade", genre = "all", scroll = true } = {}) {
+  format = normalizeSeasonFormats(format).join(",");
   seasonViewType = "anime";
   activeMediaType = "anime";
   syncMediaTypeUI();
@@ -7027,11 +7317,16 @@ function setupSeasonArchive() {
       goToChosenSeason();
     }
   });
-  document.getElementById("temporada-formato").addEventListener("change", (event) => {
-    if (!seasonArchive) return;
-    seasonArchive.format = event.target.value;
-    // Filtro não é uma tela nova: troca o passo atual.
-    openSeasonArchive(seasonArchive.season, { keepFilters: true, replace: true });
+  document.querySelectorAll("#temporada-formatos .format-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      if (!seasonArchive) return;
+      const current = new Set(normalizeSeasonFormats(seasonArchive.format));
+      if (current.has(chip.dataset.format)) current.delete(chip.dataset.format);
+      else current.add(chip.dataset.format);
+      seasonArchive.format = [...current].join(",");
+      // Filtro não é uma tela nova: troca o passo atual.
+      openSeasonArchive(seasonArchive.season, { keepFilters: true, replace: true });
+    });
   });
   document.getElementById("temporada-ordem").addEventListener("change", (event) => {
     if (!seasonArchive) return;
@@ -7079,6 +7374,7 @@ function updateDrawerActive() {
     list: "list", stats: "stats", profile: "profile",
     season: "season", genres: "genres", friends: "friends",
     publicProfile: "friends", crossover: "crossover", hall: "hall",
+    notifications: "notifications", calendar: "calendar",
   };
   if (currentView === "catalog") {
     // Catálogo completo ou por gênero: destaca o tipo dele.
@@ -7162,6 +7458,10 @@ function setupDrawer() {
         } else navigateTo({ name: "profile" });
       } else if (route === "friends") {
         navigateTo({ name: "friends" });
+      } else if (route === "notifications" || route === "calendar") {
+        if (!currentUser()) {
+          openAuthModal("login", "Entre ou crie sua conta grátis para ver esta tela.");
+        } else navigateTo({ name: route });
       } else if (route === "crossover") {
         navigateTo({ name: "crossover" });
       } else if (route === "hall") {
@@ -7705,6 +8005,8 @@ function parseRoute(hash) {
   }
   if (head === "minha-lista") return { name: "list" };
   if (head === "amigos") return { name: "friends" };
+  if (head === "notificacoes") return { name: "notifications" };
+  if (head === "calendario") return { name: "calendar" };
   if (head === "perfil" && arg) {
     return { name: "publicProfile", username: arg.replace(/^@/, "") };
   }
@@ -7768,7 +8070,7 @@ function parseRoute(hash) {
     }
     if (!arg) {
       const current = currentSeason();
-      return { name: "season", seasonKey: current.key, seasonYear: current.year, format: "all", sort: "popularidade", genre: "all" };
+      return { name: "season", seasonKey: current.key, seasonYear: current.year, format: "", sort: "popularidade", genre: "all" };
     }
     const match = arg.match(/^(.+)-(\d{4})$/);
     const seasonKey = match ? SEASON_SLUGS[match[1].toLowerCase()] : null;
@@ -7777,7 +8079,7 @@ function parseRoute(hash) {
         name: "season",
         seasonKey,
         seasonYear: Number(match[2]),
-        format: query.get("formato") || "all",
+        format: normalizeSeasonFormats(query.get("formato")).join(","),
         sort: query.get("ordem") || "popularidade",
         genre: query.get("genero") || "all",
       };
@@ -7799,6 +8101,10 @@ function routeHash(route) {
       return "#/perfil";
     case "friends":
       return "#/amigos";
+    case "notifications":
+      return "#/notificacoes";
+    case "calendar":
+      return "#/calendario";
     case "publicProfile":
       return `#/perfil/@${encodeURIComponent(route.username || "")}`;
     case "stats":
@@ -7849,7 +8155,8 @@ function routeHash(route) {
     case "season": {
       const slug = `${SEASON_SLUG_BY_KEY[route.seasonKey] || "inverno"}-${route.seasonYear}`;
       const params = new URLSearchParams();
-      if (route.format && route.format !== "all") params.set("formato", route.format);
+      const routeFormats = normalizeSeasonFormats(route.format).join(",");
+    if (routeFormats) params.set("formato", routeFormats);
       if (route.sort && route.sort !== "popularidade") params.set("ordem", route.sort);
       if (route.genre && route.genre !== "all") params.set("genero", route.genre);
       const qs = params.toString();
@@ -7889,7 +8196,7 @@ function setNavActive() {
   updateDrawerActive();
 }
 
-const AUTH_VIEWS = ["list", "profile", "stats"];
+const AUTH_VIEWS = ["list", "profile", "stats", "notifications", "calendar"];
 
 /* Desenha a tela de uma rota (sem mexer no histórico). */
 function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
@@ -7904,7 +8211,7 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
       hideAllViews();
       currentView = route.name;
       detailState = null;
-      const sectionId = { list: "minha-lista", profile: "perfil", stats: "estatisticas" }[route.name];
+      const sectionId = { list: "minha-lista", profile: "perfil", stats: "estatisticas", notifications: "notificacoes", calendar: "calendario" }[route.name];
       document.getElementById(sectionId).hidden = false;
       const stateId = { list: "minha-lista-state", stats: "estatisticas-state" }[route.name];
       if (stateId) setLoading(document.getElementById(stateId), MEDIA_TYPES.anime);
@@ -7945,6 +8252,12 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
     case "friends":
       showFriendsView({ scroll });
       break;
+    case "notifications":
+      showNotificationsView({ scroll });
+      break;
+    case "calendar":
+      showCalendarView({ scroll });
+      break;
     case "publicProfile":
       showPublicProfileView(route.username, { scroll });
       break;
@@ -7983,7 +8296,7 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
     }
     case "season":
       showSeasonView(seasonFromKeyYear(route.seasonKey, route.seasonYear), {
-        format: route.format || "all",
+        format: route.format || "",
         sort: route.sort || "popularidade",
         genre: route.genre || "all",
         scroll,
@@ -8186,7 +8499,7 @@ function setupRouter() {
 const MODAL_IDS = {
   auth: "auth-modal", status: "status-modal", help: "help-modal",
   ratings: "ratings-modal", drawer: "drawer", surprise: "surprise-modal",
-  favorites: "favorites-modal",
+  favorites: "favorites-modal", people: "people-modal",
 };
 let activeModal = null;
 let suppressNextPop = false;
@@ -8508,6 +8821,9 @@ function onlineUserIds(presenceState) {
 // SOCIAL_PURE_END
 
 let friendships = [];
+let myFollows = []; // linhas de follows que envolvem eu (v26)
+let myBlocks = []; // quem eu bloqueei (v26)
+let blockedByMe = new Set();
 let friendshipsLoaded = false;
 let friendshipsAvailable = null; // null = ainda não sabemos (SQL v7)
 let friendProfiles = new Map(); // id → perfil básico
@@ -8544,6 +8860,7 @@ async function fetchProfilesQuery(query) {
   // Camadas conforme as atualizações do banco já rodadas:
   // bio (SQL v11) → list_visibility (SQL v7) → básico.
   const tiers = [
+    "id,username,display_name,avatar_url,created_at,list_visibility,bio,banner_url,theme_color",
     "id,username,display_name,avatar_url,created_at,list_visibility,bio",
     "id,username,display_name,avatar_url,created_at,list_visibility",
     "id,username,display_name,avatar_url,created_at",
@@ -8572,46 +8889,86 @@ async function fetchProfilesByIds(ids) {
 
 async function loadFriendships(force = false) {
   if (!currentUser()) {
-    friendships = [];
+    friendships = []; myFollows = []; myBlocks = []; blockedByMe = new Set();
     friendshipsLoaded = false;
     updateFriendsBadge();
     return friendships;
   }
   if (friendshipsLoaded && !force) return friendships;
+  const me = currentUser().id;
   try {
-    const rows = await restFetch(
-      "/rest/v1/friendships?select=*&order=created_at.desc"
-    );
+    const rows = await restFetch("/rest/v1/friendships?select=*&order=created_at.desc");
     friendships = Array.isArray(rows) ? rows : [];
     friendshipsAvailable = true;
-    friendshipsLoaded = true;
-    const otherIds = friendships.map((row) =>
-      row.requester_id === currentUser().id ? row.addressee_id : row.requester_id);
-    await fetchProfilesByIds(otherIds).catch(() => {});
   } catch (error) {
-    if (isMissingTableError(error)) {
-      // SQL v7 ainda não rodou: amigos degradam com aviso honesto.
-      friendshipsAvailable = false;
-      friendships = [];
-      friendshipsLoaded = true;
-    } else {
-      console.error("ANIMSTAR: falha ao carregar amigos", error);
-    }
+    if (isMissingTableError(error)) { friendshipsAvailable = false; friendships = []; }
+    else console.error("ANIMSTAR: falha ao carregar amigos", error);
   }
+  try {
+    const rows = await restFetch(
+      `/rest/v1/follows?select=*&or=(follower_id.eq.${me},following_id.eq.${me})`);
+    myFollows = Array.isArray(rows) ? rows : [];
+    followsAvailable = true;
+  } catch (error) {
+    if (isMissingTableError(error)) followsAvailable = false;
+    myFollows = [];
+  }
+  try {
+    const rows = await restFetch(
+      `/rest/v1/user_blocks?select=*&blocker_id=eq.${me}`);
+    myBlocks = Array.isArray(rows) ? rows : [];
+    blockedByMe = new Set(myBlocks.map((r) => r.blocked_id));
+  } catch { myBlocks = []; blockedByMe = new Set(); }
+  friendshipsLoaded = true;
+  const otherIds = [
+    ...friendships.map((row) => row.requester_id === me ? row.addressee_id : row.requester_id),
+    ...myFollows.map((row) => row.follower_id === me ? row.following_id : row.follower_id),
+    ...myBlocks.map((row) => row.blocked_id),
+  ];
+  await fetchProfilesByIds(otherIds).catch(() => {});
   updateFriendsBadge();
   return friendships;
+}
+
+/* Relação unificada (v26, item 73): seguir é o único botão.
+   Eu sigo + segue de volta = amigos (libera lista "só amigos").
+   Amizade aceita antiga também conta como amigos, mesmo antes
+   da migração do SQL v14 — ninguém perde ninguém. */
+function relationshipState(otherId) {
+  const me = currentUser()?.id;
+  if (!me || !otherId) return { state: "none", iFollow: false, followsMe: false, isFriend: false };
+  if (me === otherId) return { state: "self", iFollow: false, followsMe: false, isFriend: false };
+  const iFollow = myFollows.some((r) => r.follower_id === me && r.following_id === otherId);
+  const followsMe = myFollows.some((r) => r.follower_id === otherId && r.following_id === me);
+  const legacy = friendshipState(me, otherId, friendships);
+  const isFriend = (iFollow && followsMe) || legacy.state === "friends";
+  let state = "none";
+  if (isFriend) state = "friends";
+  else if (iFollow || legacy.state === "pending_sent") state = "pending_sent";
+  else if (followsMe || legacy.state === "pending_received") state = "pending_received";
+  return { state, iFollow, followsMe, isFriend, legacyRow: legacy.row };
 }
 
 function updateFriendsBadge() {
   const badge = document.getElementById("drawer-friends-badge");
   if (!badge) return;
-  const count = currentUser()
-    ? pendingReceivedCount(currentUser().id, friendships)
-    : 0;
+  let count = 0;
+  if (currentUser()) {
+    const me = currentUser().id;
+    const waiting = new Set();
+    myFollows.forEach((r) => {
+      if (r.following_id === me && !relationshipState(r.follower_id).iFollow
+          && !relationshipState(r.follower_id).isFriend) waiting.add(r.follower_id);
+    });
+    friendships.forEach((r) => {
+      if (r.addressee_id === me && r.status === "pending") waiting.add(r.requester_id);
+    });
+    count = waiting.size;
+  }
   badge.textContent = count ? String(count) : "";
   badge.hidden = !count;
   badge.setAttribute("aria-label",
-    count ? `${count} pedido(s) de amizade esperando` : "");
+    count ? `${count} pessoa(s) te seguindo esperando você seguir de volta` : "");
 }
 
 function openFriends() {
@@ -8939,57 +9296,85 @@ async function ensureLevelInfos(userIds) {
 async function performFriendAction(action, profile, button) {
   if (!currentUser() || !profile) return;
   const me = currentUser().id;
-  const { row } = friendshipState(me, profile.id, friendships);
-  if (action === "unfriend"
-      && !window.confirm(`Desfazer a amizade com ${personDisplayName(profile)}?`)) {
-    return;
-  }
+  const rel = relationshipState(profile.id);
+  if ((action === "unfollow" || action === "unfriend")
+      && !window.confirm(rel.isFriend
+        ? `Deixar de seguir ${personDisplayName(profile)}? Vocês deixam de ser amigos e a lista "só amigos" fecha para essa pessoa.`
+        : `Deixar de seguir ${personDisplayName(profile)}?`)) return;
   if (button) button.disabled = true;
   try {
-    if (action === "send") {
-      await restFetch("/rest/v1/friendships", {
-        method: "POST",
-        body: { requester_id: me, addressee_id: profile.id, status: "pending" },
-        prefer: "return=representation",
-      });
-      showToast(`✦ Pedido enviado para @${profile.username}!`);
-    } else if (action === "accept" && row) {
-      await restFetch(`/rest/v1/friendships?id=eq.${row.id}`, {
-        method: "PATCH",
-        body: { status: "accepted" },
-        prefer: "return=representation",
-      });
-      showToast(`✦ Agora você e @${profile.username} são amigos!`);
-    } else if (["decline", "cancel", "unfriend"].includes(action) && row) {
-      await restFetch(`/rest/v1/friendships?id=eq.${row.id}`, { method: "DELETE" });
-      showToast(action === "unfriend"
-        ? "Amizade desfeita."
-        : action === "cancel" ? "Pedido cancelado." : "Pedido recusado.");
+    if (["follow", "accept", "send"].includes(action)) {
+      if (followsAvailable === false) {
+        // Pré-SQL v11/v14: caminho antigo de pedido de amizade.
+        await restFetch("/rest/v1/friendships", {
+          method: "POST",
+          body: { requester_id: me, addressee_id: profile.id, status: "pending" },
+          prefer: "return=representation",
+        });
+        showToast(`✦ Pedido enviado para @${profile.username}!`);
+      } else {
+        await restFetch("/rest/v1/follows", {
+          method: "POST",
+          body: { follower_id: me, following_id: profile.id },
+          prefer: "return=representation",
+        }).catch((error) => {
+          if (!(error.status === 409 || String(error.code) === "23505")) throw error;
+        });
+        // Pedido antigo pendente vira amizade ao seguir de volta.
+        if (rel.legacyRow?.status === "pending"
+            && rel.legacyRow.addressee_id === me) {
+          await restFetch(`/rest/v1/friendships?id=eq.${rel.legacyRow.id}`, {
+            method: "PATCH", body: { status: "accepted" },
+            prefer: "return=representation",
+          }).catch(() => {});
+        }
+        showToast(rel.followsMe
+          ? `✦ Agora você e @${profile.username} são amigos!`
+          : `✦ Agora você segue @${profile.username}. Se seguir de volta, viram amigos!`);
+      }
+    } else if (["unfollow", "unfriend", "cancel"].includes(action)) {
+      await restFetch(
+        `/rest/v1/follows?follower_id=eq.${me}&following_id=eq.${profile.id}`,
+        { method: "DELETE" }).catch(() => {});
+      if (rel.legacyRow) {
+        await restFetch(`/rest/v1/friendships?id=eq.${rel.legacyRow.id}`,
+          { method: "DELETE" }).catch(() => {});
+      }
+      showToast(rel.isFriend ? "Você deixou de seguir; amizade desfeita." : "Você deixou de seguir.");
+    } else if (action === "decline") {
+      // Recusar tira o seguidor de verdade (follow + pedido antigo).
+      try {
+        await restFetch("/rest/v1/rpc/decline_follower", {
+          method: "POST", body: { target_user_id: profile.id },
+        });
+      } catch (error) {
+        if (rel.legacyRow) {
+          await restFetch(`/rest/v1/friendships?id=eq.${rel.legacyRow.id}`, { method: "DELETE" });
+        } else throw error;
+      }
+      showToast("Seguidor recusado.");
     }
     await loadFriendships(true);
-    mySocialCounts = null; // amizade aceita/desfeita muda os contadores
+    mySocialCounts = null;
     refreshFriendshipUI();
+    if (currentView === "publicProfile" && publicProfileData?.profile?.id === profile.id) {
+      showPublicProfileView(profile.username, { scroll: false });
+    }
   } catch (error) {
-    console.error("ANIMSTAR: falha na ação de amizade", error);
+    console.error("ANIMSTAR: falha na ação social", error);
     if (button) button.disabled = false;
-    if (isMissingTableError(error)) {
-      friendshipsAvailable = false;
-      showToast("Os amigos estão quase lá: falta rodar a atualização do banco (SQL v7).");
-      refreshFriendshipUI();
+    if (/bloque/i.test(error.message || "")) {
+      showToast("Não dá para seguir essa pessoa agora. ✦");
     } else if (/limite/i.test(error.message || "")) {
-      showToast("Você enviou muitos pedidos de amizade hoje. Espere até amanhã para pedir de novo. ✦");
-    } else if (error.status === 409 || String(error.code) === "23505") {
-      await loadFriendships(true).catch(() => {});
-      refreshFriendshipUI();
-      showToast("Vocês já têm um pedido ou amizade entre vocês. ✦");
+      showToast("Você seguiu muita gente hoje. Espere até amanhã. ✦");
+    } else if (isMissingTableError(error)) {
+      showToast("Quase lá: falta rodar a atualização do banco (SQL v14).");
     } else {
       showToast("Não consegui fazer isso agora. Verifique sua internet e tente de novo.");
     }
   }
 }
 
-/* Botões conforme o estado da relação (adicionar / pedido
-   enviado / aceitar / já são amigos / é você). */
 function buildFriendshipActions(profile) {
   const wrap = document.createElement("div");
   wrap.className = "person-row__actions";
@@ -8998,15 +9383,27 @@ function buildFriendshipActions(profile) {
     const login = document.createElement("button");
     login.type = "button";
     login.className = "btn btn--amber btn--small";
-    login.textContent = "Entrar para adicionar";
+    login.textContent = "Entrar para seguir";
     login.addEventListener("click", () => {
       pendingOpenFriends = true;
-      openAuthModal("login", "Entre ou crie sua conta grátis para adicionar amigos.");
+      openAuthModal("login", "Entre ou crie sua conta grátis para seguir pessoas.");
     });
     wrap.appendChild(login);
     return wrap;
   }
-  const { state } = friendshipState(me, profile.id, friendships);
+  if (blockedByMe.has(profile.id)) {
+    const label = document.createElement("span");
+    label.className = "person-row__state";
+    label.textContent = "🚫 bloqueado por você";
+    const undo = document.createElement("button");
+    undo.type = "button";
+    undo.className = "btn btn--ghost btn--small";
+    undo.textContent = "Desbloquear";
+    undo.addEventListener("click", () => toggleBlock(profile, undo));
+    wrap.append(label, undo);
+    return wrap;
+  }
+  const rel = relationshipState(profile.id);
   const addButton = (label, action, className = "btn btn--cyan btn--small") => {
     const button = document.createElement("button");
     button.type = "button";
@@ -9016,39 +9413,27 @@ function buildFriendshipActions(profile) {
     wrap.appendChild(button);
     return button;
   };
-  if (friendshipsAvailable === false && state !== "self") {
-    const soon = document.createElement("span");
-    soon.className = "person-row__state";
-    soon.textContent = "amigos em breve ✦";
-    wrap.appendChild(soon);
-    return wrap;
-  }
-  if (state === "self") {
+  const addLabel = (text, cls = "person-row__state") => {
     const label = document.createElement("span");
-    label.className = "person-row__state";
-    label.textContent = "é você ✦";
+    label.className = cls;
+    label.textContent = text;
     wrap.appendChild(label);
-  } else if (state === "friends") {
-    const label = document.createElement("span");
-    label.className = "person-row__state person-row__state--friends";
-    // v24: amizade aceita já conta como seguindo nos dois
-    // lados (SQL v12) — sem botão Seguir redundante. Antes do
-    // SQL, o rótulo não promete o que o contador ainda não faz.
-    label.textContent = friendsCountAsFollowing
-      ? "✓ Amigos · seguindo" : "✓ amigos";
-    wrap.appendChild(label);
-    addButton("Desfazer", "unfriend", "btn btn--ghost btn--small");
-  } else if (state === "pending_sent") {
-    const label = document.createElement("span");
-    label.className = "person-row__state";
-    label.textContent = "pedido enviado";
-    wrap.appendChild(label);
+  };
+  if (rel.state === "self") addLabel("é você ✦");
+  else if (rel.state === "friends") {
+    addLabel("✓ Amigos", "person-row__state person-row__state--friends");
+    addButton("Deixar de seguir", "unfollow", "btn btn--ghost btn--small");
+  } else if (rel.state === "pending_sent") {
+    addLabel("Solicitado");
     addButton("Cancelar", "cancel", "btn btn--ghost btn--small");
-  } else if (state === "pending_received") {
-    addButton("Aceitar", "accept", "btn btn--amber btn--small");
-    addButton("Recusar", "decline", "btn btn--ghost btn--small");
+  } else if (rel.state === "pending_received") {
+    addLabel("Segue você");
+    addButton("Seguir de volta", "follow", "btn btn--amber btn--small");
+    if (rel.legacyRow?.status === "pending") {
+      addButton("Recusar", "decline", "btn btn--ghost btn--small");
+    }
   } else {
-    addButton("+ Adicionar amigo", "send");
+    addButton("+ Seguir", "follow");
   }
   return wrap;
 }
@@ -9106,7 +9491,7 @@ function refreshFriendshipUI() {
       publicProfileData.socialCounts = counts;
       const socialBox = document.getElementById("pp-social");
       if (socialBox) {
-        socialBox.replaceChildren(buildSocialCounters(counts));
+        socialBox.replaceChildren(buildSocialCounters(counts, publicProfileData.profile));
       }
       const box = document.getElementById("pp-actions");
       if (box) {
@@ -9125,9 +9510,8 @@ function refreshFriendshipUI() {
    seguir manual anterior, o botão volta como "✓ Seguindo". */
 function buildPublicProfileActions(profile, followState, socialCounts) {
   const nodes = [];
-  const me = currentUser()?.id;
-  const { state } = friendshipState(me, profile.id, friendships);
-  if (state === "self") {
+  const rel = relationshipState(profile.id);
+  if (rel.state === "self") {
     const edit = document.createElement("button");
     edit.type = "button";
     edit.className = "btn btn--cyan btn--small";
@@ -9139,12 +9523,15 @@ function buildPublicProfileActions(profile, followState, socialCounts) {
     nodes.push(label, edit);
     return nodes;
   }
-  const friendAlreadyFollows = state === "friends" && friendsCountAsFollowing;
-  if (!friendAlreadyFollows && followState !== null
-      && followState !== undefined) {
-    nodes.push(buildFollowButton(profile, followState, socialCounts));
-  }
   nodes.push(...buildFriendshipActions(profile).childNodes);
+  if (currentUser() && !blockedByMe.has(profile.id)) {
+    const block = document.createElement("button");
+    block.type = "button";
+    block.className = "btn btn--ghost btn--small";
+    block.textContent = "🚫 Bloquear";
+    block.addEventListener("click", () => toggleBlock(profile, block));
+    nodes.push(block);
+  }
   return nodes;
 }
 
@@ -9155,9 +9542,7 @@ function friendsNotice() {
   if (!box) return;
   if (friendshipsAvailable === false) {
     box.textContent =
-      "✦ Os amigos estão quase lá! Falta só rodar a atualização do banco "
-      + "(arquivo supabase-schema-v7.sql) no Supabase. Por enquanto você já "
-      + "pode buscar pessoas e abrir o perfil delas; os pedidos ligam sozinhos depois.";
+      "✦ Quase lá! Falta rodar a atualização do banco (supabase-schema-v14.sql) no Supabase para o seguir/amizade unificado, notificações e bloqueio ligarem por completo.";
     box.hidden = false;
   } else {
     box.hidden = true;
@@ -9191,36 +9576,38 @@ function updateFriendsSections() {
   friendsNotice();
   const me = currentUser()?.id;
   if (!me) return;
-  const profileOf = (row) => friendProfiles.get(
-    row.requester_id === me ? row.addressee_id : row.requester_id);
-  const received = friendships
-    .filter((r) => r.addressee_id === me && r.status === "pending")
-    .map(profileOf).filter(Boolean);
-  const sent = friendships
-    .filter((r) => r.requester_id === me && r.status === "pending")
-    .map(profileOf).filter(Boolean);
+  const ids = new Set([
+    ...myFollows.map((r) => r.follower_id === me ? r.following_id : r.follower_id),
+    ...friendships.map((r) => r.requester_id === me ? r.addressee_id : r.requester_id),
+  ]);
+  const people = [...ids].map((id) => friendProfiles.get(id)).filter(Boolean)
+    .filter((profile) => !blockedByMe.has(profile.id));
   const online = onlineUserIds(presenceState);
-  const friends = friendships
-    .filter((r) => r.status === "accepted")
-    .map(profileOf).filter(Boolean)
-    .sort((a, b) =>
-      (online.has(b.id) - online.has(a.id))
-      || personDisplayName(a).localeCompare(personDisplayName(b), "pt-BR"));
-  const onlineCount = friends.filter((p) => online.has(p.id)).length;
+  const byName = (a, b) => (online.has(b.id) - online.has(a.id))
+    || personDisplayName(a).localeCompare(personDisplayName(b), "pt-BR");
+  const friends = people.filter((pr) => relationshipState(pr.id).isFriend).sort(byName);
+  const followsMe = people.filter((pr) => relationshipState(pr.id).state === "pending_received").sort(byName);
+  const iFollow = people.filter((pr) => relationshipState(pr.id).state === "pending_sent").sort(byName);
+  const onlineCount = friends.filter((pr) => online.has(pr.id)).length;
   friendsSection("amigos-pedidos",
-    `📩 Pedidos recebidos${received.length ? ` (${received.length})` : ""}`,
-    received,
-    "Nenhum pedido esperando. Quando alguém te adicionar, aparece aqui.");
+    `📩 Segue você${followsMe.length ? ` (${followsMe.length})` : ""}`,
+    followsMe,
+    "Ninguém esperando. Quando alguém te seguir, aparece aqui — siga de volta para virarem amigos.");
   friendsSection("amigos-lista",
-    `⭐ Meus amigos${friends.length ? ` (${friends.length})` : ""}`
+    `⭐ Amigos${friends.length ? ` (${friends.length})` : ""}`
       + (onlineCount ? ` · ${onlineCount} online agora` : ""),
     friends,
-    "Você ainda não tem amigos aqui. Busque pelo @ da pessoa ali em cima e envie o primeiro pedido! ✦",
+    "Você ainda não tem amigos aqui. Busque pelo nome ou @ ali em cima e siga a pessoa; se ela seguir de volta, viram amigos! ✦",
     { showOnline: true });
   friendsSection("amigos-enviados",
-    `✉️ Pedidos enviados${sent.length ? ` (${sent.length})` : ""}`,
-    sent,
-    "Nenhum pedido enviado esperando resposta.");
+    `✉️ Você segue${iFollow.length ? ` (${iFollow.length})` : ""}`,
+    iFollow,
+    "Nenhuma solicitação esperando. Quem você seguir e ainda não seguiu de volta aparece aqui.");
+  const blocked = [...blockedByMe].map((id) => friendProfiles.get(id)).filter(Boolean);
+  friendsSection("amigos-bloqueados",
+    `🚫 Bloqueados${blocked.length ? ` (${blocked.length})` : ""}`,
+    blocked,
+    "Você não bloqueou ninguém.");
   if (friendsSearchResults) renderFriendsSearchResults();
 }
 
@@ -9249,16 +9636,24 @@ function renderFriendsSearchResults() {
 }
 
 async function searchPeople(term) {
-  // Limpa caracteres que quebram a sintaxe da busca do banco.
   const clean = term.replace(/[%*(),\\"]/g, " ").trim();
   if (clean.length < 2) return [];
+  try {
+    const rows = await publicRestFetch("/rest/v1/rpc/search_people", {
+      method: "POST", body: { search_term: clean },
+    });
+    if (Array.isArray(rows)) {
+      rows.forEach((row) => friendProfiles.set(row.id, row));
+      return rows.filter((row) => !blockedByMe.has(row.id));
+    }
+  } catch { /* pré-SQL v14: busca antiga abaixo */ }
   const encoded = encodeURIComponent(clean);
   const rows = await fetchProfilesQuery(
     `or=(username.ilike.*${encoded}*,display_name.ilike.*${encoded}*)`
     + "&order=username.asc&limit=20"
   );
   (rows || []).forEach((row) => friendProfiles.set(row.id, row));
-  return rows || [];
+  return (rows || []).filter((row) => !blockedByMe.has(row.id));
 }
 
 async function showFriendsView({ scroll = true } = {}) {
@@ -9393,7 +9788,7 @@ function buildPublicListSection(profile, items, visible) {
     return box;
   }
   const counts = Object.keys(STATUS_LABELS).map((status) =>
-    `${STATUS_LABELS[status]}: ${items.filter((i) => i.status === status).length}`);
+    `${STATUS_LABELS[status]}: ${items.filter((i) => i.status === status && !(status === "dropped" && i.media_type === "movie")).length}`);
   const summary = document.createElement("p");
   summary.className = "profile-box__note";
   summary.textContent =
@@ -9438,12 +9833,22 @@ function buildPublicListSection(profile, items, visible) {
     box.appendChild(row);
   }
 
-  const listTitle = document.createElement("p");
-  listTitle.className = "achievements__subtitle";
-  listTitle.textContent = "Todos os títulos";
-  box.appendChild(listTitle);
+  // Item 92: minimizado por padrão (celular/app instalado),
+  // expande ao tocar — sem estourar a largura da tela.
+  const listToggle = document.createElement("button");
+  listToggle.type = "button";
+  listToggle.className = "achievements__subtitle public-list-toggle";
+  listToggle.setAttribute("aria-expanded", "false");
+  listToggle.textContent = `Todos os títulos (${items.length}) ▾`;
+  box.appendChild(listToggle);
   const list = document.createElement("ul");
   list.className = "public-list";
+  list.hidden = true;
+  listToggle.addEventListener("click", () => {
+    list.hidden = !list.hidden;
+    listToggle.setAttribute("aria-expanded", String(!list.hidden));
+    listToggle.textContent = `Todos os títulos (${items.length}) ${list.hidden ? "▾" : "▴"}`;
+  });
   items.slice(0, 50).forEach((item) => {
     const mediaType = MEDIA_TYPES[item.media_type] || MEDIA_TYPES.anime;
     const li = document.createElement("li");
@@ -9472,6 +9877,8 @@ function buildPublicListSection(profile, items, visible) {
     const more = document.createElement("p");
     more.className = "profile-box__note";
     more.textContent = `…e mais ${items.length - 50} títulos na lista.`;
+    more.hidden = true;
+    listToggle.addEventListener("click", () => { more.hidden = list.hidden; });
     box.appendChild(more);
   }
   return box;
@@ -9524,12 +9931,12 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
   if (!stillHere()) return;
 
   const me = currentUser()?.id;
-  const { state } = friendshipState(me, profile.id, friendships);
-  const visible = canViewList({
+  const rel = relationshipState(profile.id);
+  const visible = !blockedByMe.has(profile.id) && canViewList({
     viewerId: me,
     ownerId: profile.id,
     visibility: profile.list_visibility,
-    isFriend: state === "friends",
+    isFriend: rel.isFriend,
   });
 
   const [summary, favorites, socialCounts, followState, items] = await Promise.all([
@@ -9550,6 +9957,12 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
   content.replaceChildren();
   const card = document.createElement("div");
   card.className = "profile-card";
+  applyProfileTheme(card, profile);
+  const banner = document.createElement("div");
+  banner.className = "profile-banner";
+  banner.setAttribute("aria-hidden", "true");
+  paintProfileBanner(banner, profile.banner_url);
+  card.appendChild(banner);
   const head = document.createElement("div");
   head.className = "profile-head";
   const avatarBox = document.createElement("div");
@@ -9589,12 +10002,6 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
   onlineEl.textContent = online ? "● online agora" : "○ offline";
   info.append(name, usernameEl, onlineEl);
   const bioText = String(profile.bio || "").trim();
-  if (bioText) {
-    const bioEl = document.createElement("p");
-    bioEl.className = "profile-bio";
-    bioEl.textContent = bioText;
-    info.appendChild(bioEl);
-  }
   const member = memberSinceLabelFor(profile);
   if (member) {
     const memberEl = document.createElement("p");
@@ -9613,8 +10020,15 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
   if (socialCounts) {
     const socialBox = document.createElement("div");
     socialBox.id = "pp-social";
-    socialBox.appendChild(buildSocialCounters(socialCounts));
+    socialBox.appendChild(buildSocialCounters(socialCounts, profile));
     card.appendChild(socialBox);
+  }
+  if (bioText) {
+    const bioEl = document.createElement("p");
+    bioEl.className = "profile-bio";
+    bioEl.id = "pp-bio";
+    bioEl.textContent = bioText;
+    card.appendChild(bioEl);
   }
 
   if (summary) {
@@ -9638,13 +10052,258 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
     card.appendChild(box);
   }
 
-  if (favorites?.length) {
+  if (favorites?.length && !blockedByMe.has(profile.id)) {
     card.appendChild(buildFavoritesBox(favorites));
+  }
+  if (visible && items?.length) {
+    card.appendChild(buildTopGenresBox(normalizedItemsOf(items), { limit: 3 }));
+  }
+  card.appendChild(await buildProfileReviewsBox(profile.id));
+  if (!stillHere()) return;
+  card.appendChild(await buildMutualFriendsBox(profile));
+  if (!stillHere()) return;
+  card.appendChild(buildCompareBox(profile, items || [], visible));
+  if (isAdmin() && profile.id !== currentUser()?.id) {
+    card.appendChild(buildAdminModerationBox(profile));
   }
   card.appendChild(buildPublicListSection(profile, items || [], visible));
   content.appendChild(card);
 }
 
+
+
+/* ---------- v26: amigos em comum, comparar, resenhas no perfil ---------- */
+function normalizedItemsOf(items) {
+  return (items || []).map((item) => ({
+    item, mediaType: item.media_type, title: item.title_snapshot,
+    status: item.status, rating: item.rating,
+    watched: episodesWatched(item), genres: itemGenres(item),
+    lastAt: item.finished_at || item.updated_at || null,
+  }));
+}
+function mutualFriendIds() {
+  const me = currentUser()?.id;
+  if (!me) return new Set();
+  const iFollow = new Set(myFollows.filter((r) => r.follower_id === me).map((r) => r.following_id));
+  return new Set(myFollows.filter((r) => r.following_id === me && iFollow.has(r.follower_id)).map((r) => r.follower_id));
+}
+async function buildMutualFriendsBox(profile) {
+  const box = document.createElement("div");
+  box.className = "profile-box"; box.id = "pp-mutual";
+  const title = document.createElement("h3");
+  title.className = "profile-box__title"; title.textContent = "👥 Amigos em comum";
+  box.appendChild(title);
+  const note = document.createElement("p");
+  note.className = "profile-box__note"; note.textContent = "Procurando…";
+  box.appendChild(note);
+  if (!currentUser() || profile.id === currentUser().id) { box.hidden = true; return box; }
+  try {
+    const rows = await publicRestFetch(
+      `/rest/v1/follows?select=follower_id,following_id&or=(follower_id.eq.${profile.id},following_id.eq.${profile.id})&limit=1000`);
+    const theirFollow = new Set((rows||[]).filter(r=>r.follower_id===profile.id).map(r=>r.following_id));
+    const theirFriends = new Set((rows||[]).filter(r=>r.following_id===profile.id && theirFollow.has(r.follower_id)).map(r=>r.follower_id));
+    const mine = mutualFriendIds();
+    const common = [...theirFriends].filter((id) => mine.has(id) && id !== profile.id && id !== currentUser().id);
+    if (!common.length) { note.textContent = "Nenhum amigo em comum por aqui ainda."; return box; }
+    const profiles = await fetchProfilesByIds(common);
+    note.remove();
+    const list = document.createElement("div"); list.className = "mutual-row";
+    common.slice(0, 12).forEach((id) => {
+      const person = profiles.get(id); if (!person) return;
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.className = "btn btn--ghost btn--small";
+      btn.textContent = `${personDisplayName(person)} @${person.username}`;
+      btn.addEventListener("click", () => navigateTo({ name: "publicProfile", username: person.username }));
+      list.appendChild(btn);
+    });
+    box.appendChild(list);
+    if (common.length > 12) {
+      const more = document.createElement("p"); more.className = "profile-box__note";
+      more.textContent = `…e mais ${common.length - 12} em comum.`; box.appendChild(more);
+    }
+  } catch { note.textContent = "Amigos em comum ligam depois da atualização do banco (SQL v14)."; }
+  return box;
+}
+function compareStatsRows(mine, theirs) {
+  const count = (items, fn) => items.filter(fn).length;
+  const avg = (items) => { const r = items.map(i=>Number(i.rating)).filter(v=>v>=1&&v<=10);
+    return r.length ? `★ ${(r.reduce((a,b)=>a+b,0)/r.length).toLocaleString("pt-BR",{maximumFractionDigits:1})}` : "—"; };
+  return [
+    ["Títulos na lista", mine.length, theirs.length],
+    ["Já assisti", count(mine,i=>i.status==="completed"), count(theirs,i=>i.status==="completed")],
+    ["Assistindo", count(mine,i=>i.status==="watching"), count(theirs,i=>i.status==="watching")],
+    ["Quero ver", count(mine,i=>i.status==="want"), count(theirs,i=>i.status==="want")],
+    ["Episódios vistos", mine.reduce((a,i)=>a+episodesWatched(i),0), theirs.reduce((a,i)=>a+episodesWatched(i),0)],
+    ["Nota média", avg(mine), avg(theirs)],
+  ];
+}
+function buildCompareBox(profile, theirItems, visible) {
+  const box = document.createElement("div");
+  box.className = "profile-box"; box.id = "pp-compare";
+  const title = document.createElement("h3");
+  title.className = "profile-box__title"; title.textContent = "📊 Comparar estatísticas";
+  box.appendChild(title);
+  if (!currentUser() || profile.id === currentUser().id) { box.hidden = true; return box; }
+  if (!visible) {
+    const note = document.createElement("p"); note.className = "profile-box__note";
+    note.textContent = "A comparação aparece quando a lista desta pessoa estiver visível para você (amigos que se seguem dos dois lados, ou lista pública).";
+    box.appendChild(note); return box;
+  }
+  const btn = document.createElement("button");
+  btn.type = "button"; btn.className = "btn btn--cyan btn--small";
+  btn.textContent = `Comparar com ${personDisplayName(profile)}`;
+  const area = document.createElement("div");
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      if (!myItemsLoaded) await loadMyItems();
+      const rows = compareStatsRows([...myItems.values()], theirItems || []);
+      const table = document.createElement("table"); table.className = "compare-table";
+      const head = document.createElement("tr");
+      ["", "Você", personDisplayName(profile)].forEach((t) => {
+        const th = document.createElement("th"); th.textContent = t; head.appendChild(th);
+      });
+      table.appendChild(head);
+      rows.forEach(([label, a, b]) => {
+        const tr = document.createElement("tr");
+        [label, a, b].forEach((v) => { const td = document.createElement("td"); td.textContent = String(v); tr.appendChild(td); });
+        table.appendChild(tr);
+      });
+      area.replaceChildren(table);
+    } catch { showToast("Não consegui comparar agora. Tente de novo."); }
+    btn.disabled = false;
+  });
+  box.append(btn, area);
+  return box;
+}
+async function buildProfileReviewsBox(userId, own = false) {
+  const box = document.createElement("div");
+  box.className = "profile-box";
+  const title = document.createElement("h3");
+  title.className = "profile-box__title"; title.textContent = "📝 Resenhas";
+  box.appendChild(title);
+  try {
+    const rows = await publicRestFetch(
+      `/rest/v1/reviews?select=*&user_id=eq.${userId}&order=created_at.desc&limit=20`);
+    const reviews = (rows || []).filter((r) => !blockedByMe.has(r.user_id));
+    if (!reviews.length) {
+      const note = document.createElement("p"); note.className = "profile-box__note";
+      note.textContent = own
+        ? "Você ainda não escreveu resenhas. Abra um título, dê sua nota e conte o que achou!"
+        : "Nenhuma resenha por aqui ainda.";
+      box.appendChild(note); return box;
+    }
+    reviews.forEach((review) => {
+      const item = document.createElement("div"); item.className = "profile-review";
+      const head = document.createElement("button");
+      head.type = "button"; head.className = "profile-review__title";
+      head.textContent = `${review.title_snapshot || "Título"}${review.rating ? ` · ★ ${review.rating}` : ""}`;
+      head.addEventListener("click", () => {
+        const mediaType = MEDIA_TYPES[review.media_type] || MEDIA_TYPES.anime;
+        openDetail({ externalId: review.external_id, title: review.title_snapshot }, mediaType);
+      });
+      const body = document.createElement("p");
+      body.className = review.is_spoiler ? "profile-review__body is-spoiler" : "profile-review__body";
+      body.textContent = review.is_spoiler ? "⚠ Spoiler — toque para revelar" : review.body;
+      if (review.is_spoiler) body.addEventListener("click", () => {
+        body.textContent = review.body; body.classList.remove("is-spoiler");
+      }, { once: true });
+      item.append(head, body); box.appendChild(item);
+    });
+  } catch (error) {
+    const note = document.createElement("p"); note.className = "profile-box__note";
+    note.textContent = isMissingTableError(error)
+      ? "As resenhas ligam depois da atualização do banco (SQL v14)."
+      : "Não consegui carregar as resenhas agora.";
+    box.appendChild(note);
+  }
+  return box;
+}
+/* Quem também assistiu (amigos mútuos, respeitando a RLS da
+   lista de cada um — só aparece quem deixou a lista visível). */
+async function renderWhoWatched() {
+  const area = document.getElementById("detalhes-quem-assistiu");
+  if (!area || !detailState || !currentUser()) { if (area) area.hidden = true; return; }
+  const { snapshot, mediaType } = detailState;
+  const friends = mutualFriendIds();
+  if (!friends.size) { area.hidden = true; return; }
+  try {
+    const rows = await publicRestFetch(
+      `/rest/v1/user_list_items?select=user_id,status,rating&media_type=eq.${mediaType.id}`
+      + `&source=eq.${mediaType.source}&external_id=eq.${encodeURIComponent(String(snapshot.externalId))}&limit=100`);
+    const hits = (rows || []).filter((r) => friends.has(r.user_id));
+    if (!hits.length || !detailState || detailState.snapshot.externalId !== snapshot.externalId) {
+      area.hidden = true; return;
+    }
+    const profiles = await fetchProfilesByIds(hits.map((h) => h.user_id));
+    area.replaceChildren();
+    const title = document.createElement("h3");
+    title.className = "comments__title"; title.textContent = "👥 Amigos que também têm este título";
+    area.appendChild(title);
+    const row = document.createElement("div"); row.className = "mutual-row";
+    hits.forEach((hit) => {
+      const person = profiles.get(hit.user_id); if (!person) return;
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.className = "btn btn--ghost btn--small";
+      btn.textContent = `${personDisplayName(person)} · ${STATUS_LABELS[hit.status] || hit.status}${hit.rating ? ` · ★ ${hit.rating}` : ""}`;
+      btn.addEventListener("click", () => navigateTo({ name: "publicProfile", username: person.username }));
+      row.appendChild(btn);
+    });
+    area.appendChild(row);
+    area.hidden = false;
+  } catch { area.hidden = true; }
+}
+
+
+/* Moderação do dono (admin): apagar conteúdo, remover
+   capa/bio/foto ofensivas e suspender conta abusiva.
+   Privacidade: admin NÃO vê lista privada, e-mail, senha nem
+   notificações de ninguém — o banco não deixa (RLS sem
+   exceção para admin nessas tabelas). */
+function buildAdminModerationBox(profile) {
+  const box = document.createElement("div");
+  box.className = "profile-box profile-box--danger";
+  box.id = "pp-admin";
+  const title = document.createElement("h3");
+  title.className = "profile-box__title";
+  title.textContent = "🛡️ Moderação (só você, admin)";
+  const note = document.createElement("p");
+  note.className = "profile-box__note";
+  note.textContent = "Você pode apagar comentários/resenhas, remover capa, bio e foto ofensivas e suspender a conta. Você não vê lista privada, e-mail, senha nem notificações desta pessoa — o banco bloqueia isso até para o admin.";
+  box.append(title, note);
+  const actions = document.createElement("div");
+  actions.className = "profile-box__actions";
+  const run = async (action, confirmText, doneText) => {
+    if (!window.confirm(confirmText)) return;
+    try {
+      const result = await restFetch("/rest/v1/rpc/admin_moderate_profile", {
+        method: "POST", body: { target_user_id: profile.id, action },
+      });
+      showToast(result ? doneText : "Não consegui moderar agora.");
+      if (result) showPublicProfileView(profile.username, { scroll: false });
+    } catch (error) {
+      showToast(isMissingTableError(error)
+        ? "A moderação completa liga depois do SQL v14."
+        : "Não consegui moderar agora.");
+    }
+  };
+  const mk = (label, action, confirmText, doneText) => {
+    const btn = document.createElement("button");
+    btn.type = "button"; btn.className = "btn btn--ghost btn--small";
+    btn.textContent = label;
+    btn.addEventListener("click", () => run(action, confirmText, doneText));
+    return btn;
+  };
+  actions.append(
+    mk("Remover capa", "clear_banner", "Remover a capa desta pessoa?", "Capa removida."),
+    mk("Remover bio", "clear_bio", "Remover a bio desta pessoa?", "Bio removida."),
+    mk("Remover foto", "clear_avatar", "Remover a foto desta pessoa?", "Foto removida."),
+    mk("⏸️ Suspender conta", "suspend", "Suspender esta conta? A pessoa não consegue comentar, resenhar nem seguir ninguém até você reativar.", "Conta suspensa."),
+    mk("▶️ Reativar conta", "unsuspend", "Reativar esta conta?", "Conta reativada."),
+  );
+  box.appendChild(actions);
+  return box;
+}
 
 /* ---------- Ajuda contextual "?" ---------- */
 const HELP_CONTENT = {
@@ -9667,6 +10326,12 @@ const HELP_CONTENT = {
         "Na página inicial fica o top 5 em tempo assistido — mas só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém aparece sem escolher. Se você ligou, embaixo do top 5 aparece a sua colocação, mesmo fora dos cinco primeiros. Toque numa pessoa para abrir o perfil dela."],
       ["🎮 Crossover e ⭐ Calçada da Fama",
         "No menu ☰ ficam o joguinho Crossover — feche a corrente de um ator até outro escolhendo títulos e atores do elenco, no menor caminho, no modo Diário (um par por dia) ou no Infinito (toda hora) — e a Calçada da Fama, com os recordistas de séries, filmes, animes e do Crossover (só quem ligou “Aparecer no ranking”)."],
+      ["✨ Pra você e 📅 Calendário",
+        "Logado, a home mostra “Pra você”: títulos dos gêneros que você mais assiste e avalia bem, sem repetir o que já está na sua lista. No menu ☰, o Calendário de estreias lista as próximas datas dos seus títulos em Quero ver/Assistindo, com a data real da Kitsu/TMDB — sem data na fonte, sem data inventada."],
+      ["🔔 Notificações",
+        "O sininho no topo avisa dentro do app: novo seguidor, amizade formada, resposta e curtida nos seus comentários e desafio de Crossover. Toque numa notificação para ir direto ao lugar."],
+      ["🎲 Roleta do Quero ver",
+        "Não sabe o que assistir? A roleta gira entre os títulos guardados em “Quero ver” e cai em um. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
       ["Voltar do celular",
         "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
     ],
@@ -9706,9 +10371,11 @@ const HELP_CONTENT = {
       ["Filmes: quero ver ou já assisti",
         "Filme não tem episódio: é “Quero ver” ou “Já assisti”, com sua nota. Marcou como assistido, o tempo do filme entra nas Estatísticas."],
       ["Pastas e filtros",
-        "Assistindo, Quero ver, Já assisti e Dropado. Os botões no topo filtram por tipo (Tudo, Animes, Séries, Filmes) e por pasta. Ao concluir um título, o ANIMSTAR pergunta se você assistiu agora (conta no Hoje das Estatísticas) ou faz tempo (não conta hoje; dá para informar as datas)."],
+        "Assistindo, Quero ver, Já assisti e Dropado. Os botões no topo filtram por tipo (Tudo, Animes, Séries, Filmes) e por pasta; embaixo dá para filtrar também por nota mínima (ou sem nota) e por gênero. Ao concluir um título, o ANIMSTAR pergunta se você assistiu agora (conta no Hoje das Estatísticas) ou faz tempo (não conta hoje; dá para informar as datas)."],
       ["Datas de início e fim",
         "Em “+ mais informações” dá para informar quando você começou e terminou cada título. Isso ajuda as Estatísticas a colocarem o tempo nos períodos certos, principalmente quando você marca muitos episódios de uma vez."],
+      ["🎲 Roleta do Quero ver",
+        "Não sabe o que assistir? A roleta gira entre os títulos guardados em “Quero ver” e cai em um. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
       ["Voltar do celular",
         "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
     ],
@@ -9726,6 +10393,8 @@ const HELP_CONTENT = {
         "Logo abaixo do título ficam os gêneros da obra. Toque num gênero para abrir o catálogo dele, ordenável e com “carregar mais”."],
       ["Classificação indicativa: o que significam as siglas",
         "Na página ela aparece enxuta, ex.: “13+ (PG)” ou “17+ (R)”. Nos animes, a classificação vem da Kitsu: G = livre para todas as idades; PG = orientação dos pais recomendada (quando a Kitsu indica adolescentes, mostramos 13+; sem idade informada, fica só PG); R = restrito, 17+; R18 = somente adultos, 18+. Não é a classificação brasileira, porque a Kitsu não publica a do Brasil para animes. Em séries e filmes, usamos a classificação brasileira da TMDB quando ela tem (L, 10, 12, 14, 16, 18); se as fontes divergem, mostramos as duas, ex.: “16 / 18 (Brasil)”, e o selo da capa usa a maior. Sem brasileira, mostramos a dos EUA avisando, ex.: “PG-13 (EUA)”."],
+      ["📝 Resenhas, denúncia e bloqueio",
+        "Além da nota, você pode escrever uma resenha curta do título (uma por pessoa, pública, com opção de spoiler). Comentário ou resenha ofensiva? Use “Denunciar” para a moderação olhar, ou “Bloquear autor”: vocês deixam de se seguir e o conteúdo da pessoa some para você."],
       ["Na minha lista",
         "Aqui você adiciona o título e muda pasta, progresso (episódio do anime; temporada + episódio da série; já assisti do filme), nota e datas de início/fim — tudo sincronizado com a Minha lista. Ao marcar como assistido, escolha “Assisti agora” (conta no Hoje) ou “Já assisti faz tempo” (não conta hoje; datas opcionais)."],
       ["Temporada anterior e próxima",
@@ -9741,8 +10410,8 @@ const HELP_CONTENT = {
     items: [
       ["Foto, nome e @",
         "Escolha uma foto (ela é recortada e comprimida no seu aparelho), um nome de exibição e um nome de usuário único. Depois toque em “Salvar alterações”."],
-      ["Recentes, notas e gêneros",
-        "O perfil mostra desde quando você é membro, os 5 assistidos recentemente (misturados, com capas), suas médias de avaliação separadas por tipo — toque numa média para abrir o quadro de notas — e os gêneros mais assistidos."],
+      ["Capa, tema de cor e gêneros",
+        "Você pode escolher uma capa (imagem larga de fundo do perfil) e um tema de cor de destaque, para combinar. O perfil mostra o top 3 dos seus gêneros mais assistidos; nas Estatísticas é top 5, com botão para expandir e ver todos. Quem vê seus gêneros segue a privacidade da sua lista."],
       ["Estatísticas",
         "O tempo assistido mora na tela de Estatísticas: Hoje, Semana, Mês, Ano e Total geral. Toque no botão azul para abrir."],
       ["Conquistas: nível e medalhas",
@@ -9752,22 +10421,24 @@ const HELP_CONTENT = {
       ["⭐ Favoritos e 🏆 ranking",
         "Escolha 5 capas favoritas (anime, série ou filme misturados) para expor no seu perfil — toque numa vaga vazia, escolha da sua lista ou busque no catálogo, e use as setinhas para ordenar. Quem vê os favoritos segue a privacidade da sua lista. E se quiser disputar o top 5 de tempo assistido da página inicial, ligue “Aparecer no ranking” aqui no perfil: ele vem desligado e ninguém entra sem escolher."],
       ["Bio, seguindo e seguidores",
-        "No formulário do perfil você escreve sua bio (até 160 caracteres), que aparece no seu perfil público. No topo do perfil ficam os contadores: quantas pessoas você segue, quantas te seguem e quantos comentários você fez. Amigo aceito já conta como seguindo nos dois lados; para quem não é amigo, dá para seguir com o botão no perfil da pessoa. Seguir não libera sua lista escondida."],
-      ["Amigos",
-        "Na tela Amigos (menu ☰ ou botão no perfil) você busca pessoas pelo @, envia e responde pedidos e vê quais amigos estão online agora."],
+        "Entre os contadores e os Favoritos fica a caixinha da bio: escreva do seu jeito (até 160 caracteres) e toque em “Salvar bio” — ela aparece no seu perfil público. Os contadores mostram quantas pessoas você segue, quantas te seguem e quantos comentários você fez. Seguir de volta quem te segue vira amizade e libera a lista “só amigos”."],
+      ["🛡️ Moderação e privacidade",
+        "O dono do site (admin) pode apagar comentário ou resenha ofensiva, resolver denúncias, remover capa, bio ou foto ofensiva e suspender conta abusiva. Mas o admin NÃO vê sua lista privada, seu e-mail, sua senha nem suas notificações — o banco bloqueia isso até para ele."],
+      ["Amigos, backup e excluir conta",
+        "Na tela Amigos (menu ☰) você busca pessoas pelo nome ou @, segue e segue de volta e vê quem está online. No fim do perfil dá para baixar um backup da sua lista (JSON/CSV) e, se um dia quiser, excluir a conta para sempre — com senha e confirmação, apagando perfil, lista, comentários, favoritos e pontos."],
     ],
   },
   friends: {
     title: "Como funcionam os Amigos",
     items: [
-      ["Buscar e adicionar",
-        "Busque pelo @ (nome de usuário) ou pelo nome da pessoa e toque em “+ Adicionar amigo”. A outra pessoa recebe o pedido aqui nesta tela e pode aceitar ou recusar. Você pode cancelar um pedido enviado e desfazer uma amizade quando quiser."],
+      ["Buscar e seguir",
+        "Busque pelo nome ou pelo @ da pessoa (com ou sem acento) e toque em “+ Seguir”. Se ela seguir de volta, vocês viram amigos automaticamente — é um sistema só. Quem te segue aparece em “Segue você”, esperando você seguir de volta."],
       ["Quem está online",
         "Amigo com “● online agora” está com o ANIMSTAR aberto neste momento. A lista se atualiza sozinha, sem recarregar a página. Visitante sem login nunca aparece pelo nome — ele só conta no contador do rodapé."],
       ["Perfil público",
         "Toque numa pessoa para abrir o perfil dela: foto, nome, @, desde quando é membro, nível, medalhas e — conforme a privacidade que ela escolheu — a lista dela. O endereço é do tipo #/perfil/@username e dá para compartilhar."],
-      ["Seguir × amizade",
-        "Amizade aceita já conta como seguindo nos dois lados nos contadores — amigo não precisa apertar Seguir. Para quem não é amigo, o botão Seguir no perfil público segue a pessoa sem precisar de aceite. Seguir não libera a lista escondida de ninguém; quem libera, quando a escolha é “só amigos”, é a amizade aceita. Desfazer a amizade tira o seguir automático (um seguir manual anterior continua)."],
+      ["Seguir = amizade quando é mútuo",
+        "Um botão só: você segue a pessoa; se ela te segue de volta, viram amigos e a lista “só amigos” abre para os dois. Quem só te segue (sem você seguir de volta) vê só o básico do seu perfil: foto, nome, bio, favoritos e contadores. Deixar de seguir desfaz a amizade. Bloquear alguém corta tudo: vocês deixam de se seguir e o conteúdo da pessoa some para você."],
       ["Privacidade da sua lista",
         "No seu perfil você escolhe quem vê sua lista: pública, só amigos (padrão) ou só você. Ninguém vê seu e-mail."],
     ],
@@ -9776,9 +10447,9 @@ const HELP_CONTENT = {
     title: "Como funciona o perfil público",
     items: [
       ["O que aparece para todo mundo",
-        "Foto, nome, @, bio, desde quando a pessoa é membro, se ela está online agora, o nível, as medalhas e os contadores de seguindo, seguidores e comentários. Se vocês já são amigos, aparece “✓ Amigos · seguindo”; se não, dá para seguir e/ou enviar pedido de amizade. Seguir não libera a lista escondida."],
+        "Capa, foto, nome, @, bio, desde quando a pessoa é membro, se ela está online agora, o nível, as medalhas, os contadores, os favoritos, o top 3 de gêneros (conforme a privacidade), as resenhas, amigos em comum e a comparação de estatísticas. Um botão só: seguir de volta quem te segue vira amizade e libera a lista “só amigos”."],
       ["A lista depende da privacidade",
-        "Cada pessoa escolhe quem vê a própria lista: pública, só amigos (padrão) ou só ela mesma. Se estiver escondida para você, a tela avisa — envie um pedido de amizade e, quando ela aceitar, os títulos aparecem (se a escolha dela for “só amigos”)."],
+        "Cada pessoa escolhe quem vê a própria lista: pública, só amigos (padrão — quem se segue dos dois lados) ou só ela mesma. Nem o admin do site vê lista privada, e-mail ou notificações de ninguém."],
       ["Conquistas",
         "O nível sobe com o tempo assistido estimado e as medalhas premiam títulos concluídos, horas, episódios, dias de tela, sequência de dias e notas. Só os números aparecem — lista escondida continua escondida."],
     ],
@@ -9791,7 +10462,7 @@ const HELP_CONTENT = {
       ["Filmes e séries: por data de lançamento",
         "Nas abas Filmes e Séries, a Temporada mostra lançamentos recentes e próximos por data: filmes pela janela de estreia no Brasil (TMDB) e séries pela data da primeira exibição. A data no card é a de lançamento original — em relançamento de filme, ela pode ser antiga mesmo com estreia nova no Brasil."],
       ["Filtrar e ordenar",
-        "Dá para filtrar por gênero (e, nos animes, por formato) e ordenar por popularidade, nota, nome ou data. O endereço da tela guarda suas escolhas, então dá para compartilhar o link."],
+        "Dá para filtrar por gênero e, nos animes, marcar vários formatos ao mesmo tempo (TV + filme + OVA, por exemplo; nenhum marcado = todos) e ordenar por popularidade, nota, nome ou data. O endereço da tela guarda suas escolhas, então dá para compartilhar o link."],
       ["Selo de classificação",
         "O selinho no canto da capa é a classificação indicativa: nos animes, da Kitsu (L, PG, 13+, 17+, 18+); em séries e filmes, a brasileira da TMDB quando ela tem (L, 10, 12, 14, 16, 18). Sem classificação na fonte, não aparece selo — nada é inventado."],
     ],
@@ -9832,9 +10503,9 @@ const HELP_CONTENT = {
       ["Dica, desfazer e desistir",
         "“Pedir dica” mostra um título que continua um caminho curto até a chegada. “Desfazer” volta um passo. “Desistir” revela um caminho possível — mas aí a partida não vale pontos e, no Diário, o dia fica registrado com 0."],
       ["Entre amigos",
-        "“Desafiar um amigo” copia um link com o mesmo par (no Diário, o mesmo dia). Seu amigo joga o mesmo desafio e vocês comparam a pontuação — cada um no seu tempo, sem precisar estar online junto."],
+        "“Desafiar um amigo” pode enviar o desafio pelo @: a pessoa recebe no sininho de notificações. Ou copie o link com o mesmo par (no Diário, o mesmo dia) e mande por fora — cada um joga no seu tempo."],
       ["Pontos acumulados e Calçada da Fama",
-        "Logado, seus pontos acumulados ficam guardados na conta e podem entrar na Calçada da Fama, se você ligou “Aparecer no ranking” no perfil. Visitante guarda só neste aparelho. Os elencos vêm da TMDB: título sem elenco cadastrado lá não entra na corrente."],
+        "Logado, seus pontos acumulados ficam guardados na conta e podem entrar na Calçada da Fama, se você ligou “Aparecer no ranking” no perfil — inclusive o ranking “Crossover da semana”, com os pontos ganhos de segunda a domingo. Visitante guarda só neste aparelho. Os elencos vêm da TMDB: título sem elenco cadastrado lá não entra na corrente."],
     ],
   },
   hall: {
@@ -10716,6 +11387,25 @@ async function renderStats() {
   });
   content.appendChild(cardsBox);
 
+  // Sua constelação em números (v26, item 70): saiu do perfil
+  // e mora só aqui — total, por tipo e por pasta.
+  const constellation = document.createElement("div");
+  constellation.className = "stats-box";
+  const constellationTitle = document.createElement("h3");
+  constellationTitle.className = "stats-box__title";
+  constellationTitle.textContent = "✦ Sua constelação";
+  const constellationText = document.createElement("p");
+  constellationText.className = "stats-constellation";
+  const byTypeCounts = Object.values(MEDIA_TYPES).map(
+    (type) => `${type.label}: ${all.filter((i) => i.media_type === type.id).length}`);
+  const byStatusCounts = Object.keys(STATUS_LABELS).map(
+    (status) => `${STATUS_LABELS[status]}: ${all.filter((i) => i.status === status && !(status === "dropped" && i.media_type === "movie")).length}`);
+  constellationText.textContent = all.length
+    ? `${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação · ${byTypeCounts.join(" · ")} · ${byStatusCounts.join(" · ")}`
+    : "Sua constelação ainda está vazia — adicione um anime, série ou filme para estrear.";
+  constellation.append(constellationTitle, constellationText);
+  content.appendChild(constellation);
+
   // Tempo separado por tipo (animes / séries / filmes), nos
   // mesmos períodos dos cartões — tudo junto acima, separado aqui.
   const byTypeBox = document.createElement("div");
@@ -10808,7 +11498,7 @@ async function renderStats() {
   folderHint.textContent = "Toque numa pasta para ver os títulos dela.";
   byStatusBox.appendChild(folderHint);
   Object.entries(STATUS_LABELS).forEach(([status, label]) => {
-    const folderItems = all.filter((item) => item.status === status);
+    const folderItems = all.filter((item) => item.status === status && !(status === "dropped" && item.media_type === "movie"));
     const button = document.createElement("button");
     button.type = "button";
     button.className = "stats-folder-btn";
@@ -10910,7 +11600,8 @@ async function renderStats() {
   const normalized = normalizedMyItems(activities);
   const ratingsGenres = document.createElement("div");
   ratingsGenres.className = "stats-extras";
-  ratingsGenres.append(buildRatingAveragesBox(normalized), buildTopGenresBox(normalized));
+  ratingsGenres.append(buildRatingAveragesBox(normalized),
+    buildTopGenresBox(normalized, { limit: 5, expandable: true }));
   content.appendChild(ratingsGenres);
 
   // Tempo por anime (o bloco que morava no perfil).
@@ -11462,6 +12153,12 @@ async function searchFavoriteCatalog() {
 }
 
 function setupFavorites() {
+  document.getElementById("people-close")
+    .addEventListener("click", () => closeModal("people"));
+  document.getElementById("people-modal")
+    .addEventListener("click", (event) => {
+      if (event.target.id === "people-modal") closeModal("people");
+    });
   document.getElementById("favorites-close")
     .addEventListener("click", closeFavoritePicker);
   document.getElementById("favorites-modal")
@@ -11886,19 +12583,25 @@ async function fetchSocialCounts(userId) {
   }
 }
 
-function buildSocialCounters(counts) {
+function buildSocialCounters(counts, profile = null) {
   const wrap = document.createElement("div");
   wrap.className = "social-counters";
   wrap.setAttribute("aria-label",
     `${counts.following} seguindo, ${counts.followers} seguidores, `
     + `${counts.comments} comentários`);
   [
-    [counts.following, "seguindo"],
-    [counts.followers, counts.followers === 1 ? "seguidor" : "seguidores"],
-    [counts.comments, counts.comments === 1 ? "comentário" : "comentários"],
-  ].forEach(([value, label]) => {
-    const cell = document.createElement("div");
-    cell.className = "social-counter";
+    [counts.following, "seguindo", "following"],
+    [counts.followers, counts.followers === 1 ? "seguidor" : "seguidores", "followers"],
+    [counts.comments, counts.comments === 1 ? "comentário" : "comentários", null],
+  ].forEach(([value, label, kind]) => {
+    // Item 91: seguindo/seguidores são botões que abrem a lista.
+    const cell = document.createElement(kind && profile?.id ? "button" : "div");
+    cell.className = "social-counter" + (kind && profile?.id ? " social-counter--button" : "");
+    if (kind && profile?.id) {
+      cell.type = "button";
+      cell.setAttribute("aria-label", `Ver quem ${kind === "following" ? "segue" : "segue esta pessoa"} (${value})`);
+      cell.addEventListener("click", () => openPeopleList(profile, kind));
+    }
     const strong = document.createElement("strong");
     strong.textContent = value.toLocaleString("pt-BR");
     const span = document.createElement("span");
@@ -11909,6 +12612,80 @@ function buildSocialCounters(counts) {
   return wrap;
 }
 
+/* Item 91: lista de seguindo/seguidores, cada pessoa clicável.
+   Quem eu bloqueei não aparece; a lista de follows é pública
+   por desenho (contadores também), sem dado privado. */
+async function openPeopleList(profile, kind) {
+  const title = document.getElementById("people-title");
+  const content = document.getElementById("people-content");
+  if (!title || !content || !profile?.id) return;
+  const mine = currentUser()?.id === profile.id;
+  title.textContent = kind === "following"
+    ? (mine ? "Você segue" : `${personDisplayName(profile)} segue`)
+    : (mine ? "Seus seguidores" : `Seguidores de ${personDisplayName(profile)}`);
+  content.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "comments__note";
+  loading.textContent = "Carregando pessoas…";
+  content.appendChild(loading);
+  openModal("people");
+  try {
+    const query = kind === "following"
+      ? `/rest/v1/follows?select=following_id&follower_id=eq.${profile.id}&limit=200`
+      : `/rest/v1/follows?select=follower_id&following_id=eq.${profile.id}&limit=200`;
+    const rows = await publicRestFetch(query);
+    const ids = (rows || []).map((r) => kind === "following" ? r.following_id : r.follower_id)
+      .filter((id) => id && !blockedByMe.has(id));
+    await fetchProfilesByIds(ids).catch(() => {});
+    const people = ids.map((id) => friendProfiles.get(id)).filter(Boolean)
+      .sort((x, y) => personDisplayName(x).localeCompare(personDisplayName(y), "pt-BR"));
+    content.replaceChildren();
+    if (!people.length) {
+      const note = document.createElement("p");
+      note.className = "comments__note";
+      note.textContent = kind === "following"
+        ? "Ainda não segue ninguém por aqui."
+        : "Ainda sem seguidores por aqui.";
+      content.appendChild(note);
+      return;
+    }
+    const list = document.createElement("ul");
+    list.className = "people-list";
+    people.forEach((person) => {
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "person-row__main people-list__item";
+      btn.setAttribute("aria-label", `Ver perfil de ${personDisplayName(person)} (@${person.username})`);
+      btn.appendChild(createAvatarFor(person, personDisplayName(person), "avatar--small"));
+      const texts = document.createElement("span");
+      texts.className = "person-row__texts";
+      const name = document.createElement("span");
+      name.className = "person-row__name";
+      name.textContent = personDisplayName(person);
+      const username = document.createElement("span");
+      username.className = "person-row__username";
+      username.textContent = `@${person.username}`;
+      texts.append(name, username);
+      btn.appendChild(texts);
+      btn.addEventListener("click", () => {
+        closeModal("people");
+        setTimeout(() => openPublicProfile(person.username), 60);
+      });
+      li.appendChild(btn);
+      list.appendChild(li);
+    });
+    content.appendChild(list);
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao listar pessoas", error);
+    content.replaceChildren();
+    const note = document.createElement("p");
+    note.className = "comments__note";
+    note.textContent = "Não consegui carregar a lista agora. Verifique sua internet e tente de novo.";
+    content.appendChild(note);
+  }
+}
+
 async function renderOwnSocialCounters() {
   const box = document.getElementById("perfil-social");
   if (!box || !currentUser()) return;
@@ -11917,7 +12694,7 @@ async function renderOwnSocialCounters() {
     if (currentView !== "profile") return;
   }
   box.replaceChildren();
-  if (mySocialCounts) box.appendChild(buildSocialCounters(mySocialCounts));
+  if (mySocialCounts) box.appendChild(buildSocialCounters(mySocialCounts, myProfile || { id: currentUser().id }));
 }
 
 /* Estado de "eu sigo esta pessoa?": true/false, ou null quando
@@ -11979,7 +12756,7 @@ function buildFollowButton(profile, initialFollowing, socialCounts) {
       paint();
       const socialBox = document.getElementById("pp-social");
       if (socialBox && socialCounts) {
-        socialBox.replaceChildren(buildSocialCounters(socialCounts));
+        socialBox.replaceChildren(buildSocialCounters(socialCounts, profile));
       }
     } catch (error) {
       console.error("ANIMSTAR: falha ao seguir/deixar de seguir", error);
@@ -12009,6 +12786,7 @@ const HALL_CATEGORIES = [
   { id: "movies", title: "🎬 Filmes", unit: "filmes" },
   { id: "anime", title: "✦ Animes", unit: "episódios" },
   { id: "crossover", title: "🎮 Crossover", unit: "pontos" },
+  { id: "crossover_weekly", title: "🔥 Crossover da semana", unit: "pontos na semana" },
 ];
 let hallToken = 0;
 
@@ -12514,10 +13292,14 @@ async function findCrossoverPath(fromPerson, toPerson, { maxTitles = 2 } = {}) {
   const fromTitles = (await fetchCrossoverTitles(fromPerson.id))
     .filter((title) => title.voteCount >= 20)
     .slice(0, 30);
-  const casts = await crossoverInBatches(fromTitles, 6, async (title) => ({
+  const casts = (await crossoverInBatches(fromTitles, 6, async (title) => ({
     title,
     cast: await fetchCrossoverCast(title).catch(() => []),
-  }));
+  }))).filter(({ cast }) => cast.some((person) => person.id === fromPerson.id));
+  // Correção v26 (dica errada da Bianca): filmografia não basta.
+  // Título só entra no caminho se o elenco real (o mesmo que o
+  // jogo valida ao jogar) tiver os atores — senão a dica
+  // mandava procurar título que o jogo recusava depois.
   for (const { title, cast } of casts) {
     const hit = cast.find((person) => person.id === toPerson.id);
     if (hit) return [fromPerson, title, hit];
@@ -12543,10 +13325,18 @@ async function findCrossoverPath(fromPerson, toPerson, { maxTitles = 2 } = {}) {
   const checked = await crossoverInBatches(ordered, 6, async (candidate) => {
     const titles = await fetchCrossoverTitles(candidate.person.id)
       .catch(() => []);
-    const shared = titles.find((title) =>
+    const sharedCandidates = titles.filter((title) =>
       targetTitleKeys.has(crossoverTitleKey(title))
-      && crossoverTitleKey(title) !== crossoverTitleKey(candidate.viaTitle));
-    return shared ? { ...candidate, sharedTitle: shared } : null;
+      && crossoverTitleKey(title) !== crossoverTitleKey(candidate.viaTitle))
+      .slice(0, 4);
+    for (const shared of sharedCandidates) {
+      const cast = await fetchCrossoverCast(shared).catch(() => []);
+      if (cast.some((person) => person.id === candidate.person.id)
+          && cast.some((person) => person.id === toPerson.id)) {
+        return { ...candidate, sharedTitle: shared };
+      }
+    }
+    return null;
   });
   const found = checked.find(Boolean);
   if (!found) return null;
@@ -12567,12 +13357,13 @@ async function generateCrossoverPair() {
   // clássico dos anos 30 que ninguém da geração conhece.
   for (let attempt = 0; attempt < 16; attempt += 1) {
     try {
-      const startId = crossoverRandomPick(CROSSOVER_KNOWN_ACTORS);
+      // v26 mais fácil: partida entre os mais conhecidos da lista.
+      const startId = crossoverRandomPick(CROSSOVER_KNOWN_ACTORS.slice(0, 80));
       const start = await fetchCrossoverPerson(startId);
       if (!start.profilePath) continue;
       const startTitles = (await fetchCrossoverTitles(start.id))
         .filter((title) => title.mediaType === "movie"
-          && Number(title.year) >= 1995 && title.voteCount >= 2500)
+          && Number(title.year) >= 2000 && title.voteCount >= 5000)
         .slice(0, 25);
       const firstTitle = crossoverRandomPick(startTitles);
       if (!firstTitle) continue;
@@ -13986,9 +14777,18 @@ async function crossoverHint(state) {
       } else {
         const checked = await crossoverInBatches(candidates, 6, async (person) => {
           const titles = await fetchCrossoverTitles(person.id).catch(() => []);
-          const shared = titles.find((title) =>
-            targetKeys.has(crossoverTitleKey(title)));
-          return shared ? { person, shared } : null;
+          const sharedCandidates = titles.filter((title) =>
+            targetKeys.has(crossoverTitleKey(title))
+            && crossoverTitleKey(title) !== crossoverTitleKey(state.pendingTitle))
+            .slice(0, 4);
+          for (const shared of sharedCandidates) {
+            const cast = await fetchCrossoverCast(shared).catch(() => []);
+            if (cast.some((p) => p.id === person.id)
+                && cast.some((p) => p.id === state.target.id)) {
+              return { person, shared };
+            }
+          }
+          return null;
         });
         const found = checked.find(Boolean);
         if (found) {
@@ -13999,10 +14799,13 @@ async function crossoverHint(state) {
     } else {
       const path = await findCrossoverPath(state.currentActor, state.target);
       const nextTitle = path?.find((step) => step.mediaType);
+      const middle = path?.[2];
       if (nextTitle) {
         text = `💡 Dica: procure por “${nextTitle.name}”`
           + (nextTitle.year ? ` (${nextTitle.year})` : "")
-          + ` — ele continua um caminho curto até ${state.target.name}.`;
+          + (middle && middle.id !== state.target.id
+            ? ` e depois escolha ${middle.name} no elenco — daí fecha em ${state.target.name}.`
+            : ` — ${state.target.name} está no elenco dele!`);
       }
     }
   } catch {
@@ -14047,6 +14850,30 @@ async function shareCrossoverChallenge(state) {
       + `liga ${state.start.name} a ${state.target.name}. Consegue no menor caminho? ${url}`
     : `🎮 Desafio Crossover no ANIMSTAR: ligue ${state.start.name} a `
       + `${state.target.name} no menor caminho! ${url}`;
+  // Desafio registrado vira notificação no sino do amigo (v26).
+  if (currentUser()) {
+    const target = window.prompt(
+      "Quer desafiar alguém pelo @? A pessoa recebe no sininho. Deixe vazio para só compartilhar o link.", "");
+    if (target && target.trim()) {
+      try {
+        const ok = await restFetch("/rest/v1/rpc/notify_crossover_challenge", {
+          method: "POST",
+          body: {
+            target_username: target.trim().replace(/^@/, "").toLowerCase(),
+            challenge_hash: routeHash(route),
+          },
+        });
+        showToast(ok
+          ? `🎮 Desafio enviado para @${target.trim().replace(/^@/, "")}!`
+          : "Não achei essa pessoa (ou ela não pode receber agora). O link continua valendo.");
+        return;
+      } catch (error) {
+        if (!isMissingTableError(error)) {
+          showToast("Não consegui enviar pelo sino; vou te dar o link para mandar.");
+        }
+      }
+    }
+  }
   try {
     if (navigator.share) {
       await navigator.share({ title: "Desafio Crossover — ANIMSTAR", text, url });
@@ -14068,6 +14895,852 @@ function setupCrossover() {
   document.getElementById("crossover-voltar")
     .addEventListener("click", () => goBackOrHome());
 }
+
+
+/* ============================================================
+   v26 — itens 69–83: social unificado, notificações,
+   denúncia/bloqueio, excluir conta, busca por nome, backup,
+   Pra você, calendário, Crossover semanal, resenhas e
+   filtros da lista. Pré-SQL v14, cada parte degrada com
+   aviso honesto em vez de fingir que funciona.
+   ============================================================ */
+
+/* ---------- Bio editável no lugar (item 71) ---------- */
+async function saveBio() {
+  if (!currentUser()) return;
+  const input = document.getElementById("perfil-bio-input");
+  const bio = input.value.trim();
+  if (bio.length > 160) {
+    setProfileMessage("A bio pode ter no máximo 160 caracteres.");
+    return;
+  }
+  const button = document.getElementById("perfil-bio-salvar");
+  button.disabled = true;
+  try {
+    const rows = await restFetch(`/rest/v1/profiles?id=eq.${currentUser().id}`, {
+      method: "PATCH", body: { bio: bio || null },
+      prefer: "return=representation",
+    });
+    if (Array.isArray(rows) && rows[0]) myProfile = rows[0];
+    showToast("✦ Bio salva!");
+    setProfileMessage("Bio salva! ✦", true);
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao salvar bio", error);
+    setProfileMessage(isMissingColumnError(error)
+      ? "A bio liga depois da atualização do banco (SQL v14)."
+      : "Não consegui salvar a bio agora. Verifique sua internet e tente de novo.");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/* ---------- Bloquear / denunciar (item 75) ---------- */
+async function toggleBlock(profile, button) {
+  if (!currentUser() || !profile?.id) return;
+  const me = currentUser().id;
+  const isBlocked = blockedByMe.has(profile.id);
+  const name = personDisplayName(profile);
+  if (!isBlocked && !window.confirm(
+    `Bloquear ${name}? Vocês deixam de se seguir, os comentários dessa pessoa somem para você e ela não consegue te seguir nem virar sua amiga.`)) return;
+  if (button) button.disabled = true;
+  try {
+    if (isBlocked) {
+      await restFetch(
+        `/rest/v1/user_blocks?blocker_id=eq.${me}&blocked_id=eq.${profile.id}`,
+        { method: "DELETE" });
+      showToast(`${name} desbloqueado(a).`);
+    } else {
+      await restFetch("/rest/v1/user_blocks", {
+        method: "POST",
+        body: { blocker_id: me, blocked_id: profile.id },
+        prefer: "return=representation",
+      });
+      showToast(`🚫 ${name} bloqueado(a).`);
+    }
+    await loadFriendships(true);
+    mySocialCounts = null;
+    refreshFriendshipUI();
+    if (detailState) { renderComments(); renderReviews(); }
+    if (currentView === "publicProfile" && publicProfileData?.profile?.id === profile.id) {
+      showPublicProfileView(profile.username, { scroll: false });
+    }
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao bloquear", error);
+    if (button) button.disabled = false;
+    showToast(isMissingTableError(error)
+      ? "O bloqueio está quase lá: falta rodar o SQL v14 no Supabase."
+      : "Não consegui fazer isso agora. Verifique sua internet e tente de novo.");
+  }
+}
+
+async function reportContent({ commentId = null, reviewId = null }, button) {
+  if (!currentUser()) {
+    openAuthModal("login", "Entre na sua conta para denunciar.");
+    return;
+  }
+  const reason = window.prompt(
+    "Denunciar para a moderação. Quer contar o motivo? (opcional)", "");
+  if (reason === null) return;
+  if (button) button.disabled = true;
+  try {
+    await restFetch("/rest/v1/comment_reports", {
+      method: "POST",
+      body: {
+        reporter_id: currentUser().id,
+        comment_id: commentId,
+        review_id: reviewId,
+        reason: reason.trim().slice(0, 300) || null,
+      },
+      prefer: "return=representation",
+    });
+    showToast("⚑ Denúncia enviada para a moderação. Obrigado!");
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao denunciar", error);
+    if (button) button.disabled = false;
+    showToast(isMissingTableError(error)
+      ? "A denúncia está quase lá: falta rodar o SQL v14 no Supabase."
+      : /já denunciou|duplicate|23505/i.test(`${error.message} ${error.code}`)
+        ? "Você já denunciou isso. A moderação vai olhar. ✦"
+        : "Não consegui enviar a denúncia agora.");
+  }
+}
+
+/* Denúncias para o admin, no próprio perfil. */
+async function renderAdminReports() {
+  const box = document.getElementById("perfil-denuncias");
+  if (!box) return;
+  box.replaceChildren();
+  if (!currentUser() || !isAdmin()) return;
+  let rows = [];
+  try {
+    rows = await restFetch(
+      "/rest/v1/comment_reports?select=*&status=eq.pending&order=created_at.desc&limit=50");
+  } catch { return; }
+  if (!Array.isArray(rows) || !rows.length) return;
+  const wrap = document.createElement("div");
+  wrap.className = "profile-box";
+  const title = document.createElement("h3");
+  title.className = "profile-box__title";
+  title.textContent = `⚑ Denúncias esperando (${rows.length})`;
+  wrap.appendChild(title);
+  rows.forEach((report) => {
+    const item = document.createElement("div");
+    item.className = "report-item";
+    const text = document.createElement("p");
+    text.className = "profile-box__note";
+    text.textContent = `${report.review_id ? "Resenha" : "Comentário"} denunciado`
+      + `${report.reason ? `: “${report.reason}”` : " (sem motivo)"}`
+      + ` · ${formatCommentDate(report.created_at)}`;
+    const actions = document.createElement("div");
+    actions.className = "profile-box__actions";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn btn--danger btn--small";
+    remove.textContent = report.review_id ? "Apagar resenha" : "Apagar comentário";
+    remove.addEventListener("click", async () => {
+      if (!window.confirm("Apagar o conteúdo denunciado?")) return;
+      try {
+        const table = report.review_id ? "reviews" : "comments";
+        const id = report.review_id || report.comment_id;
+        await restFetch(`/rest/v1/${table}?id=eq.${id}`, { method: "DELETE" });
+        await restFetch(`/rest/v1/comment_reports?id=eq.${report.id}`, {
+          method: "PATCH", body: { status: "resolved" },
+          prefer: "return=representation",
+        }).catch(() => {});
+        showToast("Conteúdo apagado e denúncia resolvida.");
+        renderAdminReports();
+      } catch { showToast("Não consegui apagar agora."); }
+    });
+    const dismiss = document.createElement("button");
+    dismiss.type = "button";
+    dismiss.className = "btn btn--ghost btn--small";
+    dismiss.textContent = "Descartar denúncia";
+    dismiss.addEventListener("click", async () => {
+      try {
+        await restFetch(`/rest/v1/comment_reports?id=eq.${report.id}`, {
+          method: "PATCH", body: { status: "dismissed" },
+          prefer: "return=representation",
+        });
+        renderAdminReports();
+      } catch { showToast("Não consegui descartar agora."); }
+    });
+    actions.append(remove, dismiss);
+    item.append(text, actions);
+    wrap.appendChild(item);
+  });
+  box.appendChild(wrap);
+}
+
+/* ---------- Notificações (item 74): sino dentro do app ----------
+   Sem push do sistema operacional nesta rodada: o sino avisa
+   dentro do ANIMSTAR (ao abrir, a cada minuto e ao voltar
+   para a aba). Só as próprias notificações, pelo banco. */
+let notificationsCache = [];
+let notificationsAvailable = null;
+let notificationsTimer = null;
+
+function updateNotificationBadges(unread) {
+  [["notificacoes-badge"], ["drawer-notifications-badge"]].forEach(([id]) => {
+    const badge = document.getElementById(id);
+    if (!badge) return;
+    badge.textContent = unread ? String(Math.min(unread, 99)) : "";
+    badge.hidden = !unread;
+  });
+  const bell = document.getElementById("notificacoes-btn");
+  if (bell) {
+    bell.setAttribute("aria-label", unread
+      ? `Abrir notificações (${unread} não lida${unread === 1 ? "" : "s"})`
+      : "Abrir notificações");
+  }
+}
+
+async function refreshNotifications() {
+  if (!currentUser()) { updateNotificationBadges(0); return []; }
+  try {
+    const rows = await restFetch(
+      "/rest/v1/notifications?select=*&order=created_at.desc&limit=50");
+    notificationsCache = Array.isArray(rows) ? rows : [];
+    notificationsAvailable = true;
+  } catch (error) {
+    if (isMissingTableError(error)) notificationsAvailable = false;
+    notificationsCache = [];
+  }
+  updateNotificationBadges(
+    notificationsCache.filter((n) => !n.read_at).length);
+  return notificationsCache;
+}
+
+function notificationText(notification, actor) {
+  const name = actor ? personDisplayName(actor) : "Alguém";
+  const payload = notification.payload || {};
+  switch (notification.type) {
+    case "new_follower":
+      return `👥 ${name} começou a te seguir. Siga de volta para virarem amigos!`;
+    case "friend":
+      return `⭐ Agora você e ${name} são amigos!`;
+    case "comment_reply":
+      return `💬 ${name} respondeu seu comentário${payload.title ? ` em “${payload.title}”` : ""}.`;
+    case "comment_like":
+      return `♥ ${name} curtiu seu comentário${payload.title ? ` em “${payload.title}”` : ""}.`;
+    case "crossover_challenge":
+      return `🎮 ${name} te desafiou no Crossover!`;
+    default:
+      return `✦ ${name} interagiu com você.`;
+  }
+}
+
+async function openNotification(notification) {
+  try {
+    if (!notification.read_at) {
+      await restFetch(`/rest/v1/notifications?id=eq.${notification.id}`, {
+        method: "PATCH", body: { read_at: new Date().toISOString() },
+        prefer: "return=representation",
+      });
+      notification.read_at = new Date().toISOString();
+      updateNotificationBadges(
+        notificationsCache.filter((n) => !n.read_at).length);
+    }
+  } catch { /* marcar lida é best-effort */ }
+  const payload = notification.payload || {};
+  if (notification.type === "crossover_challenge" && payload.hash) {
+    location.hash = payload.hash;
+    return;
+  }
+  if ((notification.type === "comment_reply" || notification.type === "comment_like")
+      && payload.media_type && payload.external_id) {
+    navigateTo({ name: "detail", mediaType: payload.media_type,
+      externalId: String(payload.external_id) });
+    return;
+  }
+  if (payload.actor_username) {
+    openPublicProfile(payload.actor_username);
+    return;
+  }
+  navigateTo({ name: "friends" });
+}
+
+async function showNotificationsView({ scroll = true } = {}) {
+  hideAllViews();
+  currentView = "notifications";
+  detailState = null;
+  const section = document.getElementById("notificacoes");
+  section.hidden = false;
+  updateHelpButton();
+  updateDrawerActive();
+  if (scroll) section.scrollIntoView({ behavior: "smooth" });
+  const box = document.getElementById("notificacoes-conteudo");
+  box.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "comments__note";
+  loading.textContent = "Carregando notificações…";
+  box.appendChild(loading);
+  await refreshNotifications();
+  if (currentView !== "notifications") return;
+  box.replaceChildren();
+  if (notificationsAvailable === false) {
+    const note = document.createElement("p");
+    note.className = "comments__note";
+    note.textContent = "🔔 As notificações estão quase lá! Elas ligam depois da atualização do banco (SQL v14).";
+    box.appendChild(note);
+    return;
+  }
+  if (!notificationsCache.length) {
+    const note = document.createElement("p");
+    note.className = "comments__note";
+    note.textContent = "Nenhuma notificação ainda. Quando alguém te seguir, responder seu comentário ou te desafiar no Crossover, aparece aqui. ✦";
+    box.appendChild(note);
+    return;
+  }
+  await fetchProfilesByIds(
+    notificationsCache.map((n) => n.actor_id)).catch(() => {});
+  const list = document.createElement("ul");
+  list.className = "notifications-list";
+  notificationsCache.forEach((notification) => {
+    const actor = friendProfiles.get(notification.actor_id);
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `notification-item${notification.read_at ? "" : " is-unread"}`;
+    if (actor) button.appendChild(createAvatarFor(actor, personDisplayName(actor), "avatar--small"));
+    const texts = document.createElement("span");
+    texts.className = "notification-item__texts";
+    const text = document.createElement("span");
+    text.textContent = notificationText(notification, actor);
+    const date = document.createElement("span");
+    date.className = "notification-item__date";
+    date.textContent = formatCommentDate(notification.created_at);
+    texts.append(text, date);
+    button.appendChild(texts);
+    button.addEventListener("click", () => openNotification(notification));
+    li.appendChild(button);
+    list.appendChild(li);
+  });
+  box.appendChild(list);
+}
+
+function setupNotifications() {
+  document.getElementById("notificacoes-btn")
+    .addEventListener("click", () => navigateTo({ name: "notifications" }));
+  document.getElementById("notificacoes-voltar")
+    .addEventListener("click", () => goBackOrHome());
+  document.getElementById("notificacoes-lidas")
+    .addEventListener("click", async () => {
+      if (!currentUser()) return;
+      try {
+        await restFetch(
+          `/rest/v1/notifications?user_id=eq.${currentUser().id}&read_at=is.null`,
+          { method: "PATCH", body: { read_at: new Date().toISOString() },
+            prefer: "return=representation" });
+        notificationsCache.forEach((n) => { n.read_at = n.read_at || new Date().toISOString(); });
+        updateNotificationBadges(0);
+        showNotificationsView({ scroll: false });
+      } catch { showToast("Não consegui marcar como lidas agora."); }
+    });
+  if (!notificationsTimer) {
+    notificationsTimer = setInterval(() => {
+      if (currentUser() && !document.hidden) refreshNotifications().catch(() => {});
+    }, 60000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && currentUser()) refreshNotifications().catch(() => {});
+    });
+  }
+}
+
+/* ---------- Backup exportável (item 78) ---------- */
+function downloadTextFile(filename, text, type) {
+  const blob = new Blob([text], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function exportBackup(kind) {
+  if (!currentUser()) return;
+  if (!myItemsLoaded) await loadMyItems().catch(() => {});
+  const items = [...myItems.values()];
+  const stamp = new Date().toISOString().slice(0, 10);
+  if (kind === "csv") {
+    const escape = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+    const lines = [[
+      "tipo", "titulo", "pasta", "episodio_atual", "temporada_atual",
+      "total_episodios", "nota", "generos", "comecou_em", "terminou_em",
+    ].join(";")];
+    items.forEach((item) => lines.push([
+      item.media_type, item.title_snapshot, STATUS_LABELS[item.status] || item.status,
+      item.current_episode ?? "", item.current_season ?? "",
+      item.total_episodes ?? "", item.rating ?? "",
+      (itemGenres(item) || []).join(", "),
+      item.started_on || "", item.finished_on || "",
+    ].map(escape).join(";")));
+    downloadTextFile(`animstar-minha-lista-${stamp}.csv`,
+      "﻿" + lines.join("\n"), "text/csv;charset=utf-8");
+  } else {
+    let favorites = [];
+    try { favorites = await fetchFavorites(currentUser().id); } catch { /* opcional */ }
+    const data = {
+      app: "ANIMSTAR",
+      exportado_em: new Date().toISOString(),
+      perfil: myProfile ? {
+        username: myProfile.username,
+        display_name: myProfile.display_name,
+        bio: myProfile.bio || null,
+        membro_desde: myProfile.created_at || null,
+      } : null,
+      favoritos: favorites || [],
+      lista: items,
+    };
+    downloadTextFile(`animstar-backup-${stamp}.json`,
+      JSON.stringify(data, null, 2), "application/json");
+  }
+  showToast("💾 Backup baixado! Guarde o arquivo num lugar seguro.");
+}
+
+/* ---------- Excluir a própria conta (item 76) ---------- */
+async function deleteMyAccount() {
+  if (!currentUser()) return;
+  const message = document.getElementById("excluir-message");
+  const fail = (text) => { message.textContent = text; message.hidden = false; };
+  message.hidden = true;
+  const password = document.getElementById("excluir-senha").value;
+  const confirmation = document.getElementById("excluir-confirmacao").value.trim();
+  if (confirmation !== "EXCLUIR") {
+    fail("Digite EXCLUIR (em maiúsculas) para confirmar.");
+    return;
+  }
+  if (!password) {
+    fail("Digite sua senha atual para confirmar que é você.");
+    return;
+  }
+  const button = document.getElementById("excluir-conta-btn");
+  button.disabled = true;
+  try {
+    // Confirma a senha de verdade antes de apagar qualquer coisa.
+    await supabaseFetch("/auth/v1/token?grant_type=password", {
+      method: "POST",
+      body: { email: currentUser().email, password },
+    });
+  } catch {
+    button.disabled = false;
+    fail("Senha não confere. Nada foi apagado.");
+    return;
+  }
+  if (!window.confirm("Última chance: apagar sua conta e todos os seus dados para sempre?")) {
+    button.disabled = false;
+    return;
+  }
+  try {
+    await restFetch("/rest/v1/rpc/delete_my_account", {
+      method: "POST", body: {},
+    });
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao excluir conta", error);
+    button.disabled = false;
+    fail(isMissingTableError(error)
+      ? "A exclusão de conta liga depois da atualização do banco (SQL v14). Nada foi apagado."
+      : "Não consegui excluir agora. Nada foi apagado; tente de novo em instantes.");
+    return;
+  }
+  saveSession(null);
+  myProfile = null;
+  myItems = new Map();
+  myItemsLoaded = false;
+  friendships = []; myFollows = []; myBlocks = []; blockedByMe = new Set();
+  notificationsCache = [];
+  updateAuthUI();
+  updateNotificationBadges(0);
+  restartPresence();
+  showToast("Sua conta e seus dados foram apagados. Obrigado por ter feito parte do ANIMSTAR. ✦");
+  navigateTo({ name: "home" }, { replace: true });
+}
+
+/* ---------- Pra você (item 79) ---------- */
+let forYouToken = 0;
+async function loadForYou(mediaType) {
+  const section = document.getElementById("pra-voce");
+  if (!section) return;
+  if (!currentUser()) { section.hidden = true; return; }
+  const token = ++forYouToken;
+  try {
+    if (!myItemsLoaded) await loadMyItems().catch(() => {});
+    const affinity = genreAffinity(normalizedMyItems(), mediaType.id);
+    const topGenres = topAffinityGenres(affinity, 3);
+    if (!topGenres.length) { section.hidden = true; return; }
+    const pool = await fetchSurprisePool(mediaType, affinity);
+    if (token !== forYouToken || currentView !== "home"
+        || activeMediaType !== mediaType.id) return;
+    const picks = pool
+      .filter((candidate) => !myItems.has(candidate.key))
+      .sort((a, b) => surpriseCandidateWeight(b, affinity)
+        - surpriseCandidateWeight(a, affinity))
+      .slice(0, 12);
+    if (!picks.length) { section.hidden = true; return; }
+    document.getElementById("pra-voce-note").textContent =
+      `porque você assiste muito ${topGenres.join(", ").toLowerCase()}`;
+    const grid = document.getElementById("pra-voce-grid");
+    grid.replaceChildren();
+    const fragment = document.createDocumentFragment();
+    picks.forEach((candidate) =>
+      fragment.appendChild(createCard(candidate.entry, mediaType)));
+    grid.appendChild(fragment);
+    document.getElementById("pra-voce-state").replaceChildren();
+    section.hidden = false;
+    refreshCardButtons();
+  } catch (error) {
+    console.error("ANIMSTAR: falha no Pra você", error);
+    if (token === forYouToken) section.hidden = true;
+  }
+}
+
+/* ---------- Calendário de estreias (item 80) ---------- */
+function setupCalendar() {
+  document.getElementById("calendario-voltar")
+    .addEventListener("click", () => goBackOrHome());
+}
+
+async function calendarDateFor(item) {
+  // Data real da fonte; sem data na fonte, sem inventar.
+  try {
+    if (item.media_type === "anime") {
+      const page = await fetchAnimePage({
+        "filter[id]": String(item.external_id),
+        "fields[anime]": "canonicalTitle,startDate,status",
+      });
+      const attrs = page.items[0]?.attributes || {};
+      if (attrs.startDate && attrs.startDate >= localDateKey(new Date())) {
+        return { date: attrs.startDate, label: "Estreia" };
+      }
+      if (attrs.status === "current") {
+        return { date: null, label: "Em exibição (a Kitsu não informa o próximo episódio)" };
+      }
+      return null;
+    }
+    if (item.media_type === "series") {
+      const data = await tmdbFetch(`tv/${item.external_id}`);
+      const next = data.next_episode_to_air;
+      if (next?.air_date) {
+        return { date: next.air_date,
+          label: `Próximo episódio (T${next.season_number} E${next.episode_number})` };
+      }
+      if (data.first_air_date && data.first_air_date >= localDateKey(new Date())) {
+        return { date: data.first_air_date, label: "Estreia da série" };
+      }
+      return null;
+    }
+    const data = await tmdbFetch(`movie/${item.external_id}`);
+    if (data.release_date && data.release_date >= localDateKey(new Date())) {
+      return { date: data.release_date, label: "Estreia do filme" };
+    }
+    return null;
+  } catch {
+    return undefined; // erro de rede ≠ sem data
+  }
+}
+
+async function showCalendarView({ scroll = true } = {}) {
+  hideAllViews();
+  currentView = "calendar";
+  detailState = null;
+  const section = document.getElementById("calendario");
+  section.hidden = false;
+  updateHelpButton();
+  updateDrawerActive();
+  if (scroll) section.scrollIntoView({ behavior: "smooth" });
+  const box = document.getElementById("calendario-conteudo");
+  box.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "comments__note";
+  loading.textContent = "Consultando as datas nas fontes…";
+  box.appendChild(loading);
+  if (!myItemsLoaded) await loadMyItems().catch(() => {});
+  const wanted = [...myItems.values()]
+    .filter((item) => item.status === "want" || item.status === "watching")
+    .slice(0, 60);
+  const results = await Promise.all(wanted.map(async (item) => ({
+    item, info: await calendarDateFor(item),
+  })));
+  if (currentView !== "calendar") return;
+  box.replaceChildren();
+  const dated = results.filter((r) => r.info?.date)
+    .sort((a, b) => a.info.date.localeCompare(b.info.date));
+  const undated = results.filter((r) => r.info && !r.info.date);
+  const failed = results.filter((r) => r.info === undefined).length;
+  if (!dated.length && !undated.length) {
+    const note = document.createElement("p");
+    note.className = "comments__note";
+    note.textContent = wanted.length
+      ? "Nenhuma estreia futura encontrada para os títulos em Quero ver/Assistindo — as fontes (Kitsu/TMDB) não informam data para eles, e a gente não inventa. ✦"
+      : "Sua lista de Quero ver/Assistindo está vazia. Adicione títulos e as estreias deles aparecem aqui.";
+    box.appendChild(note);
+  }
+  const renderGroup = (titleText, rows) => {
+    if (!rows.length) return;
+    const title = document.createElement("h3");
+    title.className = "friends-subtitle";
+    title.textContent = titleText;
+    box.appendChild(title);
+    const list = document.createElement("ul");
+    list.className = "calendar-list";
+    rows.forEach(({ item, info }) => {
+      const li = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "calendar-item";
+      const when = document.createElement("span");
+      when.className = "calendar-item__date";
+      when.textContent = info.date ? formatDate(info.date) : "sem data";
+      const texts = document.createElement("span");
+      const name = document.createElement("span");
+      name.className = "calendar-item__title";
+      name.textContent = item.title_snapshot;
+      const label = document.createElement("span");
+      label.className = "calendar-item__label";
+      label.textContent = `${info.label} · ${STATUS_LABELS[item.status]}`;
+      texts.append(name, label);
+      button.append(when, texts);
+      button.addEventListener("click", () =>
+        openDetail(snapshotFromListItem(item), MEDIA_TYPES[item.media_type]));
+      li.appendChild(button);
+      list.appendChild(li);
+    });
+    box.appendChild(list);
+  };
+  renderGroup("📅 Próximas estreias", dated);
+  renderGroup("Em exibição, sem próximo episódio informado", undated);
+  if (failed) {
+    const note = document.createElement("p");
+    note.className = "comments__note";
+    note.textContent = `${failed} título(s) não puderam ser consultados agora (internet/fonte). Abra o calendário de novo em instantes.`;
+    box.appendChild(note);
+  }
+}
+
+/* ---------- Resenhas curtas (item 82) ----------
+   Texto além da nota, estilo Letterboxd: uma resenha por
+   pessoa por título, pública (com spoiler opcional), editável
+   e apagável pelo dono; denúncia e bloqueio valem igual aos
+   comentários. A nota da resenha é a nota da lista da pessoa. */
+let reviewsToken = 0;
+async function renderReviews() {
+  const area = document.getElementById("detalhes-resenhas");
+  if (!area || !detailState) return;
+  const { snapshot, mediaType } = detailState;
+  const token = ++reviewsToken;
+  const stillHere = () => token === reviewsToken
+    && detailState?.snapshot.externalId === snapshot.externalId;
+  area.replaceChildren();
+  const title = document.createElement("h3");
+  title.className = "comments__title";
+  title.textContent = "📝 Resenhas";
+  area.appendChild(title);
+  let reviews = [];
+  let available = true;
+  try {
+    const rows = await publicRestFetch(
+      `/rest/v1/reviews?select=*&media_type=eq.${mediaType.id}`
+      + `&source=eq.${mediaType.source}`
+      + `&external_id=eq.${encodeURIComponent(String(snapshot.externalId))}`
+      + "&order=created_at.desc&limit=50");
+    reviews = Array.isArray(rows) ? rows : [];
+  } catch (error) {
+    available = !isMissingTableError(error);
+    if (!available) {
+      const note = document.createElement("p");
+      note.className = "comments__note";
+      note.textContent = "📝 As resenhas estão quase lá! Elas ligam depois da atualização do banco (SQL v14).";
+      area.appendChild(note);
+      return;
+    }
+  }
+  if (!stillHere()) return;
+  reviews = reviews.filter((r) => !blockedByMe.has(r.user_id));
+  const authors = await fetchCommentAuthors(reviews.map((r) => r.user_id));
+  if (!stillHere()) return;
+  title.textContent = `📝 Resenhas${reviews.length ? ` (${reviews.length})` : ""}`;
+
+  if (currentUser()) {
+    const mine = reviews.find((r) => r.user_id === currentUser().id);
+    const form = document.createElement("form");
+    form.className = "comment-form review-form";
+    const textarea = document.createElement("textarea");
+    textarea.rows = 3;
+    textarea.maxLength = 500;
+    textarea.placeholder = "Sua resenha curta… o que você achou, sem medo de ser feliz ✦";
+    textarea.setAttribute("aria-label", "Sua resenha curta");
+    textarea.value = mine?.body || "";
+    const row = document.createElement("div");
+    row.className = "comment-form__row";
+    const spoilerLabel = document.createElement("label");
+    spoilerLabel.className = "comment-form__spoiler";
+    const spoilerBox = document.createElement("input");
+    spoilerBox.type = "checkbox";
+    spoilerBox.checked = Boolean(mine?.is_spoiler);
+    spoilerLabel.append(spoilerBox, document.createTextNode("Contém spoiler"));
+    const counter = document.createElement("span");
+    counter.className = "comment-form__count";
+    counter.textContent = `${textarea.value.length}/500`;
+    textarea.addEventListener("input", () => {
+      counter.textContent = `${textarea.value.length}/500`;
+    });
+    const submit = document.createElement("button");
+    submit.type = "submit";
+    submit.className = "btn btn--amber btn--small";
+    submit.textContent = mine ? "Salvar resenha" : "Publicar resenha";
+    row.append(spoilerLabel, counter, submit);
+    const message = document.createElement("p");
+    message.className = "auth-message";
+    message.hidden = true;
+    form.append(textarea, row, message);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const body = textarea.value.trim();
+      if (!body) {
+        message.textContent = "Escreva alguma coisa antes de publicar. ✦";
+        message.hidden = false;
+        return;
+      }
+      submit.disabled = true;
+      try {
+        const saved = myItems.get(
+          itemKey(mediaType.id, mediaType.source, snapshot.externalId));
+        await restFetch("/rest/v1/reviews?on_conflict=user_id,media_type,source,external_id", {
+          method: "POST",
+          body: {
+            user_id: currentUser().id,
+            media_type: mediaType.id,
+            source: mediaType.source,
+            external_id: String(snapshot.externalId),
+            title_snapshot: snapshot.title,
+            body,
+            is_spoiler: spoilerBox.checked,
+            rating: saved?.rating ?? null,
+          },
+          prefer: "resolution=merge-duplicates,return=representation",
+        });
+        showToast("📝 Resenha publicada!");
+        renderReviews();
+      } catch (error) {
+        console.error("ANIMSTAR: falha ao publicar resenha", error);
+        message.textContent = isMissingTableError(error)
+          ? "As resenhas ligam depois do SQL v14."
+          : /limite/i.test(error.message || "")
+            ? "Você publicou bastante em pouco tempo. Espere um pouquinho."
+            : "Não consegui publicar agora. Verifique sua internet e tente de novo.";
+        message.hidden = false;
+        submit.disabled = false;
+      }
+    });
+    area.appendChild(form);
+  }
+
+  if (!reviews.length) {
+    const empty = document.createElement("p");
+    empty.className = "comments__empty";
+    empty.textContent = "Nenhuma resenha ainda — a primeira pode ser a sua. ✦";
+    area.appendChild(empty);
+    return;
+  }
+  const list = document.createElement("ul");
+  list.className = "comments__list";
+  reviews.forEach((review) => {
+    const author = authors.get(review.user_id);
+    const li = document.createElement("li");
+    li.className = "comment review";
+    const head = document.createElement("div");
+    head.className = "comment__head";
+    const name = author?.display_name?.trim() || author?.username || "Usuário ANIMSTAR";
+    if (author?.username) {
+      const authorBtn = document.createElement("button");
+      authorBtn.type = "button";
+      authorBtn.className = "comment__author-btn";
+      authorBtn.appendChild(createAvatarFor(author, name, "avatar--small"));
+      const authorEl = document.createElement("span");
+      authorEl.className = "comment__author";
+      authorEl.textContent = name;
+      const username = document.createElement("span");
+      username.className = "comment__username";
+      username.textContent = `@${author.username}`;
+      authorBtn.append(authorEl, username);
+      authorBtn.addEventListener("click", () => openPublicProfile(author.username));
+      head.appendChild(authorBtn);
+    }
+    if (review.rating !== null && review.rating !== undefined) {
+      const rating = document.createElement("span");
+      rating.className = "review__rating";
+      rating.textContent = `★ ${Number(review.rating).toLocaleString("pt-BR")}`;
+      head.appendChild(rating);
+    }
+    const date = document.createElement("span");
+    date.className = "comment__date";
+    date.textContent = formatCommentDate(review.created_at);
+    head.appendChild(date);
+    li.appendChild(head);
+    if (review.is_spoiler) {
+      const wrap = document.createElement("div");
+      wrap.className = "comment__spoiler-wrap";
+      const body = document.createElement("p");
+      body.className = "comment__body comment__body--spoiler";
+      body.textContent = review.body;
+      body.setAttribute("aria-hidden", "true");
+      const reveal = document.createElement("button");
+      reveal.type = "button";
+      reveal.className = "comment__reveal";
+      reveal.textContent = "⚠ Spoiler — toque para revelar";
+      reveal.addEventListener("click", () => {
+        body.classList.remove("comment__body--spoiler");
+        body.removeAttribute("aria-hidden");
+        reveal.remove();
+      });
+      wrap.append(body, reveal);
+      li.appendChild(wrap);
+    } else {
+      const body = document.createElement("p");
+      body.className = "comment__body";
+      body.textContent = review.body;
+      li.appendChild(body);
+    }
+    const actions = document.createElement("div");
+    actions.className = "comment__actions";
+    const isOwn = currentUser() && review.user_id === currentUser().id;
+    if (isOwn || isAdmin()) {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "comment__delete";
+      remove.textContent = isOwn ? "Apagar minha resenha" : "Apagar (moderação)";
+      remove.addEventListener("click", async () => {
+        if (!window.confirm("Apagar esta resenha?")) return;
+        try {
+          await restFetch(`/rest/v1/reviews?id=eq.${review.id}`, { method: "DELETE" });
+          showToast("Resenha apagada.");
+          renderReviews();
+        } catch { showToast("Não consegui apagar agora."); }
+      });
+      actions.appendChild(remove);
+    }
+    if (currentUser() && !isOwn) {
+      const report = document.createElement("button");
+      report.type = "button";
+      report.className = "comment__action";
+      report.textContent = "⚑ Denunciar";
+      report.addEventListener("click", () => reportContent({ reviewId: review.id }, report));
+      const block = document.createElement("button");
+      block.type = "button";
+      block.className = "comment__action";
+      block.textContent = "🚫 Bloquear autor";
+      block.addEventListener("click", () =>
+        toggleBlock(author || { id: review.user_id, username: "" }, block));
+      actions.append(report, block);
+    }
+    if (actions.children.length) li.appendChild(actions);
+    list.appendChild(li);
+  });
+  area.appendChild(list);
+}
+
 
 /* ---------- Início ---------- */
 let initDone = false;
@@ -14132,6 +15805,8 @@ function init() {
   setupFavorites();
   setupCrossover();
   setupHall();
+  setupNotifications();
+  setupCalendar();
   setupPresence();
   setupPwa();
   setupRouter();

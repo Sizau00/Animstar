@@ -1879,3 +1879,69 @@ a.watch-chip:hover { border-color: rgba(103, 232, 249, 0.7); }
 .crossover-archive__day.is-current { border-color: var(--amber); }
 .crossover-archive__day-main { font-weight: 850; }
 .crossover-archive__day-status { color: var(--muted); font-weight: 750; font-size: .9rem; }
+
+/* v26: sininho, formatos múltiplos, bio, notificações,
+   calendário, resenhas, filtros e perigo */
+.bell-btn{position:relative;background:transparent;border:1px solid var(--border,#334);border-radius:999px;padding:.35rem .55rem;cursor:pointer;font-size:1rem;line-height:1}
+.bell-btn__badge{position:absolute;top:-6px;right:-6px;background:#e11d48;color:#fff;border-radius:999px;min-width:18px;height:18px;font-size:.68rem;display:inline-flex;align-items:center;justify-content:center;padding:0 4px}
+.format-chips{display:flex;flex-wrap:wrap;gap:.4rem}
+.format-chip{border:1px solid var(--border,#445);background:transparent;color:inherit;border-radius:999px;padding:.35rem .8rem;cursor:pointer}
+.format-chip.is-active{background:var(--cyan,#22d3ee);color:#06202b;font-weight:700}
+.season-formats{border:0;padding:0;margin:0}
+.profile-bio-box{margin:.8rem 0;display:grid;gap:.5rem;justify-items:start}
+.profile-bio-box .field{width:100%}
+.profile-box__actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.5rem}
+.profile-box--danger{border-color:rgba(225,29,72,.55)}
+.btn--danger{background:#e11d48;color:#fff}
+.notifications-list,.calendar-list{list-style:none;padding:0;margin:0;display:grid;gap:.5rem}
+.notification-item,.calendar-item{width:100%;display:flex;gap:.7rem;align-items:center;text-align:left;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:.7rem .9rem;color:inherit;cursor:pointer}
+.notification-item.is-unread{border-color:var(--amber,#fbbf24);background:rgba(251,191,36,.08)}
+.notification-item__texts{display:grid;gap:.15rem}
+.notification-item__date,.calendar-item__label{opacity:.75;font-size:.85rem}
+.calendar-item__date{font-weight:700;min-width:7.5rem}
+.calendar-item__title{display:block;font-weight:600}
+.review__rating{color:var(--amber,#fbbf24);font-weight:700}
+.list-filters--selects{display:flex;flex-wrap:wrap;gap:.8rem;margin:.4rem 0}
+.report-item{border-top:1px solid rgba(255,255,255,.12);padding:.6rem 0}
+.stats-constellation{margin:.3rem 0}
+@media (max-width:640px){.calendar-item{align-items:flex-start}.calendar-item__date{min-width:6rem}}
+
+/* v26: capa/tema do perfil, roleta, comparar, resenhas */
+.profile-card { --profile-accent: #8b5cf6; }
+.profile-banner { height: 0; border-radius: 14px; overflow: hidden; margin-bottom: 0; }
+.profile-banner.has-banner { height: 140px; margin-bottom: 1rem; border: 1px solid var(--profile-accent); }
+.profile-banner img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.profile-card .profile-head__username { color: var(--profile-accent); }
+.profile-card .genre-rank__bar > span { background: var(--profile-accent); }
+.roulette-stage { font-size: 1.35rem; font-weight: 800; text-align: center; padding: 1.2rem 0.5rem; overflow-wrap: anywhere; }
+.mutual-row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.compare-table { width: 100%; border-collapse: collapse; margin-top: 0.7rem; }
+.compare-table th, .compare-table td { padding: 0.45rem 0.6rem; text-align: left; border-bottom: 1px solid rgba(255,255,255,0.12); }
+.compare-table td:not(:first-child), .compare-table th:not(:first-child) { text-align: center; font-weight: 800; }
+.profile-review { padding: 0.6rem 0; border-bottom: 1px solid rgba(255,255,255,0.1); }
+.profile-review__title { background: none; border: 0; color: inherit; font-weight: 800; cursor: pointer; padding: 0; text-align: left; }
+.profile-review__body { margin: 0.3rem 0 0; overflow-wrap: anywhere; }
+.profile-review__body.is-spoiler { cursor: pointer; opacity: 0.75; }
+@media (max-width: 560px) { .profile-banner.has-banner { height: 100px; } }
+
+/* v26 itens 91–93: contadores clicáveis, Todos os títulos
+   minimizado e perfil sem estouro no celular. */
+.social-counter--button { cursor: pointer; font: inherit; color: var(--text); }
+.social-counter--button:hover { border-color: rgba(103, 232, 249, 0.65); }
+.people-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; max-height: 60vh; overflow-y: auto; }
+.people-list__item { width: 100%; }
+.public-list-toggle {
+  display: block; width: 100%; text-align: left; cursor: pointer;
+  background: none; border: 0; font: inherit; color: inherit;
+  padding: .4rem 0;
+}
+.public-list { max-width: 100%; }
+.public-list__item { box-sizing: border-box; max-width: 100%; overflow-wrap: anywhere; }
+.public-list__title { min-width: 0; overflow-wrap: anywhere; }
+.public-list__meta { white-space: normal; overflow-wrap: anywhere; }
+.profile-card, .profile-box, .section { max-width: 100%; box-sizing: border-box; }
+@media (max-width: 640px) {
+  .public-list__item { flex-direction: column; gap: .15rem; }
+  .social-counters { max-width: 100%; }
+  .recent-row { max-width: 100%; overflow-x: auto; }
+}

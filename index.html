@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=25">
+  <link rel="stylesheet" href="styles.css?v=26">
 </head>
 <body data-media-type="anime">
   <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
@@ -61,6 +61,7 @@
     <!-- A navegação principal mora no menu lateral (☰); a barra
          superior fica só com menu, logo e conta, sem duplicar. -->
     <div class="auth-area">
+      <button type="button" class="bell-btn" id="notificacoes-btn" hidden aria-label="Abrir notificações">🔔<span class="bell-btn__badge" id="notificacoes-badge" hidden></span></button>
       <button type="button" class="user-chip" id="user-chip" hidden aria-label="Abrir meu perfil"></button>
       <button type="button" class="btn btn--amber btn--small" id="auth-top">Entrar</button>
     </div>
@@ -97,6 +98,8 @@
       <button type="button" class="drawer__item" data-drawer-route="stats"><span aria-hidden="true">📊</span> Estatísticas</button>
       <button type="button" class="drawer__item" data-drawer-route="profile"><span aria-hidden="true">◉</span> Perfil</button>
       <button type="button" class="drawer__item" data-drawer-route="friends"><span aria-hidden="true">👥</span> Amigos <span class="drawer__badge" id="drawer-friends-badge" hidden></span></button>
+      <button type="button" class="drawer__item" data-drawer-route="calendar"><span aria-hidden="true">📅</span> Calendário de estreias</button>
+      <button type="button" class="drawer__item" data-drawer-route="notifications"><span aria-hidden="true">🔔</span> Notificações <span class="drawer__badge" id="drawer-notifications-badge" hidden></span></button>
       <p class="drawer__section">Conta</p>
       <button type="button" class="drawer__item" data-drawer-route="auth" id="drawer-auth"><span aria-hidden="true">→</span> <span id="drawer-auth-label">Entrar</span></button>
     </nav>
@@ -149,6 +152,7 @@
         <h2 class="section__title" id="minha-lista-title">Minha lista</h2>
         <p class="section__season" id="minha-lista-count"></p>
         <button type="button" class="btn btn--ghost btn--small" id="minha-lista-estatisticas">📊 Estatísticas</button>
+        <button type="button" class="btn btn--amber btn--small" id="roleta-btn">🎲 Roleta do Quero ver</button>
       </div>
       <div class="list-filters" id="list-type-filters" role="group" aria-label="Filtrar por tipo">
         <button type="button" class="list-filter is-active" data-type-filter="all" aria-pressed="true">Tudo</button>
@@ -162,6 +166,19 @@
         <button type="button" class="list-filter" data-status-filter="want" aria-pressed="false">Quero ver</button>
         <button type="button" class="list-filter" data-status-filter="completed" aria-pressed="false">Já assisti</button>
         <button type="button" class="list-filter" data-status-filter="dropped" aria-pressed="false">Dropado</button>
+      </div>
+      <div class="list-filters list-filters--selects">
+        <label class="season-nav__field"><span>Nota mínima</span>
+          <select id="list-rating-filter" class="list-select">
+            <option value="0">Qualquer nota</option>
+            <option value="7">7 ou mais</option>
+            <option value="8">8 ou mais</option>
+            <option value="9">9 ou mais</option>
+            <option value="10">Só nota 10</option>
+            <option value="-1">Sem nota</option>
+          </select></label>
+        <label class="season-nav__field"><span>Gênero</span>
+          <select id="list-genre-filter" class="list-select"><option value="all">Todos os gêneros</option></select></label>
       </div>
       <div class="state" id="minha-lista-state"></div>
       <ul class="grid" id="minha-lista-grid"></ul>
@@ -180,7 +197,8 @@
       <div class="section__head">
         <h2 class="section__title" id="perfil-title">Meu perfil</h2>
       </div>
-      <div class="profile-card">
+      <div class="profile-card" id="perfil-card">
+        <div class="profile-banner" id="perfil-banner" aria-hidden="true"></div>
         <div class="profile-head">
           <div class="profile-avatar" id="perfil-avatar" aria-hidden="true">✦</div>
           <div class="profile-head__info">
@@ -190,17 +208,24 @@
             <p class="profile-head__member" id="perfil-membro-desde" hidden></p>
           </div>
         </div>
-        <p class="profile-bio" id="perfil-bio" hidden></p>
         <div id="perfil-social"></div>
-
-        <p class="profile-stats" id="perfil-stats"></p>
+        <div class="profile-bio-box" id="perfil-bio-box">
+          <label class="field" id="perfil-bio-field">
+            <span>Bio</span>
+            <textarea id="perfil-bio-input" rows="2" maxlength="160"
+                      placeholder="Escreva do seu jeito… ex.: fã de Monster e de maratonas de madrugada ✦"
+                      aria-describedby="perfil-bio-hint"></textarea>
+            <span class="field__hint" id="perfil-bio-hint">Até 160 caracteres. Aparece no seu perfil público, para todo mundo.</span>
+          </label>
+          <button type="button" class="btn btn--cyan btn--small" id="perfil-bio-salvar">Salvar bio</button>
+        </div>
         <div id="perfil-favoritos"></div>
+        <div id="perfil-resenhas"></div>
         <div id="perfil-conquistas"></div>
         <div id="perfil-recentes"></div>
         <div id="perfil-avaliacoes"></div>
         <div id="perfil-generos"></div>
         <button type="button" class="btn btn--cyan profile-stats-btn" id="perfil-estatisticas">📊 Ver minhas estatísticas</button>
-        <button type="button" class="btn btn--ghost profile-stats-btn" id="perfil-amigos">👥 Meus amigos</button>
 
         <form id="perfil-form" novalidate>
           <div class="field">
@@ -212,6 +237,27 @@
             </div>
             <p class="field__hint">JPG, PNG ou outra imagem. A foto é recortada em quadrado e comprimida no seu aparelho antes de salvar.</p>
           </div>
+          <div class="field">
+            <span>Capa do perfil</span>
+            <div class="profile-photo-row">
+              <label class="btn btn--ghost btn--small profile-photo-btn" for="perfil-capa-input">Escolher capa</label>
+              <input id="perfil-capa-input" type="file" accept="image/*" class="visually-hidden">
+              <button type="button" class="btn btn--ghost btn--small" id="perfil-capa-remover" hidden>Remover capa</button>
+            </div>
+            <p class="field__hint" id="perfil-capa-hint">Imagem larga de fundo do seu perfil, comprimida no aparelho. Sem capa, fica o fundo espacial padrão.</p>
+          </div>
+          <label class="field">
+            <span>Tema de cor do perfil</span>
+            <select id="perfil-tema" class="list-select">
+              <option value="violeta">💜 Violeta espacial (padrão)</option>
+              <option value="dourado">⭐ Dourado</option>
+              <option value="ciano">🩵 Ciano</option>
+              <option value="rosa">🩷 Rosa</option>
+              <option value="verde">💚 Verde</option>
+              <option value="vermelho">❤️ Vermelho</option>
+            </select>
+            <span class="field__hint">A cor de destaque do seu perfil, para combinar com a capa.</span>
+          </label>
           <label class="field">
             <span>Nome de exibição</span>
             <input id="perfil-display-name" type="text" maxlength="50" autocomplete="name"
@@ -223,17 +269,10 @@
                    placeholder="ex.: sizau" aria-describedby="perfil-username-hint">
             <span class="field__hint" id="perfil-username-hint">De 3 a 30 caracteres: letras, números, ponto, hífen ou _. Precisa ser único.</span>
           </label>
-          <label class="field" id="perfil-bio-field">
-            <span>Bio</span>
-            <textarea id="perfil-bio-input" rows="2" maxlength="160"
-                      placeholder="Um textinho sobre você… ex.: fã de Monster e de maratonas de madrugada ✦"
-                      aria-describedby="perfil-bio-hint"></textarea>
-            <span class="field__hint" id="perfil-bio-hint">Até 160 caracteres. Aparece no seu perfil público, para todo mundo.</span>
-          </label>
           <label class="field">
             <span>Quem pode ver minha lista</span>
             <select id="perfil-visibilidade" class="list-select">
-              <option value="friends">Só amigos — quem você aceitou como amigo (padrão)</option>
+              <option value="friends">Só amigos — quem te segue e você segue de volta (padrão)</option>
               <option value="public">Pública — qualquer pessoa pode ver</option>
               <option value="private">Só eu — ninguém mais vê</option>
             </select>
@@ -253,6 +292,25 @@
           <p class="auth-message" id="perfil-message" role="alert" hidden></p>
           <button type="submit" class="btn btn--amber auth-submit" id="perfil-salvar">Salvar alterações</button>
         </form>
+        <div class="profile-box" id="perfil-backup">
+          <h3 class="profile-box__title">💾 Backup dos meus dados</h3>
+          <p class="profile-box__note">Baixe uma cópia da sua lista e do seu perfil. Guarde o arquivo num lugar seguro: ele é a sua cópia se algo acontecer com a conta.</p>
+          <div class="profile-box__actions">
+            <button type="button" class="btn btn--cyan btn--small" id="backup-json">Baixar backup (JSON)</button>
+            <button type="button" class="btn btn--ghost btn--small" id="backup-csv">Baixar lista (CSV)</button>
+          </div>
+        </div>
+        <div id="perfil-denuncias"></div>
+        <div class="profile-box profile-box--danger" id="perfil-excluir">
+          <h3 class="profile-box__title">🗑️ Excluir minha conta</h3>
+          <p class="profile-box__note">Apaga para sempre seu perfil, lista, comentários, favoritos, seguidores/amigos e pontos do Crossover. Não dá para desfazer. Para confirmar, digite sua senha e a palavra EXCLUIR.</p>
+          <label class="field"><span>Sua senha</span>
+            <input id="excluir-senha" type="password" autocomplete="current-password" placeholder="Sua senha atual"></label>
+          <label class="field"><span>Digite EXCLUIR</span>
+            <input id="excluir-confirmacao" type="text" autocomplete="off" placeholder="EXCLUIR"></label>
+          <p class="auth-message" id="excluir-message" role="alert" hidden></p>
+          <button type="button" class="btn btn--danger btn--small" id="excluir-conta-btn">Excluir minha conta para sempre</button>
+        </div>
       </div>
       <button type="button" class="btn btn--ghost search__back" id="perfil-voltar">← Voltar para a página inicial</button>
     </section>
@@ -279,8 +337,28 @@
         <div id="amigos-pedidos"></div>
         <div id="amigos-lista"></div>
         <div id="amigos-enviados"></div>
+        <div id="amigos-bloqueados"></div>
       </div>
       <button type="button" class="btn btn--ghost search__back" id="amigos-voltar">← Voltar</button>
+    </section>
+
+    <section class="section" id="calendario" hidden aria-labelledby="calendario-title">
+      <button type="button" class="btn btn--ghost detail__back" id="calendario-voltar">← Voltar</button>
+      <div class="section__head">
+        <h2 class="section__title" id="calendario-title">📅 Calendário de estreias</h2>
+        <p class="section__season">dos títulos em Quero ver e Assistindo</p>
+      </div>
+      <div id="calendario-conteudo"></div>
+    </section>
+
+    <!-- Notificações (#/notificacoes): sino dentro do app -->
+    <section class="section" id="notificacoes" hidden aria-labelledby="notificacoes-title">
+      <button type="button" class="btn btn--ghost detail__back" id="notificacoes-voltar">← Voltar</button>
+      <div class="section__head">
+        <h2 class="section__title" id="notificacoes-title">🔔 Notificações</h2>
+        <button type="button" class="btn btn--ghost btn--small" id="notificacoes-lidas">Marcar todas como lidas</button>
+      </div>
+      <div id="notificacoes-conteudo"></div>
     </section>
 
     <!-- Perfil público de outra pessoa (#/perfil/@username) -->
@@ -368,18 +446,18 @@
       </div>
 
       <div class="season-nav season-nav--filters" id="temporada-anime-filtros" aria-label="Filtrar e ordenar a temporada">
-        <label class="season-nav__field">
-          <span>Formato</span>
-          <select id="temporada-formato" class="list-select">
-            <option value="all">Todos os formatos</option>
-            <option value="TV">TV</option>
-            <option value="movie">Filme</option>
-            <option value="OVA">OVA</option>
-            <option value="ONA">ONA</option>
-            <option value="special">Especial</option>
-            <option value="music">Música</option>
-          </select>
-        </label>
+        <fieldset class="season-nav__field season-formats">
+          <legend>Formatos (pode marcar vários)</legend>
+          <div class="format-chips" id="temporada-formatos" role="group" aria-label="Filtrar por formatos, vários ao mesmo tempo">
+            <button type="button" class="format-chip" data-format="TV" aria-pressed="false">TV</button>
+            <button type="button" class="format-chip" data-format="movie" aria-pressed="false">Filme</button>
+            <button type="button" class="format-chip" data-format="OVA" aria-pressed="false">OVA</button>
+            <button type="button" class="format-chip" data-format="ONA" aria-pressed="false">ONA</button>
+            <button type="button" class="format-chip" data-format="special" aria-pressed="false">Especial</button>
+            <button type="button" class="format-chip" data-format="music" aria-pressed="false">Música</button>
+          </div>
+          <span class="field__hint">Nenhum marcado = todos os formatos.</span>
+        </fieldset>
         <label class="season-nav__field">
           <span>Gênero</span>
           <select id="temporada-genero" class="list-select"></select>
@@ -462,6 +540,15 @@
 
     <!-- Ranking de tempo assistido (v22, item 57): top 5 de quem
          escolheu aparecer, visível em todas as abas da home. -->
+    <section class="section" id="pra-voce" hidden aria-labelledby="pra-voce-title">
+      <div class="section__head">
+        <h2 class="section__title" id="pra-voce-title">✨ Pra você</h2>
+        <p class="section__season" id="pra-voce-note">pelos gêneros que você mais assiste e suas notas altas</p>
+      </div>
+      <div class="state" id="pra-voce-state"></div>
+      <ul class="grid" id="pra-voce-grid"></ul>
+    </section>
+
     <section class="section" id="ranking" hidden aria-labelledby="ranking-title">
       <div class="section__head">
         <h2 class="section__title" id="ranking-title">🏆 Ranking ANIMSTAR</h2>
@@ -708,8 +795,19 @@
     </div>
   </div>
 
+
+  <!-- Lista de pessoas (v26, item 91): seguindo/seguidores clicáveis -->
+  <div class="modal-backdrop" id="people-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="people-title">
+      <button type="button" class="modal__close" id="people-close" aria-label="Fechar lista de pessoas">×</button>
+      <p class="modal__eyebrow">👥 Pessoas</p>
+      <h2 class="modal__title" id="people-title">Seguindo</h2>
+      <div id="people-content" aria-live="polite"></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=25"></script>
+  <script src="app.js?v=26"></script>
 </body>
 </html>
