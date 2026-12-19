@@ -1,6 +1,6 @@
-/* Service worker do ANIMSTAR (v29 — bio no perfil, instalar
- * visível, histórico de busca, favoritos em escadinha e
- * medalhas em destaque).
+/* Service worker do ANIMSTAR (3.0 — cadeia de temporadas sem
+ * especial/filme/OVA no meio e botão da roleta abrindo o
+ * título sorteado).
  *
  * Guarda SÓ a casca do site (página, CSS, JS, ícones e imagens
  * do fundo) para o app abrir rápido e funcionar como aplicativo.
@@ -14,12 +14,12 @@
  * uma versão nova do site, troque o número em CACHE_NAME. */
 "use strict";
 
-const CACHE_NAME = "animstar-v29";
+const CACHE_NAME = "animstar-3.0";
 const SHELL = [
   "./",
   "index.html",
-  "styles.css?v=29",
-  "app.js?v=29",
+  "styles.css?v=3.0",
+  "app.js?v=3.0",
   "manifest.webmanifest",
   "icons/icon-192.png",
   "icons/icon-512.png",

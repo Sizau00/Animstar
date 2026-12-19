@@ -5341,7 +5341,16 @@ function enrichSnapshotFromTmdb(snapshot, detail) {
    inversos batem. Outros papéis (side_story, spinoff etc.) viram
    a fileira discreta de "Relacionados". Adaptação (mangá/novel)
    e música ficam de fora. Franquia que a Kitsu não ligou
-   simplesmente não mostra botões — nada de ligação inventada. */
+   simplesmente não mostra botões — nada de ligação inventada.
+
+   3.0 (item 131, TODOS os animes): anterior/próxima seguem só
+   as temporadas PRINCIPAIS (TV/ONA). Especial, filme ou OVA no
+   meio do caminho (ex.: o especial de Nanatsu no Taizai entre a
+   2ª e a 3ª temporada) não quebra a cadeia: a busca atravessa
+   esses títulos seguindo o mesmo papel (prequel/sequel) até a
+   temporada principal vizinha, então dá para navegar da 1ª até
+   a última e voltar. O especial/filme/OVA continua aparecendo
+   em "Relacionados", com o formato no rótulo. */
 const RELATION_ROLE_PT = {
   prequel: "Temporada anterior",
   sequel: "Próxima temporada",
@@ -5353,11 +5362,31 @@ const RELATION_ROLE_PT = {
   parent_story: "História principal",
   other: "Relacionado",
 };
+// Formatos que NÃO são temporada principal: ficam em
+// Relacionados e a cadeia de temporadas atravessa por eles.
+const NON_MAIN_SEASON_SUBTYPES = new Set(["special", "movie", "OVA", "music"]);
+function isMainSeasonEntry(entry) {
+  // Subtype desconhecido (fonte não informou) conta como
+  // principal: sem prova de que é especial, não some da cadeia.
+  return !NON_MAIN_SEASON_SUBTYPES.has(entry?.snapshot?.subtype);
+}
+function relatedRoleLabel(entry) {
+  if ((entry.role === "prequel" || entry.role === "sequel")
+      && !isMainSeasonEntry(entry)) {
+    // Especial/filme/OVA vizinho: o rótulo diz o formato, para
+    // não parecer que ele é a temporada anterior/próxima.
+    return FORMAT_LABELS[entry.snapshot.subtype] || "Relacionado";
+  }
+  return RELATION_ROLE_PT[entry.role] || "Relacionado";
+}
 const relationsCache = new Map(); // kitsu id → { previous, next, related }
+const relationEntriesCache = new Map(); // kitsu id → entradas cruas
 
-async function fetchAnimeRelations(externalId) {
+async function fetchAnimeRelationEntries(externalId) {
   const cacheKey = String(externalId);
-  if (relationsCache.has(cacheKey)) return relationsCache.get(cacheKey);
+  if (relationEntriesCache.has(cacheKey)) {
+    return relationEntriesCache.get(cacheKey);
+  }
   const params = new URLSearchParams({
     include: "destination",
     "page[limit]": "20",
@@ -5378,37 +5407,92 @@ async function fetchAnimeRelations(externalId) {
       (json.included || []).filter((i) => i.type === "anime").map((i) => [String(i.id), i])
     );
     const entries = [];
+    const seen = new Set();
     (json.data || []).forEach((rel) => {
       const role = rel.attributes?.role;
       const dest = rel.relationships?.destination?.data;
       if (!role || !dest || dest.type !== "anime") return;
       const entry = included.get(String(dest.id));
       if (!entry) return;
+      const dedupeKey = `${role}:${dest.id}`;
+      if (seen.has(dedupeKey)) return;
+      seen.add(dedupeKey);
       const attrs = entry.attributes || {};
-      if (attrs.subtype === "music") return; // abertura/encerramento não é temporada
       entries.push({
         role,
         startDate: attrs.startDate || "",
         snapshot: entrySnapshot(entry, MEDIA_TYPES.anime),
       });
     });
-    const byDate = (a, b) => a.startDate.localeCompare(b.startDate);
-    const prequels = entries.filter((e) => e.role === "prequel").sort(byDate);
-    const sequels = entries.filter((e) => e.role === "sequel").sort(byDate);
-    // Anterior = prequel mais recente; próxima = sequel mais cedo.
-    const previous = prequels.length ? prequels[prequels.length - 1] : null;
-    const next = sequels.length ? sequels[0] : null;
-    const chosen = new Set([previous, next].filter(Boolean).map((e) => e.snapshot.externalId));
-    const related = entries
-      .filter((e) => RELATION_ROLE_PT[e.role] && !chosen.has(e.snapshot.externalId))
-      .sort(byDate)
-      .slice(0, 8);
-    const relations = { previous, next, related };
-    relationsCache.set(cacheKey, relations);
-    return relations;
+    relationEntriesCache.set(cacheKey, entries);
+    return entries;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/* Temporada principal vizinha numa direção: segue prequel
+   (anterior) ou sequel (próxima) atravessando especial, filme,
+   OVA e música, até achar uma temporada principal (TV/ONA).
+   Proteção contra ciclo e contra franquia gigante: no máximo
+   24 títulos atravessados. Falha de rede num elo só encerra
+   aquele ramo — os outros candidatos continuam. */
+async function resolveMainSeasonNeighbor(startId, direction, directEntries) {
+  const role = direction === "previous" ? "prequel" : "sequel";
+  const visited = new Set([String(startId)]);
+  const queue = directEntries.filter((e) => e.role === role);
+  const dateKey = (e) => e.startDate
+    || (direction === "next" ? "9999-12-31" : "");
+  let hops = 0;
+  while (queue.length && hops < 24) {
+    // Anterior: o vizinho mais recente primeiro. Próxima: o
+    // mais cedo primeiro. É a ordem cronológica da franquia.
+    queue.sort((a, b) => direction === "previous"
+      ? dateKey(b).localeCompare(dateKey(a))
+      : dateKey(a).localeCompare(dateKey(b)));
+    const entry = queue.shift();
+    const id = String(entry.snapshot.externalId);
+    if (visited.has(id)) continue;
+    visited.add(id);
+    hops += 1;
+    if (isMainSeasonEntry(entry)) return entry;
+    const nextEntries = await fetchAnimeRelationEntries(id).catch(() => []);
+    nextEntries.forEach((e) => {
+      if (e.role === role && !visited.has(String(e.snapshot.externalId))) {
+        queue.push(e);
+      }
+    });
+  }
+  return null;
+}
+
+async function fetchAnimeRelations(externalId) {
+  const cacheKey = String(externalId);
+  if (relationsCache.has(cacheKey)) return relationsCache.get(cacheKey);
+  const entries = await fetchAnimeRelationEntries(externalId);
+  const [previous, next] = await Promise.all([
+    resolveMainSeasonNeighbor(externalId, "previous", entries),
+    resolveMainSeasonNeighbor(externalId, "next", entries),
+  ]);
+  const chosen = new Set(
+    [previous, next].filter(Boolean).map((e) => String(e.snapshot.externalId)));
+  const byDate = (a, b) => a.startDate.localeCompare(b.startDate);
+  const relatedSeen = new Set();
+  const related = entries
+    .filter((e) => RELATION_ROLE_PT[e.role]
+      && e.snapshot.subtype !== "music" // abertura/encerramento não entra
+      && !chosen.has(String(e.snapshot.externalId)))
+    .sort(byDate)
+    .filter((e) => {
+      const id = String(e.snapshot.externalId);
+      if (relatedSeen.has(id)) return false;
+      relatedSeen.add(id);
+      return true;
+    })
+    .slice(0, 8);
+  const relations = { previous, next, related };
+  relationsCache.set(cacheKey, relations);
+  return relations;
 }
 
 function seasonNavButton(entry, direction) {
@@ -5462,7 +5546,7 @@ function relatedCard(entry) {
   button.className = "detail__related-card";
   button.setAttribute(
     "aria-label",
-    `Ver detalhes de ${snapshot.title} (${RELATION_ROLE_PT[entry.role] || "Relacionado"})`
+    `Ver detalhes de ${snapshot.title} (${relatedRoleLabel(entry)})`
   );
   const thumb = document.createElement("span");
   thumb.className = "detail__related-thumb";
@@ -5473,7 +5557,7 @@ function relatedCard(entry) {
   }));
   const role = document.createElement("span");
   role.className = "detail__related-role";
-  role.textContent = RELATION_ROLE_PT[entry.role] || "Relacionado";
+  role.textContent = relatedRoleLabel(entry);
   const title = document.createElement("span");
   title.className = "detail__related-title";
   title.textContent = snapshot.title;
@@ -7727,7 +7811,14 @@ function openRoulette() {
     open.type = "button"; open.className = "btn btn--amber btn--small";
     open.textContent = "Ver este título";
     open.addEventListener("click", () => {
-      closeSurprise();
+      // 3.0 (item 132): NÃO chamar closeSurprise() aqui. Fechar o
+      // modal consome o passo dele no histórico com history.back()
+      // e esse voltar cancelava a navegação logo em seguida — o
+      // botão parecia não levar a lugar nenhum. Quem fecha a
+      // janelinha é o navigateTo (dentro do openDetail), que
+      // herda o passo do modal e abre a página do título.
+      clearInterval(rouletteTimer);
+      surpriseToken += 1;
       openDetail(snapshotFromListItem(picked), mediaType);
     });
     const again = document.createElement("button");
@@ -11724,7 +11815,7 @@ const HELP_CONTENT = {
       ["Na minha lista",
         "Aqui você adiciona o título e muda pasta, progresso (episódio do anime; temporada + episódio da série; já assisti do filme), nota e datas de início/fim — tudo sincronizado com a Minha lista. Ao marcar como assistido, escolha “Assisti agora” (conta no Hoje) ou “Já assisti faz tempo” (não conta hoje; datas opcionais)."],
       ["Temporada anterior e próxima",
-        "Se o anime tiver outras temporadas, os botões “Temporada anterior” e “Próxima temporada” levam direto para a página delas, sem precisar pesquisar. Cada temporada é um item próprio na sua lista. Filmes, OVAs e histórias paralelas aparecem em “Relacionados”."],
+        "Se o anime tiver outras temporadas, os botões “Temporada anterior” e “Próxima temporada” levam direto para a página delas, sem precisar pesquisar — dá para ir da primeira até a última e voltar. Cada temporada é um item próprio na sua lista. Especiais, filmes, OVAs e histórias paralelas não entram nessa cadeia: eles aparecem em “Relacionados”."],
       ["Comentários e spoiler",
         "Quem está logado pode comentar, dar like (tocar de novo tira o like) e responder comentários — a resposta fica embaixo da original. Se tiver spoiler, marque a caixinha: aparece borrado e só revela quando a pessoa toca. O emoji ao lado do nome é o nível da pessoa. Tocando no nome, você abre o perfil público dela."],
       ["Voltar",
