@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=22">
+  <link rel="stylesheet" href="styles.css?v=23">
 </head>
 <body data-media-type="anime">
   <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
@@ -90,6 +90,8 @@
       <button type="button" class="drawer__item" data-drawer-route="movie"><span aria-hidden="true">🎬</span> Filmes</button>
       <button type="button" class="drawer__item" data-drawer-route="season"><span aria-hidden="true">☾</span> Temporada</button>
       <button type="button" class="drawer__item" data-drawer-route="genres"><span aria-hidden="true">☰</span> Gêneros</button>
+      <button type="button" class="drawer__item" data-drawer-route="crossover"><span aria-hidden="true">🎮</span> Crossover</button>
+      <button type="button" class="drawer__item" data-drawer-route="hall"><span aria-hidden="true">⭐</span> Calçada da Fama</button>
       <p class="drawer__section">Minha constelação</p>
       <button type="button" class="drawer__item" data-drawer-route="list"><span aria-hidden="true">★</span> Minha lista</button>
       <button type="button" class="drawer__item" data-drawer-route="stats"><span aria-hidden="true">📊</span> Estatísticas</button>
@@ -188,6 +190,8 @@
             <p class="profile-head__member" id="perfil-membro-desde" hidden></p>
           </div>
         </div>
+        <p class="profile-bio" id="perfil-bio" hidden></p>
+        <div id="perfil-social"></div>
 
         <p class="profile-stats" id="perfil-stats"></p>
         <div id="perfil-favoritos"></div>
@@ -218,6 +222,13 @@
             <input id="perfil-username" type="text" maxlength="30" autocomplete="username"
                    placeholder="ex.: sizau" aria-describedby="perfil-username-hint">
             <span class="field__hint" id="perfil-username-hint">De 3 a 30 caracteres: letras, números, ponto, hífen ou _. Precisa ser único.</span>
+          </label>
+          <label class="field" id="perfil-bio-field">
+            <span>Bio</span>
+            <textarea id="perfil-bio-input" rows="2" maxlength="160"
+                      placeholder="Um textinho sobre você… ex.: fã de Monster e de maratonas de madrugada ✦"
+                      aria-describedby="perfil-bio-hint"></textarea>
+            <span class="field__hint" id="perfil-bio-hint">Até 160 caracteres. Aparece no seu perfil público, para todo mundo.</span>
           </label>
           <label class="field">
             <span>Quem pode ver minha lista</span>
@@ -421,6 +432,32 @@
       <div class="state" id="catalogo-state"></div>
       <ul class="grid" id="catalogo-grid"></ul>
       <button type="button" class="btn btn--ghost search__back" id="catalogo-carregar-mais" hidden>Carregar mais</button>
+    </section>
+
+    <!-- Crossover (v23, item 62): joguinho da corrente de atores.
+         Partida e chegada são atores; a pessoa escolhe um título
+         do ator atual, depois um ator do elenco, até fechar a
+         corrente no ator de chegada, no menor caminho. -->
+    <section class="section" id="crossover" hidden aria-labelledby="crossover-title">
+      <button type="button" class="btn btn--ghost detail__back" id="crossover-voltar">← Voltar</button>
+      <div class="section__head">
+        <h2 class="section__title" id="crossover-title">🎮 Crossover</h2>
+        <p class="section__season">a corrente de atores</p>
+      </div>
+      <div id="crossover-conteudo" aria-live="polite"></div>
+    </section>
+
+    <!-- Calçada da Fama (v23, item 63): recordistas por tipo,
+         tapete vermelho e holofotes. Só quem ligou "Aparecer
+         no ranking" entra, igual ao top 5. -->
+    <section class="section" id="calcada" hidden aria-labelledby="calcada-title">
+      <button type="button" class="btn btn--ghost detail__back" id="calcada-voltar">← Voltar</button>
+      <div class="hall-hero">
+        <p class="hall-hero__star" aria-hidden="true">★</p>
+        <h2 class="hall-hero__title" id="calcada-title">Calçada da Fama</h2>
+        <p class="hall-hero__sub">Os recordistas do ANIMSTAR</p>
+      </div>
+      <div id="calcada-conteudo" aria-live="polite"></div>
     </section>
 
     <!-- Ranking de tempo assistido (v22, item 57): top 5 de quem
@@ -673,6 +710,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=22"></script>
+  <script src="app.js?v=23"></script>
 </body>
 </html>

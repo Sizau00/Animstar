@@ -1169,14 +1169,14 @@ function itemWatchMinutes(item) {
 function isMissingColumnError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST204" || error?.code === "42703" ||
-    /episode_duration_minutes|season_counts|genres|age_rating|list_visibility|parent_id|watched_episodes|show_in_ranking/.test(message) && /column|schema cache/i.test(message);
+    /episode_duration_minutes|season_counts|genres|age_rating|list_visibility|parent_id|watched_episodes|show_in_ranking|bio/.test(message) && /column|schema cache/i.test(message);
 }
 
 function isMissingTableError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST205" || error?.code === "42P01" ||
     error?.code === "PGRST202" ||
-    (error?.status === 404 && /comments|comment_likes|watch_activity|friendships|profile_favorites|set_profile_favorite|move_profile_favorite|watch_time_ranking|relation|table|schema cache/i.test(message));
+    (error?.status === 404 && /comments|comment_likes|watch_activity|friendships|profile_favorites|set_profile_favorite|move_profile_favorite|watch_time_ranking|follows|crossover_scores|hall_of_fame|my_ranking_position|profile_social_counts|record_crossover_result|my_crossover_record|relation|table|schema cache/i.test(message));
 }
 
 /* Garante duração (e, p/ série, episódios por temporada) dos
@@ -2208,6 +2208,18 @@ function renderProfile() {
     normalizeListVisibility(myProfile?.list_visibility);
   document.getElementById("perfil-ranking").checked =
     myProfile?.show_in_ranking === true;
+  const bioReady = Boolean(myProfile && "bio" in myProfile);
+  const bioText = bioReady ? String(myProfile.bio || "").trim() : "";
+  const bioEl = document.getElementById("perfil-bio");
+  bioEl.textContent = bioText;
+  bioEl.hidden = !bioText;
+  const bioInput = document.getElementById("perfil-bio-input");
+  bioInput.value = bioText;
+  bioInput.disabled = !bioReady;
+  document.getElementById("perfil-bio-hint").textContent = bioReady
+    ? "Até 160 caracteres. Aparece no seu perfil público, para todo mundo."
+    : "A bio liga depois da atualização do banco (SQL v11).";
+  renderOwnSocialCounters();
   if (hasNeutralUsername()) {
     setProfileMessage(
       "✦ Sua conta nasceu com um nome temporário para proteger seu e-mail. "
@@ -2405,6 +2417,13 @@ async function handleProfileSubmit(event) {
   if (rankingColumnReady) {
     patch.show_in_ranking = document.getElementById("perfil-ranking").checked;
   }
+  const bio = document.getElementById("perfil-bio-input").value.trim();
+  if (bio.length > 160) {
+    setProfileMessage("A bio pode ter no máximo 160 caracteres.");
+    return;
+  }
+  const bioColumnReady = Boolean(myProfile && "bio" in myProfile);
+  if (bioColumnReady) patch.bio = bio || null;
   save.disabled = true;
   save.textContent = "Salvando…";
   setProfileMessage(null);
@@ -2427,9 +2446,9 @@ async function handleProfileSubmit(event) {
     updateAuthUI();
     renderProfile();
     rankingLoaded = false; // opt-in pode ter mudado: recarrega na home
-    setProfileMessage(visibilityColumnReady && rankingColumnReady
+    setProfileMessage(visibilityColumnReady && rankingColumnReady && bioColumnReady
       ? "Perfil salvo! ✦"
-      : "Perfil salvo! ✦ A privacidade da lista e o ranking ligam depois das atualizações do banco (SQL v7 e v10).", true);
+      : "Perfil salvo! ✦ Privacidade da lista, ranking e bio ligam depois das atualizações do banco (SQL v7, v10 e v11).", true);
     showToast("✦ Perfil atualizado.");
   } catch (error) {
     console.error("ANIMSTAR: falha ao salvar perfil", error);
@@ -2533,7 +2552,10 @@ async function onSignedIn(welcomeMessage) {
   await loadMyProfile().catch(() => {});
   await loadMyItems().catch(() => {});
   await loadFriendships(true).catch(() => {});
+  rankingLoaded = false; // colocação própria depende de quem logou
+  mySocialCounts = null;
   refreshCardButtons();
+  if (currentView === "home") loadRanking();
   if (detailState) {
     renderDetailListArea();
     renderDetailSeasons();
@@ -2641,6 +2663,9 @@ async function signOut() {
   friendships = [];
   friendshipsLoaded = false;
   friendsSearchResults = null;
+  rankingLoaded = false;
+  mySocialCounts = null;
+  crossoverRecord = null;
   updateFriendsBadge();
   updateAuthUI();
   refreshCardButtons();
@@ -3239,6 +3264,8 @@ function hideAllViews() {
   document.getElementById("amigos").hidden = true;
   document.getElementById("perfil-publico").hidden = true;
   document.getElementById("ranking").hidden = true;
+  document.getElementById("crossover").hidden = true;
+  document.getElementById("calcada").hidden = true;
 }
 
 /* ---------- Minha lista: tela, filtros e edição ---------- */
@@ -5786,9 +5813,9 @@ function formatCommentDate(value) {
 }
 
 /* Leitura pública: usa a sessão se houver, senão só a chave pública. */
-function publicRestFetch(path) {
-  if (currentUser()) return restFetch(path);
-  return supabaseFetch(path);
+function publicRestFetch(path, options = {}) {
+  if (currentUser()) return restFetch(path, options);
+  return supabaseFetch(path, options);
 }
 
 async function fetchCommentAuthors(userIds) {
@@ -7051,7 +7078,7 @@ function updateDrawerActive() {
   const activeByView = {
     list: "list", stats: "stats", profile: "profile",
     season: "season", genres: "genres", friends: "friends",
-    publicProfile: "friends",
+    publicProfile: "friends", crossover: "crossover", hall: "hall",
   };
   if (currentView === "catalog") {
     // Catálogo completo ou por gênero: destaca o tipo dele.
@@ -7135,6 +7162,10 @@ function setupDrawer() {
         } else navigateTo({ name: "profile" });
       } else if (route === "friends") {
         navigateTo({ name: "friends" });
+      } else if (route === "crossover") {
+        navigateTo({ name: "crossover" });
+      } else if (route === "hall") {
+        navigateTo({ name: "hall" });
       } else if (route === "auth") {
         if (currentUser()) {
           closeDrawer();
@@ -7679,6 +7710,23 @@ function parseRoute(hash) {
   }
   if (head === "perfil") return { name: "profile" };
   if (head === "estatisticas") return { name: "stats" };
+  if (head === "crossover") {
+    const de = Number(query.get("de"));
+    const para = Number(query.get("para"));
+    const par = Number(query.get("par"));
+    const desafio = Number(query.get("desafio"));
+    return {
+      name: "crossover",
+      fromId: Number.isInteger(de) && de > 0 ? de : null,
+      toId: Number.isInteger(para) && para > 0 ? para : null,
+      pairNumber: Number.isInteger(par) && par > 0 ? par : null,
+      challengeScore: query.has("desafio") && Number.isInteger(desafio)
+        && desafio >= 0 && desafio <= 1000 ? desafio : null,
+    };
+  }
+  if (head === "calcada-da-fama" || head === "calcada") {
+    return { name: "hall" };
+  }
   if (head === "anime" && arg) return { name: "detail", mediaType: "anime", externalId: arg };
   if (head === "serie" && arg) return { name: "detail", mediaType: "series", externalId: arg };
   if (head === "filme" && arg) return { name: "detail", mediaType: "movie", externalId: arg };
@@ -7747,6 +7795,19 @@ function routeHash(route) {
       return `#/perfil/@${encodeURIComponent(route.username || "")}`;
     case "stats":
       return "#/estatisticas";
+    case "crossover": {
+      const params = new URLSearchParams();
+      if (route.fromId) params.set("de", String(route.fromId));
+      if (route.toId) params.set("para", String(route.toId));
+      if (route.pairNumber) params.set("par", String(route.pairNumber));
+      if (route.challengeScore !== null && route.challengeScore !== undefined) {
+        params.set("desafio", String(route.challengeScore));
+      }
+      const qs = params.toString();
+      return `#/crossover${qs ? `?${qs}` : ""}`;
+    }
+    case "hall":
+      return "#/calcada-da-fama";
     case "detail": {
       const prefix = { anime: "anime", series: "serie", movie: "filme" }[route.mediaType] || "anime";
       return `#/${prefix}/${encodeURIComponent(route.externalId)}`;
@@ -7879,6 +7940,12 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
     case "stats":
       showStatsView({ scroll });
       break;
+    case "crossover":
+      showCrossoverView(route, { scroll });
+      break;
+    case "hall":
+      showHallView({ scroll });
+      break;
     case "detail": {
       const mediaType = MEDIA_TYPES[route.mediaType] || MEDIA_TYPES.anime;
       activeMediaType = mediaType.id;
@@ -7934,7 +8001,7 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
     // jogar a pessoa de volta para a home sem explicação.
     console.error("ANIMSTAR: falha ao abrir a tela", route.name, error);
     const sectionId = { list: "minha-lista", profile: "perfil", stats: "estatisticas",
-      friends: "amigos" }[route.name];
+      friends: "amigos", crossover: "crossover", hall: "calcada" }[route.name];
     if (sectionId) {
       hideAllViews();
       currentView = route.name;
@@ -8463,14 +8530,23 @@ function memberSinceLabelFor(profile) {
    Antes do SQL v7 a coluna list_visibility não existe: tenta
    com ela e, se o banco reclamar, repete sem — sem quebrar. */
 async function fetchProfilesQuery(query) {
-  const full = "id,username,display_name,avatar_url,created_at,list_visibility";
-  const basic = "id,username,display_name,avatar_url,created_at";
-  try {
-    return await publicRestFetch(`/rest/v1/profiles?select=${full}&${query}`);
-  } catch (error) {
-    if (!isMissingColumnError(error)) throw error;
-    return publicRestFetch(`/rest/v1/profiles?select=${basic}&${query}`);
+  // Camadas conforme as atualizações do banco já rodadas:
+  // bio (SQL v11) → list_visibility (SQL v7) → básico.
+  const tiers = [
+    "id,username,display_name,avatar_url,created_at,list_visibility,bio",
+    "id,username,display_name,avatar_url,created_at,list_visibility",
+    "id,username,display_name,avatar_url,created_at",
+  ];
+  let lastError = null;
+  for (const columns of tiers) {
+    try {
+      return await publicRestFetch(`/rest/v1/profiles?select=${columns}&${query}`);
+    } catch (error) {
+      if (!isMissingColumnError(error)) throw error;
+      lastError = error;
+    }
   }
+  throw lastError;
 }
 
 async function fetchProfilesByIds(ids) {
@@ -9389,9 +9465,11 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
     isFriend: state === "friends",
   });
 
-  const [summary, favorites, items] = await Promise.all([
+  const [summary, favorites, socialCounts, followState, items] = await Promise.all([
     fetchAchievementsSummary(profile.id),
     fetchFavorites(profile.id),
+    fetchSocialCounts(profile.id),
+    fetchFollowState(profile.id),
     visible
       ? publicRestFetch(
           `/rest/v1/user_list_items?select=*&user_id=eq.${profile.id}`
@@ -9443,6 +9521,13 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
   onlineEl.className = `person-row__online${online ? " is-online" : ""}`;
   onlineEl.textContent = online ? "● online agora" : "○ offline";
   info.append(name, usernameEl, onlineEl);
+  const bioText = String(profile.bio || "").trim();
+  if (bioText) {
+    const bioEl = document.createElement("p");
+    bioEl.className = "profile-bio";
+    bioEl.textContent = bioText;
+    info.appendChild(bioEl);
+  }
   const member = memberSinceLabelFor(profile);
   if (member) {
     const memberEl = document.createElement("p");
@@ -9456,6 +9541,9 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
   const actions = document.createElement("div");
   actions.className = "person-row__actions pp-actions";
   actions.id = "pp-actions";
+  if (state !== "self" && followState !== null) {
+    actions.appendChild(buildFollowButton(profile, followState, socialCounts));
+  }
   if (state === "self") {
     const edit = document.createElement("button");
     edit.type = "button";
@@ -9470,6 +9558,12 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
     actions.append(...buildFriendshipActions(profile).childNodes);
   }
   card.appendChild(actions);
+  if (socialCounts) {
+    const socialBox = document.createElement("div");
+    socialBox.id = "pp-social";
+    socialBox.appendChild(buildSocialCounters(socialCounts));
+    card.appendChild(socialBox);
+  }
 
   if (summary) {
     card.appendChild(buildAchievementsBox(summary));
@@ -9518,7 +9612,9 @@ const HELP_CONTENT = {
       ["🎲 Me surpreenda",
         "O botão dourado abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. Visitante sorteia por popularidade e nota."],
       ["🏆 Ranking ANIMSTAR",
-        "Na página inicial fica o top 5 em tempo assistido — mas só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém aparece sem escolher. Toque numa pessoa para abrir o perfil dela."],
+        "Na página inicial fica o top 5 em tempo assistido — mas só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém aparece sem escolher. Se você ligou, embaixo do top 5 aparece a sua colocação, mesmo fora dos cinco primeiros. Toque numa pessoa para abrir o perfil dela."],
+      ["🎮 Crossover e ⭐ Calçada da Fama",
+        "No menu ☰ ficam o joguinho Crossover — feche a corrente de um ator até outro escolhendo títulos e atores do elenco, no menor caminho — e a Calçada da Fama, com os recordistas de séries, filmes, animes e do Crossover (só quem ligou “Aparecer no ranking”)."],
       ["Voltar do celular",
         "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
     ],
@@ -9603,6 +9699,8 @@ const HELP_CONTENT = {
         "Você escolhe aqui no perfil: lista pública (qualquer pessoa), só amigos (padrão — só quem você aceitou) ou só você. Nome, foto, @, nível e medalhas aparecem no seu perfil público para todo mundo; os títulos da lista, só para quem você escolher. Seu e-mail nunca aparece."],
       ["⭐ Favoritos e 🏆 ranking",
         "Escolha 5 capas favoritas (anime, série ou filme misturados) para expor no seu perfil — toque numa vaga vazia, escolha da sua lista ou busque no catálogo, e use as setinhas para ordenar. Quem vê os favoritos segue a privacidade da sua lista. E se quiser disputar o top 5 de tempo assistido da página inicial, ligue “Aparecer no ranking” aqui no perfil: ele vem desligado e ninguém entra sem escolher."],
+      ["Bio, seguindo e seguidores",
+        "No formulário do perfil você escreve sua bio (até 160 caracteres), que aparece no seu perfil público. No topo do perfil ficam os contadores: quantas pessoas você segue, quantas te seguem e quantos comentários você fez. Seguir é uma via só, como numa rede social — e não mexe nas amizades nem libera sua lista escondida."],
       ["Amigos",
         "Na tela Amigos (menu ☰ ou botão no perfil) você busca pessoas pelo @, envia e responde pedidos e vê quais amigos estão online agora."],
     ],
@@ -9616,6 +9714,8 @@ const HELP_CONTENT = {
         "Amigo com “● online agora” está com o ANIMSTAR aberto neste momento. A lista se atualiza sozinha, sem recarregar a página. Visitante sem login nunca aparece pelo nome — ele só conta no contador do rodapé."],
       ["Perfil público",
         "Toque numa pessoa para abrir o perfil dela: foto, nome, @, desde quando é membro, nível, medalhas e — conforme a privacidade que ela escolheu — a lista dela. O endereço é do tipo #/perfil/@username e dá para compartilhar."],
+      ["Seguir × amizade",
+        "No perfil público de uma pessoa dá para seguir ela (uma via só, sem precisar de aceite) e também enviar pedido de amizade. São coisas separadas: seguir não libera a lista escondida de ninguém; quem libera, quando a escolha é “só amigos”, é a amizade aceita."],
       ["Privacidade da sua lista",
         "No seu perfil você escolhe quem vê sua lista: pública, só amigos (padrão) ou só você. Ninguém vê seu e-mail."],
     ],
@@ -9624,7 +9724,7 @@ const HELP_CONTENT = {
     title: "Como funciona o perfil público",
     items: [
       ["O que aparece para todo mundo",
-        "Foto, nome, @, desde quando a pessoa é membro, se ela está online agora, o nível e as medalhas dela."],
+        "Foto, nome, @, bio, desde quando a pessoa é membro, se ela está online agora, o nível, as medalhas e os contadores de seguindo, seguidores e comentários. Dá para seguir a pessoa e/ou enviar pedido de amizade — são coisas separadas, e seguir não libera a lista escondida."],
       ["A lista depende da privacidade",
         "Cada pessoa escolhe quem vê a própria lista: pública, só amigos (padrão) ou só ela mesma. Se estiver escondida para você, a tela avisa — envie um pedido de amizade e, quando ela aceitar, os títulos aparecem (se a escolha dela for “só amigos”)."],
       ["Conquistas",
@@ -9664,6 +9764,32 @@ const HELP_CONTENT = {
         "Em séries e filmes, ordenar por nota considera só títulos com votos suficientes na TMDB, para não aparecer nota 10 de título quase sem voto."],
       ["Selo de classificação",
         "O selinho no canto da capa é a classificação indicativa da fonte (Kitsu nos animes; brasileira da TMDB em séries e filmes, quando existe). Toque num card para ver a classificação completa na página do título."],
+    ],
+  },
+  crossover: {
+    title: "Como funciona o Crossover",
+    items: [
+      ["A corrente de atores",
+        "Você recebe um ator de partida e um de chegada. Escolha um título (filme ou série) em que o ator atual trabalhou, depois um ator do elenco desse título, depois um título desse ator… até escolher o ator de chegada e fechar a corrente."],
+      ["Menor caminho e pontos",
+        "O par vale 1.000 pontos e a tela mostra quantos títulos tem o menor caminho. Usar título a mais que o menor caminho tira 100 pontos por título extra; cada dica tira 150. Vencendo, você fica com pelo menos 100 pontos."],
+      ["Dica, desfazer e desistir",
+        "“Pedir dica” mostra um título que continua um caminho curto até a chegada. “Desfazer” volta um passo. “Desistir” revela um caminho possível — mas aí a partida não vale pontos."],
+      ["Entre amigos",
+        "“Desafiar um amigo” copia um link com o mesmo par. Seu amigo joga o mesmo desafio e vocês comparam a pontuação — cada um no seu tempo, sem precisar estar online junto."],
+      ["Recorde",
+        "Logado, seu melhor resultado fica guardado e pode entrar na Calçada da Fama, se você ligou “Aparecer no ranking” no perfil. Os elencos vêm da TMDB: título sem elenco cadastrado lá não entra na corrente."],
+    ],
+  },
+  hall: {
+    title: "Como funciona a Calçada da Fama",
+    items: [
+      ["Recordistas por tipo",
+        "Séries conta episódios assistidos, Filmes conta quantidade de filmes, Animes conta episódios assistidos e Crossover guarda a melhor pontuação no joguinho. O 01, 02 e 03 de cada categoria ganham dourado, prata e bronze."],
+      ["Só quem escolheu aparecer",
+        "Igual ao ranking da página inicial: só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém vira recordista sem escolher, e nenhum título da lista de ninguém aparece aqui."],
+      ["Sua colocação",
+        "Na página inicial, embaixo do top 5 de tempo assistido, você vê a sua colocação no ranking — mesmo fora dos cinco primeiros — se tiver ligado a opção no perfil."],
     ],
   },
 };
@@ -10767,6 +10893,17 @@ async function loadRanking() {
       ? await restFetch(path, options)
       : await supabaseFetch(path, options);
     const rows = Array.isArray(data) ? data : [];
+    // Item 61: a própria colocação, mesmo fora do top 5.
+    // Antes do SQL v11 a função não existe: myPosition fica
+    // null e o top 5 segue igual, sem aviso feio.
+    let myPosition = null;
+    if (currentUser()) {
+      try {
+        myPosition = await restFetch("/rest/v1/rpc/my_ranking_position", {
+          method: "POST", body: {},
+        });
+      } catch { myPosition = null; }
+    }
     rankingLoaded = true;
     content.replaceChildren();
     if (!rows.length) {
@@ -10786,6 +10923,7 @@ async function loadRanking() {
         box.appendChild(go);
       }
       content.appendChild(box);
+      content.appendChild(buildRankingActions());
       return;
     }
     const medals = ["🥇", "🥈", "🥉"];
@@ -10795,7 +10933,8 @@ async function loadRanking() {
       const li = document.createElement("li");
       const button = document.createElement("button");
       button.type = "button";
-      button.className = `ranking-row ranking-row--${index + 1}`;
+      const isMe = currentUser() && row.user_id === currentUser().id;
+      button.className = `ranking-row ranking-row--${index + 1}${isMe ? " is-me" : ""}`;
       const profile = {
         id: row.user_id,
         username: row.username,
@@ -10805,7 +10944,7 @@ async function loadRanking() {
       const name = personDisplayName(profile);
       const minutes = Number(row.minutes) || 0;
       button.setAttribute("aria-label",
-        `${index + 1}º lugar: ${name} (@${row.username}), ${formatWatchTime(minutes)} assistidos. Ver perfil.`);
+        `${index + 1}º lugar: ${name} (@${row.username}), ${formatWatchTime(minutes)} assistidos.${isMe ? " É você." : ""} Ver perfil.`);
       const pos = document.createElement("span");
       pos.className = "ranking-row__pos";
       pos.textContent = medals[index] || `${index + 1}º`;
@@ -10829,18 +10968,28 @@ async function loadRanking() {
         ? `${hours.toLocaleString("pt-BR")} horas de tela`
         : "tempo assistido";
       time.append(strong, sub);
-      button.append(pos, createAvatarFor(profile, name, "avatar--small"), texts, time);
+      button.append(pos, createAvatarFor(profile, name, "avatar--small"), texts);
+      if (isMe) {
+        const badge = document.createElement("span");
+        badge.className = "ranking-me-badge";
+        badge.textContent = "você";
+        button.appendChild(badge);
+      }
+      button.appendChild(time);
       button.addEventListener("click", () => openPublicProfile(row.username));
       li.appendChild(button);
       list.appendChild(li);
     });
     content.appendChild(list);
+    const myLine = buildMyRankingPosition(myPosition);
+    if (myLine) content.appendChild(myLine);
     const note = document.createElement("p");
     note.className = "profile-box__note";
     note.textContent =
       "Só aparece aqui quem ligou “Aparecer no ranking” no próprio perfil. "
       + "O tempo é a estimativa das Estatísticas (episódios × duração média).";
     content.appendChild(note);
+    content.appendChild(buildRankingActions());
   } catch {
     // SQL v10 ainda não rodado (ou rede falhou): sem ranking por
     // enquanto, sem aviso feio na home e sem inventar lista.
@@ -10848,6 +10997,71 @@ async function loadRanking() {
   } finally {
     rankingLoading = false;
   }
+}
+
+/* Item 61: linha com a colocação da própria pessoa.
+   - optou e tem posição: "Você está em 12º lugar de 34…"
+     (também quando está no top 5, reforçando a conquista);
+   - optou mas ainda não tem tempo: explica que entra quando
+     marcar algo como assistido;
+   - não optou: convite discreto para ligar no perfil;
+   - visitante ou pré-SQL v11: nada (sem inventar número). */
+function buildMyRankingPosition(myPosition) {
+  if (!currentUser() || !myPosition || typeof myPosition !== "object") {
+    return null;
+  }
+  const box = document.createElement("div");
+  box.className = "ranking-my-position";
+  if (!myPosition.opted_in) {
+    const text = document.createElement("span");
+    text.textContent =
+      "Você ainda não está no ranking. Ligue “Aparecer no ranking” "
+      + "no seu perfil para disputar e ver sua colocação.";
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "btn btn--ghost btn--small";
+    go.textContent = "Ir para o meu perfil";
+    go.addEventListener("click", openProfile);
+    box.append(text, go);
+    return box;
+  }
+  const position = Number(myPosition.position);
+  const total = Number(myPosition.total_participants) || 0;
+  if (!Number.isInteger(position) || position < 1) {
+    box.textContent =
+      "Você ligou “Aparecer no ranking” ✦ Marque algo como assistido "
+      + "e sua colocação aparece aqui.";
+    return box;
+  }
+  const strong = document.createElement("strong");
+  strong.textContent = `${position.toLocaleString("pt-BR")}º lugar`;
+  box.append(
+    position <= 5 ? "🏆 Você está no top 5: " : "🏆 Sua colocação: ",
+    strong,
+    total > position
+      ? ` de ${total.toLocaleString("pt-BR")} pessoas no ranking.`
+      : " no ranking."
+  );
+  return box;
+}
+
+/* Atalhos para o Crossover e a Calçada da Fama, junto do
+   ranking da página inicial (também estão no menu ☰). */
+function buildRankingActions() {
+  const actions = document.createElement("div");
+  actions.className = "ranking-actions";
+  const game = document.createElement("button");
+  game.type = "button";
+  game.className = "btn btn--cyan btn--small";
+  game.textContent = "🎮 Jogar Crossover";
+  game.addEventListener("click", () => navigateTo({ name: "crossover" }));
+  const hall = document.createElement("button");
+  hall.type = "button";
+  hall.className = "btn btn--amber btn--small";
+  hall.textContent = "⭐ Calçada da Fama";
+  hall.addEventListener("click", () => navigateTo({ name: "hall" }));
+  actions.append(game, hall);
+  return actions;
 }
 
 /* ---------- 58. Favoritos do perfil (5 vagas) ----------
@@ -11575,6 +11789,1435 @@ function renderDetailSeasons() {
 }
 
 
+
+/* ============================================================
+   v23 — Colocação no ranking, Crossover, Calçada da Fama e
+   perfil social (itens 61–64; item 65 retirado pelo Sizau)
+   ============================================================ */
+
+/* ---------- 64. Perfil social: bio, seguir e contadores ----------
+   "Seguir" é uma via só e separado das amizades: amigo segue
+   sendo pedido + aceite (é a amizade que libera lista "só
+   amigos"); seguir não libera nada, é só o contador social.
+   Antes do SQL v11, contadores/bio/botão simplesmente não
+   aparecem — nada é inventado. */
+let mySocialCounts = null;
+let followsAvailable = null; // null = não sabemos; false = sem SQL v11
+
+async function fetchSocialCounts(userId) {
+  try {
+    const data = await publicRestFetch("/rest/v1/rpc/profile_social_counts", {
+      method: "POST",
+      body: { target_user_id: userId },
+    });
+    if (!data || typeof data !== "object") return null;
+    return {
+      following: Number(data.following) || 0,
+      followers: Number(data.followers) || 0,
+      comments: Number(data.comments) || 0,
+    };
+  } catch {
+    return null; // pré-SQL v11 ou rede: sem contadores, sem quebrar
+  }
+}
+
+function buildSocialCounters(counts) {
+  const wrap = document.createElement("div");
+  wrap.className = "social-counters";
+  wrap.setAttribute("aria-label",
+    `${counts.following} seguindo, ${counts.followers} seguidores, `
+    + `${counts.comments} comentários`);
+  [
+    [counts.following, "seguindo"],
+    [counts.followers, counts.followers === 1 ? "seguidor" : "seguidores"],
+    [counts.comments, counts.comments === 1 ? "comentário" : "comentários"],
+  ].forEach(([value, label]) => {
+    const cell = document.createElement("div");
+    cell.className = "social-counter";
+    const strong = document.createElement("strong");
+    strong.textContent = value.toLocaleString("pt-BR");
+    const span = document.createElement("span");
+    span.textContent = label;
+    cell.append(strong, span);
+    wrap.appendChild(cell);
+  });
+  return wrap;
+}
+
+async function renderOwnSocialCounters() {
+  const box = document.getElementById("perfil-social");
+  if (!box || !currentUser()) return;
+  if (mySocialCounts === null) {
+    mySocialCounts = await fetchSocialCounts(currentUser().id);
+    if (currentView !== "profile") return;
+  }
+  box.replaceChildren();
+  if (mySocialCounts) box.appendChild(buildSocialCounters(mySocialCounts));
+}
+
+/* Estado de "eu sigo esta pessoa?": true/false, ou null quando
+   não dá para saber (visitante ou pré-SQL v11) — aí o botão
+   nem aparece, em vez de fingir que funciona. */
+async function fetchFollowState(profileId) {
+  if (!currentUser() || currentUser().id === profileId) return null;
+  try {
+    const rows = await restFetch(
+      `/rest/v1/follows?select=following_id`
+      + `&follower_id=eq.${currentUser().id}&following_id=eq.${profileId}`
+    );
+    followsAvailable = true;
+    return Array.isArray(rows) && rows.length > 0;
+  } catch (error) {
+    if (isMissingTableError(error)) followsAvailable = false;
+    return null;
+  }
+}
+
+function buildFollowButton(profile, initialFollowing, socialCounts) {
+  let following = initialFollowing === true;
+  const button = document.createElement("button");
+  button.type = "button";
+  const paint = () => {
+    button.className = `btn btn--small follow-btn${following ? " is-following" : " btn--cyan"}`;
+    if (!following) button.classList.add("btn--cyan");
+    button.textContent = following ? "✓ Seguindo" : "+ Seguir";
+    button.setAttribute("aria-pressed", String(following));
+    button.setAttribute("aria-label", following
+      ? `Deixar de seguir ${personDisplayName(profile)}`
+      : `Seguir ${personDisplayName(profile)}`);
+  };
+  paint();
+  button.addEventListener("click", async () => {
+    if (!currentUser()) return;
+    button.disabled = true;
+    try {
+      if (following) {
+        await restFetch(
+          `/rest/v1/follows?follower_id=eq.${currentUser().id}`
+          + `&following_id=eq.${profile.id}`,
+          { method: "DELETE" }
+        );
+        following = false;
+        if (socialCounts) socialCounts.followers = Math.max(0, socialCounts.followers - 1);
+        showToast(`Você deixou de seguir @${profile.username}.`);
+      } else {
+        await restFetch("/rest/v1/follows", {
+          method: "POST",
+          body: { follower_id: currentUser().id, following_id: profile.id },
+          prefer: "return=representation",
+        });
+        following = true;
+        if (socialCounts) socialCounts.followers += 1;
+        showToast(`✦ Agora você segue @${profile.username}!`);
+      }
+      mySocialCounts = null; // meu contador "seguindo" mudou
+      paint();
+      const socialBox = document.getElementById("pp-social");
+      if (socialBox && socialCounts) {
+        socialBox.replaceChildren(buildSocialCounters(socialCounts));
+      }
+    } catch (error) {
+      console.error("ANIMSTAR: falha ao seguir/deixar de seguir", error);
+      if (/limite/i.test(error.message || "")) {
+        showToast("Você seguiu muita gente hoje. Espere até amanhã para seguir mais. ✦");
+      } else if (error.status === 409 || String(error.code) === "23505") {
+        following = true;
+        paint();
+      } else {
+        showToast("Não consegui fazer isso agora. Verifique sua internet e tente de novo.");
+      }
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
+/* ---------- 63. Calçada da Fama ----------
+   Recordistas por tipo, tapete vermelho e holofotes. Mesma
+   privacidade do ranking: só quem ligou "Aparecer no ranking"
+   (quem filtra é o banco, função hall_of_fame do SQL v11).
+   Séries e animes contam episódios assistidos; filmes contam
+   quantidade de filmes; Crossover, a melhor pontuação. */
+const HALL_CATEGORIES = [
+  { id: "series", title: "📺 Séries", unit: "episódios" },
+  { id: "movies", title: "🎬 Filmes", unit: "filmes" },
+  { id: "anime", title: "✦ Animes", unit: "episódios" },
+  { id: "crossover", title: "🎮 Crossover", unit: "pontos" },
+];
+let hallToken = 0;
+
+function showHallView({ scroll = true } = {}) {
+  hideAllViews();
+  currentView = "hall";
+  detailState = null;
+  const section = document.getElementById("calcada");
+  section.hidden = false;
+  updateHelpButton();
+  updateDrawerActive();
+  if (scroll) section.scrollIntoView({ behavior: "smooth" });
+  loadHallOfFame();
+}
+
+async function loadHallOfFame() {
+  const content = document.getElementById("calcada-conteudo");
+  if (!content) return;
+  const token = ++hallToken;
+  content.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "comments__note";
+  loading.textContent = "Acendendo os holofotes…";
+  content.appendChild(loading);
+  let rows = null;
+  let missing = false;
+  try {
+    const data = await publicRestFetch("/rest/v1/rpc/hall_of_fame", {
+      method: "POST", body: {},
+    });
+    rows = Array.isArray(data) ? data : [];
+  } catch (error) {
+    missing = isMissingTableError(error);
+    console.error("ANIMSTAR: falha ao carregar a Calçada da Fama", error);
+  }
+  if (token !== hallToken || currentView !== "hall") return;
+  content.replaceChildren();
+
+  if (rows === null) {
+    const box = document.createElement("div");
+    box.className = "state__box hall-empty";
+    const text = document.createElement("p");
+    text.textContent = missing
+      ? "✦ A Calçada da Fama está quase lá! Ela liga depois da atualização "
+        + "do banco (SQL v11) — aí os recordistas aparecem aqui, com tapete vermelho."
+      : "Não consegui carregar os recordistas agora. Verifique sua internet e tente de novo.";
+    box.appendChild(text);
+    if (!missing) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "btn btn--cyan btn--small";
+      retry.textContent = "Tentar de novo";
+      retry.addEventListener("click", loadHallOfFame);
+      box.appendChild(retry);
+    }
+    content.appendChild(box);
+    return;
+  }
+
+  if (!rows.length) {
+    const box = document.createElement("div");
+    box.className = "state__box hall-empty";
+    const text = document.createElement("p");
+    text.textContent =
+      "O tapete vermelho ainda está vazio: ninguém ligou “Aparecer no ranking” "
+      + "no perfil ainda. Quer ser a primeira estrela da Calçada da Fama?";
+    box.appendChild(text);
+    if (currentUser()) {
+      const go = document.createElement("button");
+      go.type = "button";
+      go.className = "btn btn--amber btn--small";
+      go.textContent = "Ir para o meu perfil";
+      go.addEventListener("click", openProfile);
+      box.appendChild(go);
+    }
+    content.appendChild(box);
+    return;
+  }
+
+  HALL_CATEGORIES.forEach((category) => {
+    const categoryRows = rows.filter((row) => row.category === category.id);
+    const block = document.createElement("div");
+    block.className = "hall-category";
+    const title = document.createElement("h3");
+    title.className = "hall-category__title";
+    title.textContent = category.title;
+    block.appendChild(title);
+    if (!categoryRows.length) {
+      const note = document.createElement("p");
+      note.className = "profile-box__note";
+      note.textContent = category.id === "crossover"
+        ? "Ninguém pontuou no Crossover ainda — jogue e estreie no tapete! 🎮"
+        : "Nenhum recordista nesta categoria ainda.";
+      block.appendChild(note);
+      content.appendChild(block);
+      return;
+    }
+    const list = document.createElement("ol");
+    list.className = "hall-list";
+    categoryRows.slice(0, 3).forEach((row, index) => {
+      const li = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `hall-row hall-row--${index + 1}`;
+      const profile = {
+        id: row.user_id,
+        username: row.username,
+        display_name: row.display_name,
+        avatar_url: row.avatar_url,
+      };
+      const name = personDisplayName(profile);
+      const value = Number(row.value) || 0;
+      button.setAttribute("aria-label",
+        `${index + 1}º lugar em ${category.title}: ${name} (@${row.username}), `
+        + `${value.toLocaleString("pt-BR")} ${category.unit}. Ver perfil.`);
+      const pos = document.createElement("span");
+      pos.className = "hall-row__pos";
+      const star = document.createElement("span");
+      star.className = "hall-row__star";
+      star.textContent = "★";
+      const num = document.createElement("span");
+      num.className = "hall-row__num";
+      num.textContent = String(index + 1).padStart(2, "0");
+      pos.append(star, num);
+      const texts = document.createElement("span");
+      texts.className = "hall-row__texts";
+      const usernameEl = document.createElement("span");
+      usernameEl.className = "hall-row__username";
+      usernameEl.textContent = `@${row.username}`;
+      const nameEl = document.createElement("span");
+      nameEl.className = "hall-row__name";
+      nameEl.textContent = name;
+      texts.append(usernameEl, nameEl);
+      const valueBox = document.createElement("span");
+      valueBox.className = "hall-row__value";
+      const strong = document.createElement("strong");
+      strong.textContent = value.toLocaleString("pt-BR");
+      const unit = document.createElement("span");
+      unit.textContent = category.unit;
+      valueBox.append(strong, unit);
+      button.append(pos, createAvatarFor(profile, name, "avatar--small"),
+        texts, valueBox);
+      button.addEventListener("click", () => openPublicProfile(row.username));
+      li.appendChild(button);
+      list.appendChild(li);
+    });
+    block.appendChild(list);
+    content.appendChild(block);
+  });
+
+  const note = document.createElement("p");
+  note.className = "profile-box__note";
+  note.textContent =
+    "Só entra quem ligou “Aparecer no ranking” no próprio perfil. "
+    + "Séries e animes contam episódios assistidos; filmes, quantidade de filmes; "
+    + "Crossover, a melhor pontuação no joguinho.";
+  content.appendChild(note);
+}
+
+function setupHall() {
+  document.getElementById("calcada-voltar")
+    .addEventListener("click", () => goBackOrHome());
+}
+
+/* ---------- 62. Crossover: a corrente de atores ----------
+   Partida e chegada são atores da TMDB. A pessoa escolhe um
+   título (filme/série) do ator atual, depois um ator do
+   elenco, até fechar a corrente no ator de chegada.
+   O par é gerado por um passeio real de 2 títulos
+   (ator → título → ator → título → ator) e conferido: se
+   existisse caminho de 1 título, outro par é sorteado — o
+   "menor caminho" mostrado é de verdade. Cada passo é
+   validado contra o elenco real da TMDB. Pontuação: vale
+   1.000, −100 por título além do menor caminho, −150 por
+   dica, mínimo de 100 ao vencer. "Entre amigos" é assíncrono
+   e honesto: link com o mesmo par (e a pontuação a bater),
+   cada um joga no seu tempo. */
+// CROSSOVER_PURE_START
+function crossoverScore({ titlesUsed, shortest, hintsUsed, won }) {
+  if (!won) return 0;
+  const extra = Math.max(0, (titlesUsed || 0) - (shortest || titlesUsed || 0));
+  return Math.max(100, 1000 - extra * 100 - (hintsUsed || 0) * 150);
+}
+function crossoverTitleKey(title) {
+  return `${title.mediaType}:${title.id}`;
+}
+function normalizeCrossoverPerson(raw) {
+  if (!raw || !raw.id || !raw.name) return null;
+  return {
+    id: Number(raw.id),
+    name: String(raw.name),
+    profilePath: raw.profile_path || null,
+    popularity: Number(raw.popularity) || 0,
+  };
+}
+function normalizeCrossoverTitle(raw) {
+  const mediaType = raw?.media_type;
+  const name = raw?.title || raw?.name;
+  if (!raw?.id || !name || (mediaType !== "movie" && mediaType !== "tv")) {
+    return null;
+  }
+  if (raw.adult === true) return null;
+  const date = raw.release_date || raw.first_air_date || "";
+  return {
+    id: Number(raw.id),
+    mediaType,
+    name: String(name),
+    year: /^\d{4}/.test(date) ? date.slice(0, 4) : null,
+    posterPath: raw.poster_path || null,
+    popularity: Number(raw.popularity) || 0,
+    voteCount: Number(raw.vote_count) || 0,
+    character: raw.character ? String(raw.character) : null,
+  };
+}
+function crossoverChainTitles(chain) {
+  return (chain || []).filter((step) => step.kind === "title").length;
+}
+// CROSSOVER_PURE_END
+
+const crossoverPersonCache = new Map();
+const crossoverTitlesCache = new Map();
+const crossoverCastCache = new Map();
+let crossoverState = null;
+let crossoverToken = 0;
+let crossoverRecord = null; // recorde do usuário logado (SQL v11)
+
+const crossoverPhotoUrl = (person, size = "w185") =>
+  person?.profilePath ? `${TMDB_CONFIG.image}/${size}${person.profilePath}` : null;
+const crossoverPosterUrl = (title) =>
+  title?.posterPath ? `${TMDB_CONFIG.image}/w185${title.posterPath}` : null;
+
+async function fetchCrossoverPerson(personId) {
+  if (crossoverPersonCache.has(personId)) {
+    return crossoverPersonCache.get(personId);
+  }
+  const raw = await tmdbFetch(`person/${personId}`);
+  const person = normalizeCrossoverPerson(raw);
+  if (!person) throw new Error("Ator não encontrado na TMDB.");
+  crossoverPersonCache.set(personId, person);
+  return person;
+}
+
+/* Filmografia (atuação) de um ator, títulos mais populares
+   primeiro. Título obscuro sem votos fica fora da geração/
+   dica, mas continua válido se a pessoa buscar pelo nome —
+   a validação é pelo elenco, não por esta lista. */
+async function fetchCrossoverTitles(personId) {
+  if (crossoverTitlesCache.has(personId)) {
+    return crossoverTitlesCache.get(personId);
+  }
+  const json = await tmdbFetch(`person/${personId}/combined_credits`);
+  const seen = new Set();
+  const titles = [];
+  (Array.isArray(json.cast) ? json.cast : []).forEach((raw) => {
+    const title = normalizeCrossoverTitle(raw);
+    if (!title) return;
+    const key = crossoverTitleKey(title);
+    if (seen.has(key)) return;
+    seen.add(key);
+    titles.push(title);
+  });
+  titles.sort((a, b) =>
+    (b.voteCount - a.voteCount) || (b.popularity - a.popularity));
+  crossoverTitlesCache.set(personId, titles);
+  return titles;
+}
+
+/* Elenco de um título, ordem de crédito da TMDB. */
+async function fetchCrossoverCast(title) {
+  const key = crossoverTitleKey(title);
+  if (crossoverCastCache.has(key)) return crossoverCastCache.get(key);
+  const json = await tmdbFetch(`${title.mediaType}/${title.id}/credits`);
+  const seen = new Set();
+  const cast = [];
+  (Array.isArray(json.cast) ? json.cast : [])
+    .slice()
+    .sort((a, b) => (a.order ?? 999) - (b.order ?? 999))
+    .forEach((raw) => {
+      const person = normalizeCrossoverPerson(raw);
+      if (!person || seen.has(person.id)) return;
+      seen.add(person.id);
+      cast.push({
+        ...person,
+        character: raw.character ? String(raw.character) : null,
+        order: Number(raw.order) || 0,
+      });
+    });
+  crossoverCastCache.set(key, cast);
+  return cast;
+}
+
+async function crossoverInBatches(items, size, fn) {
+  const results = [];
+  for (let i = 0; i < items.length; i += size) {
+    const batch = items.slice(i, i + size);
+    results.push(...await Promise.all(batch.map(fn)));
+  }
+  return results;
+}
+
+/* Menor caminho (até 2 títulos) entre dois atores, com dados
+   reais. Devolve [ator, título, ator, ...] ou null se não
+   achar dentro dos limites de busca (títulos/atores mais
+   populares primeiro — pares gerados pelo jogo sempre têm
+   caminho de 2 por construção). */
+async function findCrossoverPath(fromPerson, toPerson, { maxTitles = 2 } = {}) {
+  if (fromPerson.id === toPerson.id) return [fromPerson];
+  const fromTitles = (await fetchCrossoverTitles(fromPerson.id))
+    .filter((title) => title.voteCount >= 20)
+    .slice(0, 30);
+  const casts = await crossoverInBatches(fromTitles, 6, async (title) => ({
+    title,
+    cast: await fetchCrossoverCast(title).catch(() => []),
+  }));
+  for (const { title, cast } of casts) {
+    const hit = cast.find((person) => person.id === toPerson.id);
+    if (hit) return [fromPerson, title, hit];
+  }
+  if (maxTitles < 2) return null;
+
+  const targetTitleKeys = new Set(
+    (await fetchCrossoverTitles(toPerson.id)).map(crossoverTitleKey)
+  );
+  const candidates = new Map();
+  casts.forEach(({ title, cast }) => {
+    cast.slice(0, 25).forEach((person) => {
+      if (person.id === fromPerson.id || person.id === toPerson.id) return;
+      const current = candidates.get(person.id);
+      if (!current || person.popularity > current.person.popularity) {
+        candidates.set(person.id, { person, viaTitle: title });
+      }
+    });
+  });
+  const ordered = [...candidates.values()]
+    .sort((a, b) => b.person.popularity - a.person.popularity)
+    .slice(0, 60);
+  const checked = await crossoverInBatches(ordered, 6, async (candidate) => {
+    const titles = await fetchCrossoverTitles(candidate.person.id)
+      .catch(() => []);
+    const shared = titles.find((title) =>
+      targetTitleKeys.has(crossoverTitleKey(title))
+      && crossoverTitleKey(title) !== crossoverTitleKey(candidate.viaTitle));
+    return shared ? { ...candidate, sharedTitle: shared } : null;
+  });
+  const found = checked.find(Boolean);
+  if (!found) return null;
+  return [fromPerson, found.viaTitle, found.person, found.sharedTitle, toPerson];
+}
+
+function crossoverRandomPick(list, random = Math.random) {
+  if (!list.length) return null;
+  return list[Math.floor(random() * list.length)];
+}
+
+/* Gera um par com menor caminho de exatamente 2 títulos:
+   passeio real ator→título→ator→título→ator, rejeitando par
+   que feche em 1 título (conferido nas filmografias). */
+async function generateCrossoverPair() {
+  const page = 1 + Math.floor(Math.random() * 3);
+  const json = await tmdbFetch("person/popular", { page: String(page) });
+  const popular = (Array.isArray(json.results) ? json.results : [])
+    .filter((raw) => raw.known_for_department === "Acting" && raw.profile_path)
+    .map(normalizeCrossoverPerson)
+    .filter(Boolean);
+  if (!popular.length) throw new Error("Não consegui sortear atores agora.");
+
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    try {
+      const start = crossoverRandomPick(popular);
+      const startTitles = (await fetchCrossoverTitles(start.id))
+        .filter((title) => title.voteCount >= 100)
+        .slice(0, 25);
+      const firstTitle = crossoverRandomPick(startTitles);
+      if (!firstTitle) continue;
+      const firstCast = (await fetchCrossoverCast(firstTitle))
+        .filter((person) => person.id !== start.id && person.profilePath)
+        .slice(0, 20);
+      const middle = crossoverRandomPick(firstCast);
+      if (!middle) continue;
+      const middleTitles = (await fetchCrossoverTitles(middle.id))
+        .filter((title) => title.voteCount >= 100
+          && crossoverTitleKey(title) !== crossoverTitleKey(firstTitle))
+        .slice(0, 25);
+      const secondTitle = crossoverRandomPick(middleTitles);
+      if (!secondTitle) continue;
+      const secondCast = (await fetchCrossoverCast(secondTitle))
+        .filter((person) => person.id !== start.id
+          && person.id !== middle.id && person.profilePath)
+        .slice(0, 20);
+      const target = crossoverRandomPick(secondCast);
+      if (!target) continue;
+      // Se fecha em 1 título, não é o desafio prometido: sorteia outro.
+      if (firstCast.some((person) => person.id === target.id)) continue;
+      const targetKeys = new Set(
+        (await fetchCrossoverTitles(target.id)).map(crossoverTitleKey)
+      );
+      const startKeys = new Set(
+        (await fetchCrossoverTitles(start.id)).map(crossoverTitleKey)
+      );
+      if ([...targetKeys].some((key) => startKeys.has(key))) continue;
+      return {
+        start,
+        target,
+        shortest: 2,
+        knownPath: [start, firstTitle, middle, secondTitle, target],
+      };
+    } catch {
+      /* tenta outro par */
+    }
+  }
+  throw new Error("Não consegui montar um par agora. Toque em “Novo par” para tentar de novo.");
+}
+
+function nextCrossoverPairNumber() {
+  let current = 51;
+  try {
+    current = Number(localStorage.getItem("animstar.crossover.pair")) || 51;
+    localStorage.setItem("animstar.crossover.pair", String(current + 1));
+  } catch { /* sem armazenamento, número é só enfeite */ }
+  return current + 1;
+}
+
+function crossoverLocalBest() {
+  try {
+    return Number(localStorage.getItem("animstar.crossover.best")) || 0;
+  } catch { return 0; }
+}
+
+async function loadCrossoverRecord() {
+  if (!currentUser()) {
+    crossoverRecord = null;
+    return null;
+  }
+  try {
+    crossoverRecord = await restFetch("/rest/v1/rpc/my_crossover_record", {
+      method: "POST", body: {},
+    });
+  } catch {
+    crossoverRecord = null; // pré-SQL v11: recorde fica só no aparelho
+  }
+  return crossoverRecord;
+}
+
+async function saveCrossoverResult(score, won) {
+  try {
+    const best = crossoverLocalBest();
+    if (score > best) {
+      localStorage.setItem("animstar.crossover.best", String(score));
+    }
+  } catch { /* enfeite */ }
+  if (!currentUser()) return null;
+  try {
+    crossoverRecord = await restFetch("/rest/v1/rpc/record_crossover_result", {
+      method: "POST",
+      body: { p_score: score, p_won: won },
+    });
+    return crossoverRecord;
+  } catch {
+    return null; // pré-SQL v11: joga igual, só não guarda no banco
+  }
+}
+
+function showCrossoverView(route = {}, { scroll = true } = {}) {
+  hideAllViews();
+  currentView = "crossover";
+  detailState = null;
+  const section = document.getElementById("crossover");
+  section.hidden = false;
+  updateHelpButton();
+  updateDrawerActive();
+  if (scroll) section.scrollIntoView({ behavior: "smooth" });
+
+  const samePair = crossoverState
+    && (!route.fromId || crossoverState.start.id === route.fromId)
+    && (!route.toId || crossoverState.target.id === route.toId)
+    // Link de desafio sempre começa uma partida nova do par,
+    // mesmo se a pessoa já jogou esses atores antes.
+    && !(route.fromId && route.toId
+      && (crossoverState.finished || route.challengeScore != null
+        || (route.pairNumber
+          && route.pairNumber !== crossoverState.pairNumber)));
+  if (samePair) {
+    renderCrossover();
+    return;
+  }
+  if (route.fromId && route.toId && route.fromId !== route.toId) {
+    loadCrossoverPair(route);
+  } else if (!crossoverState) {
+    startNewCrossoverPair();
+  } else {
+    renderCrossover();
+  }
+}
+
+/* Par vindo de link de desafio: busca os atores e confere o
+   menor caminho (até 2 títulos) para rotular e pontuar. */
+async function loadCrossoverPair(route) {
+  const token = ++crossoverToken;
+  renderCrossoverLoading("Montando o desafio…");
+  try {
+    const [start, target] = await Promise.all([
+      fetchCrossoverPerson(route.fromId),
+      fetchCrossoverPerson(route.toId),
+    ]);
+    const path = await findCrossoverPath(start, target).catch(() => null);
+    if (token !== crossoverToken || currentView !== "crossover") return;
+    const titles = path ? path.filter((step) => step.mediaType).length : 2;
+    crossoverState = {
+      pairNumber: route.pairNumber || nextCrossoverPairNumber(),
+      start,
+      target,
+      shortest: titles || 2,
+      knownPath: path,
+      challengeScore: route.challengeScore ?? null,
+      chain: [{ kind: "actor", person: start }],
+      currentActor: start,
+      phase: "title",
+      pendingTitle: null,
+      pendingCast: null,
+      hintsUsed: 0,
+      lastHintKey: null,
+      message: null,
+      finished: false,
+      recorded: false,
+    };
+    loadCrossoverRecord().then(() => {
+      if (currentView === "crossover") renderCrossover();
+    });
+    renderCrossover();
+  } catch (error) {
+    if (token !== crossoverToken || currentView !== "crossover") return;
+    renderCrossoverError(
+      "Não consegui montar esse desafio (link de atores inválido ou TMDB fora do ar). "
+      + "Toque em “Novo par” para jogar um par sorteado.");
+  }
+}
+
+async function startNewCrossoverPair() {
+  const token = ++crossoverToken;
+  renderCrossoverLoading("Sorteando dois atores e conferindo o caminho…");
+  try {
+    const pair = await generateCrossoverPair();
+    if (token !== crossoverToken || currentView !== "crossover") return;
+    crossoverState = {
+      pairNumber: nextCrossoverPairNumber(),
+      start: pair.start,
+      target: pair.target,
+      shortest: pair.shortest,
+      knownPath: pair.knownPath,
+      challengeScore: null,
+      chain: [{ kind: "actor", person: pair.start }],
+      currentActor: pair.start,
+      phase: "title",
+      pendingTitle: null,
+      pendingCast: null,
+      hintsUsed: 0,
+      lastHintKey: null,
+      message: null,
+      finished: false,
+      recorded: false,
+    };
+    loadCrossoverRecord().then(() => {
+      if (currentView === "crossover") renderCrossover();
+    });
+    renderCrossover();
+  } catch (error) {
+    if (token !== crossoverToken || currentView !== "crossover") return;
+    renderCrossoverError(error.message
+      || "Não consegui montar um par agora. Toque em “Novo par” para tentar de novo.");
+  }
+}
+
+function renderCrossoverLoading(text) {
+  const content = document.getElementById("crossover-conteudo");
+  if (!content) return;
+  content.replaceChildren();
+  const box = document.createElement("div");
+  box.className = "state__box";
+  const spinner = document.createElement("div");
+  spinner.className = "spinner";
+  spinner.setAttribute("aria-hidden", "true");
+  const note = document.createElement("p");
+  note.textContent = text;
+  box.append(spinner, note);
+  content.appendChild(box);
+}
+
+function renderCrossoverError(text) {
+  const content = document.getElementById("crossover-conteudo");
+  if (!content) return;
+  content.replaceChildren();
+  const box = document.createElement("div");
+  box.className = "state__box";
+  const note = document.createElement("p");
+  note.textContent = text;
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.className = "btn btn--amber btn--small";
+  retry.textContent = "🎮 Novo par";
+  retry.addEventListener("click", startNewCrossoverPair);
+  box.append(note, retry);
+  content.appendChild(box);
+}
+
+function crossoverActorFigure(person, role, isTarget = false) {
+  const figure = document.createElement("div");
+  figure.className = `crossover-actor${isTarget ? " crossover-actor--target" : ""}`;
+  const photo = crossoverPhotoUrl(person);
+  if (photo) {
+    const img = document.createElement("img");
+    img.src = photo;
+    img.alt = `Foto de ${person.name}`;
+    img.loading = "lazy";
+    figure.appendChild(img);
+  } else {
+    const fallback = document.createElement("span");
+    fallback.className = "crossover-actor__fallback";
+    fallback.textContent = "🎭";
+    figure.appendChild(fallback);
+  }
+  const name = document.createElement("span");
+  name.className = "crossover-actor__name";
+  name.textContent = person.name;
+  const roleEl = document.createElement("span");
+  roleEl.className = "crossover-actor__role";
+  roleEl.textContent = role;
+  figure.append(name, roleEl);
+  return figure;
+}
+
+function crossoverCurrentScore(state) {
+  const titlesUsed = crossoverChainTitles(state.chain)
+    + (state.phase === "cast" ? 1 : 0);
+  return crossoverScore({
+    titlesUsed: Math.max(titlesUsed, state.shortest),
+    shortest: state.shortest,
+    hintsUsed: state.hintsUsed,
+    won: true,
+  });
+}
+
+function renderCrossover() {
+  const content = document.getElementById("crossover-conteudo");
+  const state = crossoverState;
+  if (!content || !state) return;
+  content.replaceChildren();
+
+  const card = document.createElement("div");
+  card.className = "crossover-card";
+
+  const head = document.createElement("div");
+  head.className = "crossover-head";
+  const pair = document.createElement("span");
+  pair.className = "crossover-pair";
+  pair.textContent = `Crossover · Par nº ${state.pairNumber}`;
+  const score = document.createElement("span");
+  score.className = "crossover-score";
+  score.textContent = state.finished
+    ? `Valeu ${crossoverFinalScore(state).toLocaleString("pt-BR")}`
+    : `Vale ${crossoverCurrentScore(state).toLocaleString("pt-BR")}`;
+  head.append(pair, score);
+  card.appendChild(head);
+
+  const versus = document.createElement("div");
+  versus.className = "crossover-versus";
+  versus.appendChild(crossoverActorFigure(state.start, "Partida"));
+  const middle = document.createElement("div");
+  middle.className = "crossover-middle";
+  const pathEl = document.createElement("span");
+  pathEl.className = "crossover-middle__path";
+  pathEl.textContent = "— ○ — ○ —";
+  pathEl.setAttribute("aria-hidden", "true");
+  const shortestEl = document.createElement("span");
+  shortestEl.className = "crossover-middle__shortest";
+  shortestEl.textContent = state.shortest === 1
+    ? "1 título" : `${state.shortest} títulos`;
+  const shortestLabel = document.createElement("span");
+  shortestLabel.className = "crossover-middle__label";
+  shortestLabel.textContent = "no menor caminho";
+  middle.append(pathEl, shortestEl, shortestLabel);
+  versus.appendChild(middle);
+  versus.appendChild(crossoverActorFigure(state.target, "Chegada", true));
+  card.appendChild(versus);
+
+  if (state.challengeScore !== null && state.challengeScore !== undefined) {
+    const challenge = document.createElement("p");
+    challenge.className = "crossover-message";
+    challenge.textContent =
+      `👥 Desafio entre amigos: fizeram ${state.challengeScore.toLocaleString("pt-BR")} `
+      + "pontos neste par. Consegue bater?";
+    card.appendChild(challenge);
+  }
+
+  // Corrente até aqui.
+  const chain = document.createElement("div");
+  chain.className = "crossover-chain";
+  chain.setAttribute("aria-label", "Sua corrente até aqui");
+  state.chain.forEach((step, index) => {
+    if (index > 0) {
+      const arrow = document.createElement("span");
+      arrow.className = "crossover-chain__arrow";
+      arrow.textContent = "→";
+      chain.appendChild(arrow);
+    }
+    const label = document.createElement("span");
+    if (step.kind === "title") {
+      label.className = "crossover-chain__title";
+      label.textContent = `🎬 ${step.title.name}`;
+    } else {
+      label.textContent = step.person.name;
+    }
+    chain.appendChild(label);
+  });
+  if (state.phase === "cast" && state.pendingTitle) {
+    const arrow = document.createElement("span");
+    arrow.className = "crossover-chain__arrow";
+    arrow.textContent = "→";
+    const label = document.createElement("span");
+    label.className = "crossover-chain__title";
+    label.textContent = `🎬 ${state.pendingTitle.name}`;
+    chain.append(arrow, label);
+  }
+  card.appendChild(chain);
+
+  if (state.message) {
+    const message = document.createElement("p");
+    message.className = `crossover-message${state.messageError ? " is-error" : " is-ok"}`;
+    message.textContent = state.message;
+    card.appendChild(message);
+  }
+
+  if (state.phase === "won") {
+    card.appendChild(buildCrossoverWin(state));
+  } else if (state.phase === "givenup") {
+    card.appendChild(buildCrossoverGivenUp(state));
+  } else if (state.phase === "title") {
+    card.appendChild(buildCrossoverTitleStep(state));
+  } else if (state.phase === "cast") {
+    card.appendChild(buildCrossoverCastStep(state));
+  }
+
+  card.appendChild(buildCrossoverActions(state));
+
+  const record = document.createElement("p");
+  record.className = "crossover-record";
+  const best = Math.max(
+    Number(crossoverRecord?.best_score) || 0, crossoverLocalBest());
+  record.textContent = best
+    ? `🏆 Seu recorde: ${best.toLocaleString("pt-BR")} pontos`
+      + (crossoverRecord?.wins
+        ? ` · ${crossoverRecord.wins} ${crossoverRecord.wins === 1 ? "vitória" : "vitórias"}`
+        : "")
+      + (currentUser() ? "" : " (neste aparelho — entre para guardar no perfil)")
+    : (currentUser()
+      ? "🏆 Vença um par para estrear seu recorde — ele pode ir para a Calçada da Fama."
+      : "🏆 Entre na sua conta para guardar seu recorde e disputar a Calçada da Fama.");
+  card.appendChild(record);
+
+  content.appendChild(card);
+}
+
+function crossoverFinalScore(state) {
+  return crossoverScore({
+    titlesUsed: crossoverChainTitles(state.chain),
+    shortest: state.shortest,
+    hintsUsed: state.hintsUsed,
+    won: state.phase === "won",
+  });
+}
+
+function buildCrossoverTitleStep(state) {
+  const step = document.createElement("div");
+  step.className = "crossover-step";
+  const titlesUsed = crossoverChainTitles(state.chain);
+  const kicker = document.createElement("p");
+  kicker.className = "crossover-step__kicker";
+  kicker.textContent = `Passo ${titlesUsed + 1} · um título`;
+  const question = document.createElement("h3");
+  question.className = "crossover-step__question";
+  question.textContent = `Em que ${state.currentActor.name} trabalhou?`;
+  const hint = document.createElement("p");
+  hint.className = "crossover-step__hint";
+  hint.textContent =
+    `Busque um filme ou série do elenco de ${state.currentActor.name}. `
+    + `Se o título tiver ${state.target.name}, a corrente fecha na hora.`;
+  step.append(kicker, question, hint);
+
+  const form = document.createElement("form");
+  form.className = "crossover-search";
+  form.setAttribute("role", "search");
+  const label = document.createElement("label");
+  label.className = "visually-hidden";
+  label.htmlFor = "crossover-busca";
+  label.textContent = `Buscar título de ${state.currentActor.name}`;
+  const input = document.createElement("input");
+  input.id = "crossover-busca";
+  input.type = "search";
+  input.placeholder = "Busque um filme ou série…";
+  input.autocomplete = "off";
+  input.enterKeyHint = "search";
+  const submit = document.createElement("button");
+  submit.type = "submit";
+  submit.className = "btn btn--cyan";
+  submit.textContent = "Buscar";
+  form.append(label, input, submit);
+  step.appendChild(form);
+
+  const results = document.createElement("div");
+  results.className = "crossover-results";
+  results.id = "crossover-resultados";
+  step.appendChild(results);
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const query = input.value.trim();
+    if (query.length < 2) {
+      showToast("Digite pelo menos 2 letras do título. ✦");
+      return;
+    }
+    submit.disabled = true;
+    results.replaceChildren();
+    const loading = document.createElement("p");
+    loading.className = "comments__note";
+    loading.textContent = "Buscando na TMDB…";
+    results.appendChild(loading);
+    try {
+      const json = await tmdbFetch("search/multi", {
+        query, include_adult: "false",
+      });
+      const titles = (Array.isArray(json.results) ? json.results : [])
+        .map(normalizeCrossoverTitle)
+        .filter(Boolean)
+        .sort((a, b) => b.popularity - a.popularity)
+        .slice(0, 8);
+      results.replaceChildren();
+      if (!titles.length) {
+        const note = document.createElement("p");
+        note.className = "comments__note";
+        note.textContent =
+          "Nenhum filme ou série com esse nome na TMDB. Confira a escrita e tente de novo.";
+        results.appendChild(note);
+        return;
+      }
+      titles.forEach((title) => {
+        results.appendChild(crossoverTitleResultButton(title, state));
+      });
+    } catch {
+      results.replaceChildren();
+      const note = document.createElement("p");
+      note.className = "comments__note";
+      note.textContent = "Não consegui buscar agora. Verifique sua internet e tente de novo.";
+      results.appendChild(note);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return step;
+}
+
+function crossoverTitleResultButton(title, state) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "crossover-result";
+  const poster = crossoverPosterUrl(title);
+  if (poster) {
+    const img = document.createElement("img");
+    img.src = poster;
+    img.alt = "";
+    img.loading = "lazy";
+    button.appendChild(img);
+  } else {
+    const fallback = document.createElement("span");
+    fallback.className = "crossover-result__fallback";
+    fallback.textContent = "🎬";
+    button.appendChild(fallback);
+  }
+  const texts = document.createElement("span");
+  texts.className = "crossover-result__texts";
+  const name = document.createElement("span");
+  name.className = "crossover-result__name";
+  name.textContent = title.name;
+  const meta = document.createElement("span");
+  meta.className = "crossover-result__meta";
+  meta.textContent = `${title.mediaType === "movie" ? "Filme" : "Série"}`
+    + (title.year ? ` · ${title.year}` : "");
+  texts.append(name, meta);
+  button.appendChild(texts);
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const cast = await fetchCrossoverCast(title);
+      if (!cast.some((person) => person.id === state.currentActor.id)) {
+        state.message =
+          `${state.currentActor.name} não está no elenco de “${title.name}” `
+          + "segundo a TMDB. Tente outro título — sem custo de pontos.";
+        state.messageError = true;
+        renderCrossover();
+        return;
+      }
+      state.pendingTitle = title;
+      state.pendingCast = cast;
+      state.phase = "cast";
+      state.message = cast.some((person) => person.id === state.target.id)
+        ? `🎯 ${state.target.name} está neste elenco! Escolha a chegada para fechar a corrente.`
+        : null;
+      state.messageError = false;
+      renderCrossover();
+    } catch {
+      state.message = "Não consegui conferir o elenco agora. Tente de novo.";
+      state.messageError = true;
+      renderCrossover();
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
+function buildCrossoverCastStep(state) {
+  const step = document.createElement("div");
+  step.className = "crossover-step";
+  const titlesUsed = crossoverChainTitles(state.chain) + 1;
+  const kicker = document.createElement("p");
+  kicker.className = "crossover-step__kicker";
+  kicker.textContent = `Passo ${titlesUsed} · um ator do elenco`;
+  const question = document.createElement("h3");
+  question.className = "crossover-step__question";
+  question.textContent = `Quem de “${state.pendingTitle.name}” continua a corrente?`;
+  const hint = document.createElement("p");
+  hint.className = "crossover-step__hint";
+  hint.textContent =
+    `Escolha um ator do elenco. Se escolher ${state.target.name}, a corrente fecha!`;
+  step.append(kicker, question, hint);
+
+  const form = document.createElement("div");
+  form.className = "crossover-search";
+  const label = document.createElement("label");
+  label.className = "visually-hidden";
+  label.htmlFor = "crossover-elenco-busca";
+  label.textContent = "Filtrar elenco pelo nome";
+  const input = document.createElement("input");
+  input.id = "crossover-elenco-busca";
+  input.type = "search";
+  input.placeholder = "Filtrar elenco pelo nome…";
+  input.autocomplete = "off";
+  form.append(label, input);
+  step.appendChild(form);
+
+  const grid = document.createElement("div");
+  grid.className = "crossover-cast";
+  step.appendChild(grid);
+
+  const chainActorIds = new Set(state.chain
+    .filter((item) => item.kind === "actor")
+    .map((item) => item.person.id));
+  const paint = (filter = "") => {
+    grid.replaceChildren();
+    const term = filter.trim().toLowerCase();
+    const cast = (state.pendingCast || [])
+      .filter((person) => !term || person.name.toLowerCase().includes(term))
+      .slice(0, 30);
+    if (!cast.length) {
+      const note = document.createElement("p");
+      note.className = "comments__note";
+      note.textContent = "Ninguém do elenco com esse nome. Limpe o filtro para ver todos.";
+      grid.appendChild(note);
+      return;
+    }
+    cast.forEach((person) => {
+      const isTarget = person.id === state.target.id;
+      const already = chainActorIds.has(person.id);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `crossover-cast__person${isTarget ? " is-target" : ""}`;
+      button.disabled = already;
+      button.setAttribute("aria-label", already
+        ? `${person.name} já está na sua corrente`
+        : `Escolher ${person.name}${isTarget ? " e fechar a corrente" : ""}`);
+      const photo = crossoverPhotoUrl(person);
+      if (photo) {
+        const img = document.createElement("img");
+        img.src = photo;
+        img.alt = "";
+        img.loading = "lazy";
+        button.appendChild(img);
+      } else {
+        const fallback = document.createElement("span");
+        fallback.className = "crossover-cast__fallback";
+        fallback.textContent = "🎭";
+        button.appendChild(fallback);
+      }
+      const name = document.createElement("span");
+      name.className = "crossover-cast__name";
+      name.textContent = person.name;
+      button.appendChild(name);
+      if (person.character) {
+        const character = document.createElement("span");
+        character.className = "crossover-cast__char";
+        character.textContent = `como ${person.character}`;
+        button.appendChild(character);
+      }
+      if (isTarget) {
+        const tag = document.createElement("span");
+        tag.className = "crossover-result__tag";
+        tag.textContent = "🏁 chegada";
+        button.appendChild(tag);
+      } else if (already) {
+        const tag = document.createElement("span");
+        tag.className = "crossover-cast__char";
+        tag.textContent = "já está na corrente";
+        button.appendChild(tag);
+      }
+      button.addEventListener("click", () => chooseCrossoverActor(person));
+      grid.appendChild(button);
+    });
+  };
+  paint();
+  input.addEventListener("input", () => paint(input.value));
+  return step;
+}
+
+async function chooseCrossoverActor(person) {
+  const state = crossoverState;
+  if (!state || state.phase !== "cast" || !state.pendingTitle) return;
+  state.chain.push({ kind: "title", title: state.pendingTitle });
+  state.chain.push({ kind: "actor", person });
+  state.pendingTitle = null;
+  state.pendingCast = null;
+  state.currentActor = person;
+  state.message = null;
+  if (person.id === state.target.id) {
+    state.phase = "won";
+    state.finished = true;
+    const score = crossoverFinalScore(state);
+    if (!state.recorded) {
+      state.recorded = true;
+      await saveCrossoverResult(score, true);
+    }
+  } else {
+    state.phase = "title";
+  }
+  renderCrossover();
+}
+
+function buildCrossoverWin(state) {
+  const box = document.createElement("div");
+  box.className = "crossover-win";
+  const title = document.createElement("p");
+  title.className = "crossover-win__title";
+  title.textContent = "🎉 Corrente fechada!";
+  const score = crossoverFinalScore(state);
+  const scoreEl = document.createElement("p");
+  scoreEl.className = "crossover-win__score";
+  scoreEl.textContent = `${score.toLocaleString("pt-BR")} pontos`;
+  const detail = document.createElement("p");
+  detail.className = "profile-box__note";
+  const titlesUsed = crossoverChainTitles(state.chain);
+  detail.textContent =
+    `Você ligou ${state.start.name} a ${state.target.name} com `
+    + `${titlesUsed} ${titlesUsed === 1 ? "título" : "títulos"}`
+    + (titlesUsed === state.shortest
+      ? " — o menor caminho possível! 🏆"
+      : ` (o menor caminho tinha ${state.shortest}).`)
+    + (state.hintsUsed
+      ? ` Dicas usadas: ${state.hintsUsed}.`
+      : " Sem nenhuma dica!");
+  box.append(title, scoreEl, detail);
+  if (state.challengeScore !== null && state.challengeScore !== undefined) {
+    const compare = document.createElement("p");
+    compare.className = "crossover-message";
+    compare.textContent = score > state.challengeScore
+      ? `👥 Você bateu o desafio de ${state.challengeScore.toLocaleString("pt-BR")} pontos!`
+      : score === state.challengeScore
+        ? "👥 Empate com o desafio! Mesmo par, mesma pontuação."
+        : `👥 O desafio era ${state.challengeScore.toLocaleString("pt-BR")} pontos — faltou pouco. Revanche?`;
+    box.appendChild(compare);
+  }
+  return box;
+}
+
+function buildCrossoverGivenUp(state) {
+  const box = document.createElement("div");
+  box.className = "crossover-win";
+  const title = document.createElement("p");
+  title.className = "crossover-win__title";
+  title.textContent = "🏳️ Você desistiu desta";
+  box.appendChild(title);
+  const detail = document.createElement("p");
+  detail.className = "profile-box__note";
+  if (state.revealedPath?.length) {
+    const names = state.revealedPath.map((step) =>
+      step.mediaType ? `🎬 ${step.name}` : step.name);
+    detail.textContent = `Um caminho possível era: ${names.join(" → ")}`;
+  } else {
+    detail.textContent =
+      "Não consegui revelar um caminho curto agora — mas o par tinha solução. "
+      + "Toque em “Novo par” e tente outro.";
+  }
+  box.appendChild(detail);
+  return box;
+}
+
+function buildCrossoverActions(state) {
+  const actions = document.createElement("div");
+  actions.className = "crossover-actions";
+  const add = (label, handler, className = "btn btn--ghost btn--small") => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = label;
+    button.addEventListener("click", () => handler(button));
+    actions.appendChild(button);
+    return button;
+  };
+
+  if (!state.finished) {
+    add("💡 Pedir dica · −150", async (button) => {
+      button.disabled = true;
+      try {
+        await crossoverHint(state);
+      } finally {
+        button.disabled = false;
+      }
+    });
+    if (state.chain.length > 1 || state.phase === "cast") {
+      add("↩ Desfazer passo", async () => {
+        if (state.phase === "cast") {
+          state.pendingTitle = null;
+          state.pendingCast = null;
+          state.phase = "title";
+        } else {
+          // Volta para a escolha do elenco do título anterior,
+          // sem precisar buscar o título de novo.
+          state.chain.pop(); // ator escolhido
+          const titleStep = state.chain.pop(); // título dele
+          const lastActor = [...state.chain].reverse()
+            .find((step) => step.kind === "actor");
+          state.currentActor = lastActor?.person || state.start;
+          if (titleStep?.kind === "title") {
+            state.pendingTitle = titleStep.title;
+            state.pendingCast = await fetchCrossoverCast(titleStep.title)
+              .catch(() => []);
+            state.phase = "cast";
+          }
+        }
+        state.message = null;
+        renderCrossover();
+      });
+    }
+    add("🏳️ Desistir e revelar", async (button) => {
+      button.disabled = true;
+      try {
+        state.revealedPath = state.knownPath
+          || await findCrossoverPath(state.start, state.target).catch(() => null);
+        state.phase = "givenup";
+        state.finished = true;
+        if (!state.recorded) {
+          state.recorded = true;
+          await saveCrossoverResult(0, false);
+        }
+        renderCrossover();
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+  add("👥 Desafiar um amigo", () => shareCrossoverChallenge(state));
+  add("🎮 Novo par", () => startNewCrossoverPair(), "btn btn--amber btn--small");
+  return actions;
+}
+
+/* Dica (−150): um título que continua um caminho curto.
+   Na fase do título, revela o próximo título de um caminho
+   curto a partir do ator atual. Na fase do elenco, revela
+   quem do elenco aproxima da chegada. A mesma dica repetida
+   não cobra de novo. */
+async function crossoverHint(state) {
+  const hintKey = state.phase === "cast"
+    ? `cast:${crossoverTitleKey(state.pendingTitle)}`
+    : `title:${state.currentActor.id}`;
+  if (state.lastHintKey === hintKey && state.message) {
+    showToast("Essa dica você já pegou — ela está logo acima. ✦");
+    return;
+  }
+  let text = null;
+  try {
+    if (state.phase === "cast") {
+      const targetKeys = new Set(
+        (await fetchCrossoverTitles(state.target.id)).map(crossoverTitleKey)
+      );
+      const chainIds = new Set(state.chain
+        .filter((step) => step.kind === "actor")
+        .map((step) => step.person.id));
+      const candidates = (state.pendingCast || [])
+        .filter((person) => !chainIds.has(person.id))
+        .slice(0, 25);
+      if (candidates.some((person) => person.id === state.target.id)) {
+        text = `💡 Dica: ${state.target.name} está neste elenco — escolha a chegada!`;
+      } else {
+        const checked = await crossoverInBatches(candidates, 6, async (person) => {
+          const titles = await fetchCrossoverTitles(person.id).catch(() => []);
+          const shared = titles.find((title) =>
+            targetKeys.has(crossoverTitleKey(title)));
+          return shared ? { person, shared } : null;
+        });
+        const found = checked.find(Boolean);
+        if (found) {
+          text = `💡 Dica: escolha ${found.person.name} — depois procure `
+            + `por “${found.shared.name}”, que tem ${state.target.name} no elenco.`;
+        }
+      }
+    } else {
+      const path = await findCrossoverPath(state.currentActor, state.target);
+      const nextTitle = path?.find((step) => step.mediaType);
+      if (nextTitle) {
+        text = `💡 Dica: procure por “${nextTitle.name}”`
+          + (nextTitle.year ? ` (${nextTitle.year})` : "")
+          + ` — ele continua um caminho curto até ${state.target.name}.`;
+      }
+    }
+  } catch {
+    text = null;
+  }
+  if (!text) {
+    state.message =
+      "Não achei uma dica curta agora (a TMDB pode estar lenta). "
+      + "Nenhum ponto foi tirado — tente de novo em instantes.";
+    state.messageError = true;
+    renderCrossover();
+    return;
+  }
+  state.hintsUsed += 1;
+  state.lastHintKey = hintKey;
+  state.message = text;
+  state.messageError = false;
+  renderCrossover();
+}
+
+/* Entre amigos (assíncrono e honesto): link com o mesmo par
+   e, se a partida acabou, a pontuação a bater. */
+async function shareCrossoverChallenge(state) {
+  const route = {
+    name: "crossover",
+    fromId: state.start.id,
+    toId: state.target.id,
+    pairNumber: state.pairNumber,
+    challengeScore: state.phase === "won" ? crossoverFinalScore(state) : null,
+  };
+  const url = `${location.origin}${location.pathname}${routeHash(route)}`;
+  const text =
+    `🎮 Desafio Crossover no ANIMSTAR: ligue ${state.start.name} a `
+    + `${state.target.name} no menor caminho! ${url}`;
+  try {
+    if (navigator.share) {
+      await navigator.share({ title: "Desafio Crossover — ANIMSTAR", text, url });
+      return;
+    }
+    throw new Error("sem compartilhamento nativo");
+  } catch (error) {
+    if (error?.name === "AbortError") return; // pessoa cancelou
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("👥 Link do desafio copiado! Mande para um amigo jogar o mesmo par.");
+    } catch {
+      window.prompt("Copie o link do desafio:", url);
+    }
+  }
+}
+
+function setupCrossover() {
+  document.getElementById("crossover-voltar")
+    .addEventListener("click", () => goBackOrHome());
+}
+
 /* ---------- Início ---------- */
 let initDone = false;
 
@@ -11636,6 +13279,8 @@ function init() {
   setupRatings();
   setupFriends();
   setupFavorites();
+  setupCrossover();
+  setupHall();
   setupPresence();
   setupPwa();
   setupRouter();
