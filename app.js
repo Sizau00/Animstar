@@ -1176,7 +1176,7 @@ function isMissingTableError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST205" || error?.code === "42P01" ||
     error?.code === "PGRST202" ||
-    (error?.status === 404 && /comments|comment_likes|watch_activity|friendships|profile_favorites|set_profile_favorite|move_profile_favorite|watch_time_ranking|follows|crossover_scores|hall_of_fame|my_ranking_position|profile_social_counts|record_crossover_result|my_crossover_record|relation|table|schema cache/i.test(message));
+    (error?.status === 404 && /comments|comment_likes|watch_activity|friendships|profile_favorites|set_profile_favorite|move_profile_favorite|watch_time_ranking|follows|crossover_scores|crossover_daily_results|hall_of_fame|my_ranking_position|profile_social_counts|record_crossover_result|my_crossover_record|relation|table|schema cache/i.test(message));
 }
 
 /* Garante duração (e, p/ série, episódios por temporada) dos
@@ -7713,15 +7713,23 @@ function parseRoute(hash) {
   if (head === "crossover") {
     const de = Number(query.get("de"));
     const para = Number(query.get("para"));
-    const par = Number(query.get("par"));
     const desafio = Number(query.get("desafio"));
+    const modo = query.get("modo");
+    const data = query.get("data") || "";
     return {
       name: "crossover",
+      // v24: dois modos. "diario" = um par por dia (data no
+      // endereço joga aquele dia); "infinito" = joga toda hora.
+      // Link antigo com de/para continua valendo como desafio
+      // do Infinito.
+      mode: modo === "infinito" ? "infinite"
+        : modo === "diario" || /^\d{4}-\d{2}-\d{2}$/.test(data)
+          ? "daily" : null,
+      dateKey: /^\d{4}-\d{2}-\d{2}$/.test(data) ? data : null,
       fromId: Number.isInteger(de) && de > 0 ? de : null,
       toId: Number.isInteger(para) && para > 0 ? para : null,
-      pairNumber: Number.isInteger(par) && par > 0 ? par : null,
       challengeScore: query.has("desafio") && Number.isInteger(desafio)
-        && desafio >= 0 && desafio <= 1000 ? desafio : null,
+        && desafio >= 0 && desafio <= 300 ? desafio : null,
     };
   }
   if (head === "calcada-da-fama" || head === "calcada") {
@@ -7797,9 +7805,12 @@ function routeHash(route) {
       return "#/estatisticas";
     case "crossover": {
       const params = new URLSearchParams();
+      if (route.mode === "infinite") params.set("modo", "infinito");
+      if (route.mode === "daily" && route.dateKey) {
+        params.set("data", route.dateKey);
+      }
       if (route.fromId) params.set("de", String(route.fromId));
       if (route.toId) params.set("para", String(route.toId));
-      if (route.pairNumber) params.set("par", String(route.pairNumber));
       if (route.challengeScore !== null && route.challengeScore !== undefined) {
         params.set("desafio", String(route.challengeScore));
       }
@@ -8956,6 +8967,7 @@ async function performFriendAction(action, profile, button) {
         : action === "cancel" ? "Pedido cancelado." : "Pedido recusado.");
     }
     await loadFriendships(true);
+    mySocialCounts = null; // amizade aceita/desfeita muda os contadores
     refreshFriendshipUI();
   } catch (error) {
     console.error("ANIMSTAR: falha na ação de amizade", error);
@@ -9019,7 +9031,11 @@ function buildFriendshipActions(profile) {
   } else if (state === "friends") {
     const label = document.createElement("span");
     label.className = "person-row__state person-row__state--friends";
-    label.textContent = "✓ amigos";
+    // v24: amizade aceita já conta como seguindo nos dois
+    // lados (SQL v12) — sem botão Seguir redundante. Antes do
+    // SQL, o rótulo não promete o que o contador ainda não faz.
+    label.textContent = friendsCountAsFollowing
+      ? "✓ Amigos · seguindo" : "✓ amigos";
     wrap.appendChild(label);
     addButton("Desfazer", "unfriend", "btn btn--ghost btn--small");
   } else if (state === "pending_sent") {
@@ -9076,9 +9092,60 @@ function refreshFriendshipUI() {
     const actions = document.getElementById("pp-actions");
     if (actions) {
       actions.replaceChildren(
-        ...buildFriendshipActions(publicProfileData.profile).childNodes);
+        ...buildPublicProfileActions(
+          publicProfileData.profile,
+          publicProfileData.followState,
+          publicProfileData.socialCounts));
     }
+    // Aceitar/desfazer amizade muda seguindo/seguidores dos
+    // dois lados: busca os contadores fresquinhos.
+    const profileId = publicProfileData.profile.id;
+    fetchSocialCounts(profileId).then((counts) => {
+      if (!counts || currentView !== "publicProfile"
+          || publicProfileData?.profile?.id !== profileId) return;
+      publicProfileData.socialCounts = counts;
+      const socialBox = document.getElementById("pp-social");
+      if (socialBox) {
+        socialBox.replaceChildren(buildSocialCounters(counts));
+      }
+      const box = document.getElementById("pp-actions");
+      if (box) {
+        box.replaceChildren(...buildPublicProfileActions(
+          publicProfileData.profile,
+          publicProfileData.followState, counts));
+      }
+    }).catch(() => {});
   }
+}
+
+/* Ações do perfil público: Seguir (só para quem não é amigo,
+   quando amizade já conta como seguir) + ações de amizade.
+   Amigo vê "✓ Amigos · seguindo" e Desfazer — sem botão
+   Seguir confuso. Se um dia desfizer a amizade e existir um
+   seguir manual anterior, o botão volta como "✓ Seguindo". */
+function buildPublicProfileActions(profile, followState, socialCounts) {
+  const nodes = [];
+  const me = currentUser()?.id;
+  const { state } = friendshipState(me, profile.id, friendships);
+  if (state === "self") {
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "btn btn--cyan btn--small";
+    edit.textContent = "Editar meu perfil";
+    edit.addEventListener("click", () => navigateTo({ name: "profile" }));
+    const label = document.createElement("span");
+    label.className = "person-row__state";
+    label.textContent = "é você ✦ (assim os outros te veem)";
+    nodes.push(label, edit);
+    return nodes;
+  }
+  const friendAlreadyFollows = state === "friends" && friendsCountAsFollowing;
+  if (!friendAlreadyFollows && followState !== null
+      && followState !== undefined) {
+    nodes.push(buildFollowButton(profile, followState, socialCounts));
+  }
+  nodes.push(...buildFriendshipActions(profile).childNodes);
+  return nodes;
 }
 
 /* ---------- Tela Amigos ---------- */
@@ -9478,7 +9545,7 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
       : Promise.resolve([]),
   ]);
   if (!stillHere()) return;
-  publicProfileData = { profile, items: items || [], summary };
+  publicProfileData = { profile, items: items || [], summary, followState, socialCounts };
 
   content.replaceChildren();
   const card = document.createElement("div");
@@ -9541,22 +9608,7 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
   const actions = document.createElement("div");
   actions.className = "person-row__actions pp-actions";
   actions.id = "pp-actions";
-  if (state !== "self" && followState !== null) {
-    actions.appendChild(buildFollowButton(profile, followState, socialCounts));
-  }
-  if (state === "self") {
-    const edit = document.createElement("button");
-    edit.type = "button";
-    edit.className = "btn btn--cyan btn--small";
-    edit.textContent = "Editar meu perfil";
-    edit.addEventListener("click", () => navigateTo({ name: "profile" }));
-    const label = document.createElement("span");
-    label.className = "person-row__state";
-    label.textContent = "é você ✦ (assim os outros te veem)";
-    actions.append(label, edit);
-  } else {
-    actions.append(...buildFriendshipActions(profile).childNodes);
-  }
+  actions.append(...buildPublicProfileActions(profile, followState, socialCounts));
   card.appendChild(actions);
   if (socialCounts) {
     const socialBox = document.createElement("div");
@@ -9614,7 +9666,7 @@ const HELP_CONTENT = {
       ["🏆 Ranking ANIMSTAR",
         "Na página inicial fica o top 5 em tempo assistido — mas só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém aparece sem escolher. Se você ligou, embaixo do top 5 aparece a sua colocação, mesmo fora dos cinco primeiros. Toque numa pessoa para abrir o perfil dela."],
       ["🎮 Crossover e ⭐ Calçada da Fama",
-        "No menu ☰ ficam o joguinho Crossover — feche a corrente de um ator até outro escolhendo títulos e atores do elenco, no menor caminho — e a Calçada da Fama, com os recordistas de séries, filmes, animes e do Crossover (só quem ligou “Aparecer no ranking”)."],
+        "No menu ☰ ficam o joguinho Crossover — feche a corrente de um ator até outro escolhendo títulos e atores do elenco, no menor caminho, no modo Diário (um par por dia) ou no Infinito (toda hora) — e a Calçada da Fama, com os recordistas de séries, filmes, animes e do Crossover (só quem ligou “Aparecer no ranking”)."],
       ["Voltar do celular",
         "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
     ],
@@ -9700,7 +9752,7 @@ const HELP_CONTENT = {
       ["⭐ Favoritos e 🏆 ranking",
         "Escolha 5 capas favoritas (anime, série ou filme misturados) para expor no seu perfil — toque numa vaga vazia, escolha da sua lista ou busque no catálogo, e use as setinhas para ordenar. Quem vê os favoritos segue a privacidade da sua lista. E se quiser disputar o top 5 de tempo assistido da página inicial, ligue “Aparecer no ranking” aqui no perfil: ele vem desligado e ninguém entra sem escolher."],
       ["Bio, seguindo e seguidores",
-        "No formulário do perfil você escreve sua bio (até 160 caracteres), que aparece no seu perfil público. No topo do perfil ficam os contadores: quantas pessoas você segue, quantas te seguem e quantos comentários você fez. Seguir é uma via só, como numa rede social — e não mexe nas amizades nem libera sua lista escondida."],
+        "No formulário do perfil você escreve sua bio (até 160 caracteres), que aparece no seu perfil público. No topo do perfil ficam os contadores: quantas pessoas você segue, quantas te seguem e quantos comentários você fez. Amigo aceito já conta como seguindo nos dois lados; para quem não é amigo, dá para seguir com o botão no perfil da pessoa. Seguir não libera sua lista escondida."],
       ["Amigos",
         "Na tela Amigos (menu ☰ ou botão no perfil) você busca pessoas pelo @, envia e responde pedidos e vê quais amigos estão online agora."],
     ],
@@ -9715,7 +9767,7 @@ const HELP_CONTENT = {
       ["Perfil público",
         "Toque numa pessoa para abrir o perfil dela: foto, nome, @, desde quando é membro, nível, medalhas e — conforme a privacidade que ela escolheu — a lista dela. O endereço é do tipo #/perfil/@username e dá para compartilhar."],
       ["Seguir × amizade",
-        "No perfil público de uma pessoa dá para seguir ela (uma via só, sem precisar de aceite) e também enviar pedido de amizade. São coisas separadas: seguir não libera a lista escondida de ninguém; quem libera, quando a escolha é “só amigos”, é a amizade aceita."],
+        "Amizade aceita já conta como seguindo nos dois lados nos contadores — amigo não precisa apertar Seguir. Para quem não é amigo, o botão Seguir no perfil público segue a pessoa sem precisar de aceite. Seguir não libera a lista escondida de ninguém; quem libera, quando a escolha é “só amigos”, é a amizade aceita. Desfazer a amizade tira o seguir automático (um seguir manual anterior continua)."],
       ["Privacidade da sua lista",
         "No seu perfil você escolhe quem vê sua lista: pública, só amigos (padrão) ou só você. Ninguém vê seu e-mail."],
     ],
@@ -9724,7 +9776,7 @@ const HELP_CONTENT = {
     title: "Como funciona o perfil público",
     items: [
       ["O que aparece para todo mundo",
-        "Foto, nome, @, bio, desde quando a pessoa é membro, se ela está online agora, o nível, as medalhas e os contadores de seguindo, seguidores e comentários. Dá para seguir a pessoa e/ou enviar pedido de amizade — são coisas separadas, e seguir não libera a lista escondida."],
+        "Foto, nome, @, bio, desde quando a pessoa é membro, se ela está online agora, o nível, as medalhas e os contadores de seguindo, seguidores e comentários. Se vocês já são amigos, aparece “✓ Amigos · seguindo”; se não, dá para seguir e/ou enviar pedido de amizade. Seguir não libera a lista escondida."],
       ["A lista depende da privacidade",
         "Cada pessoa escolhe quem vê a própria lista: pública, só amigos (padrão) ou só ela mesma. Se estiver escondida para você, a tela avisa — envie um pedido de amizade e, quando ela aceitar, os títulos aparecem (se a escolha dela for “só amigos”)."],
       ["Conquistas",
@@ -9770,22 +9822,26 @@ const HELP_CONTENT = {
     title: "Como funciona o Crossover",
     items: [
       ["A corrente de atores",
-        "Você recebe um ator de partida e um de chegada. Escolha um título (filme ou série) em que o ator atual trabalhou, depois um ator do elenco desse título, depois um título desse ator… até escolher o ator de chegada e fechar a corrente."],
-      ["Menor caminho e pontos",
-        "O par vale 1.000 pontos e a tela mostra quantos títulos tem o menor caminho. Usar título a mais que o menor caminho tira 100 pontos por título extra; cada dica tira 150. Vencendo, você fica com pelo menos 100 pontos."],
+        "Você recebe um ator de partida e um de chegada. Escolha um título (filme ou série) em que o ator atual trabalhou, depois um ator do elenco desse título, depois um título desse ator… até escolher o ator de chegada e fechar a corrente. A tela mostra quantos títulos tem o menor caminho."],
+      ["📅 Modo Diário (igual ao Termo/Contexto)",
+        "Um par por dia, o mesmo para todo mundo, virando à meia-noite de Brasília. O par de hoje vale 300 pontos. Perdeu um dia? Em “Dias anteriores” você escolhe a data e joga o par daquele dia, valendo 100 pontos. Dia futuro não dá para jogar."],
+      ["♾️ Modo Infinito",
+        "Jogue toda hora, quantas partidas quiser: cada vitória vale 100 pontos, com par novo sorteado a cada vez."],
+      ["Pontos e descontos",
+        "Título além do menor caminho e dica tiram pontos: no Diário de hoje, −30 por título extra e −45 por dica (mínimo de 30 ao vencer); no Infinito e em data passada, −10 e −15 (mínimo de 10). Os pontos de cada dia do Diário contam uma vez só: rejogar um dia já terminado é treino, sem pontos novos. Tudo que você ganha soma nos seus pontos acumulados."],
       ["Dica, desfazer e desistir",
-        "“Pedir dica” mostra um título que continua um caminho curto até a chegada. “Desfazer” volta um passo. “Desistir” revela um caminho possível — mas aí a partida não vale pontos."],
+        "“Pedir dica” mostra um título que continua um caminho curto até a chegada. “Desfazer” volta um passo. “Desistir” revela um caminho possível — mas aí a partida não vale pontos e, no Diário, o dia fica registrado com 0."],
       ["Entre amigos",
-        "“Desafiar um amigo” copia um link com o mesmo par. Seu amigo joga o mesmo desafio e vocês comparam a pontuação — cada um no seu tempo, sem precisar estar online junto."],
-      ["Recorde",
-        "Logado, seu melhor resultado fica guardado e pode entrar na Calçada da Fama, se você ligou “Aparecer no ranking” no perfil. Os elencos vêm da TMDB: título sem elenco cadastrado lá não entra na corrente."],
+        "“Desafiar um amigo” copia um link com o mesmo par (no Diário, o mesmo dia). Seu amigo joga o mesmo desafio e vocês comparam a pontuação — cada um no seu tempo, sem precisar estar online junto."],
+      ["Pontos acumulados e Calçada da Fama",
+        "Logado, seus pontos acumulados ficam guardados na conta e podem entrar na Calçada da Fama, se você ligou “Aparecer no ranking” no perfil. Visitante guarda só neste aparelho. Os elencos vêm da TMDB: título sem elenco cadastrado lá não entra na corrente."],
     ],
   },
   hall: {
     title: "Como funciona a Calçada da Fama",
     items: [
       ["Recordistas por tipo",
-        "Séries conta episódios assistidos, Filmes conta quantidade de filmes, Animes conta episódios assistidos e Crossover guarda a melhor pontuação no joguinho. O 01, 02 e 03 de cada categoria ganham dourado, prata e bronze."],
+        "Séries conta episódios assistidos, Filmes conta quantidade de filmes, Animes conta episódios assistidos e Crossover conta o total de pontos acumulados no joguinho (Diário + Infinito). O 01, 02 e 03 de cada categoria ganham dourado, prata e bronze."],
       ["Só quem escolheu aparecer",
         "Igual ao ranking da página inicial: só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém vira recordista sem escolher, e nenhum título da lista de ninguém aparece aqui."],
       ["Sua colocação",
@@ -11796,13 +11852,20 @@ function renderDetailSeasons() {
    ============================================================ */
 
 /* ---------- 64. Perfil social: bio, seguir e contadores ----------
-   "Seguir" é uma via só e separado das amizades: amigo segue
-   sendo pedido + aceite (é a amizade que libera lista "só
-   amigos"); seguir não libera nada, é só o contador social.
+   "Seguir" é uma via só: botão no perfil de quem não é amigo.
+   Amizade continua pedido + aceite (é ela que libera lista
+   "só amigos") e, desde a v24/SQL v12, amizade aceita já
+   conta como seguindo nos dois lados nos contadores — união
+   sem duplicar quem também apertou Seguir; desfazer a
+   amizade remove só o automático, o seguir manual fica.
    Antes do SQL v11, contadores/bio/botão simplesmente não
    aparecem — nada é inventado. */
 let mySocialCounts = null;
 let followsAvailable = null; // null = não sabemos; false = sem SQL v11
+// v24 (SQL v12): amizade aceita já entra nos contadores
+// seguindo/seguidores. O banco avisa com friends_counted;
+// antes disso, o site não finge que já conta.
+let friendsCountAsFollowing = false;
 
 async function fetchSocialCounts(userId) {
   try {
@@ -11811,10 +11874,12 @@ async function fetchSocialCounts(userId) {
       body: { target_user_id: userId },
     });
     if (!data || typeof data !== "object") return null;
+    if (data.friends_counted === true) friendsCountAsFollowing = true;
     return {
       following: Number(data.following) || 0,
       followers: Number(data.followers) || 0,
       comments: Number(data.comments) || 0,
+      friendsCounted: data.friends_counted === true,
     };
   } catch {
     return null; // pré-SQL v11 ou rede: sem contadores, sem quebrar
@@ -11938,7 +12003,7 @@ function buildFollowButton(profile, initialFollowing, socialCounts) {
    privacidade do ranking: só quem ligou "Aparecer no ranking"
    (quem filtra é o banco, função hall_of_fame do SQL v11).
    Séries e animes contam episódios assistidos; filmes contam
-   quantidade de filmes; Crossover, a melhor pontuação. */
+   quantidade de filmes; Crossover, o total de pontos acumulados. */
 const HALL_CATEGORIES = [
   { id: "series", title: "📺 Séries", unit: "episódios" },
   { id: "movies", title: "🎬 Filmes", unit: "filmes" },
@@ -12099,7 +12164,7 @@ async function loadHallOfFame() {
   note.textContent =
     "Só entra quem ligou “Aparecer no ranking” no próprio perfil. "
     + "Séries e animes contam episódios assistidos; filmes, quantidade de filmes; "
-    + "Crossover, a melhor pontuação no joguinho.";
+    + "Crossover, o total de pontos acumulados no joguinho (Diário + Infinito).";
   content.appendChild(note);
 }
 
@@ -12111,21 +12176,126 @@ function setupHall() {
 /* ---------- 62. Crossover: a corrente de atores ----------
    Partida e chegada são atores da TMDB. A pessoa escolhe um
    título (filme/série) do ator atual, depois um ator do
-   elenco, até fechar a corrente no ator de chegada.
-   O par é gerado por um passeio real de 2 títulos
-   (ator → título → ator → título → ator) e conferido: se
-   existisse caminho de 1 título, outro par é sorteado — o
-   "menor caminho" mostrado é de verdade. Cada passo é
-   validado contra o elenco real da TMDB. Pontuação: vale
-   1.000, −100 por título além do menor caminho, −150 por
-   dica, mínimo de 100 ao vencer. "Entre amigos" é assíncrono
-   e honesto: link com o mesmo par (e a pontuação a bater),
-   cada um joga no seu tempo. */
+   elenco, até fechar a corrente no ator de chegada. Cada
+   passo é validado contra o elenco real da TMDB.
+
+   v24 — dois modos (pedido do Sizau em 18/12/2026):
+   📅 Diário, igual Termo/Contexto: um par por dia, o MESMO
+      para todo mundo, virando à meia-noite de Brasília
+      (America/Sao_Paulo). O par de hoje vale 300 pontos;
+      jogar uma data passada perdida (arquivo de dias) vale
+      100. Os pontos de cada dia contam uma vez só — rejogar
+      dia terminado é treino, sem pontos novos. Dia futuro
+      não joga.
+   ♾️ Infinito: joga toda hora, par novo sorteado, cada
+      vitória vale 100 pontos.
+   Descontos proporcionais: título além do menor caminho e
+   dica tiram pontos (−30/−45 no Diário de hoje, mínimo 30;
+   −10/−15 nos outros, mínimo 10). Tudo soma nos pontos
+   acumulados (conta, se logado; aparelho, se visitante),
+   que alimentam a Calçada da Fama.
+
+   Como o par do dia é igual para todo mundo sem servidor:
+   os pares diários são uma lista curada e conferida de
+   antemão (passeio real ator→título→ator→título→ator com
+   dados TMDB, sem título em comum entre partida e chegada,
+   ou seja, menor caminho de exatamente 2 títulos), gravada
+   no código. A data escolhe o par por conta fixa: dia nº 1
+   = 18/12/2026, e cada dia seguinte anda um número. Assim
+   qualquer aparelho, em qualquer data passada, reproduz o
+   mesmo par — sem sorteio na hora. Ao abrir, o caminho
+   gravado é reconferido nos elencos atuais da TMDB; se a
+   TMDB tiver mudado e ele não fechar mais, o jogo procura
+   outro caminho curto e, se não achar, avisa honestamente
+   em vez de inventar. A lista tem 365 pares e depois
+   recomeça (quase um ano sem repetir).
+
+   "Entre amigos" é assíncrono e honesto: link com o mesmo
+   par (no Diário, o mesmo dia) e a pontuação a bater, cada
+   um joga no seu tempo. */
 // CROSSOVER_PURE_START
-function crossoverScore({ titlesUsed, shortest, hintsUsed, won }) {
+const CROSSOVER_DAILY_EPOCH = "2026-12-18"; // par diário nº 1
+// [partida, título1, ator do meio, título2, chegada]
+// Título: "m<id>" = filme, "t<id>" = série, ids da TMDB.
+const CROSSOVER_DAILY_PAIRS = [
+  [14977,"m17661",941239,"m6844",30553], [2524,"m181283",1925,"m443791",1202689], [528,"t734",15112,"t1668",14405], [589162,"m177572",2505,"m646097",1285], [30223,"m1585",17756,"m17058",81187], [30223,"m1585",77081,"m14580",55893],
+  [141801,"m9770",8891,"m2275",4512], [4091,"m10178",121323,"m872",198219], [13996,"m18727",121323,"m770",87545], [6949,"m9486",10730,"m463272",213394], [2233,"m10467",4173,"m297",4174], [1562430,"m339967",58224,"m138832",17696],
+  [13243,"t240",18897,"m9056",102883], [2055,"m138103",7090,"t4608",56323], [13243,"t141",57755,"m580489",1115], [1397778,"m576845",237455,"m270302",213394], [31,"m207932",72855,"t28379",20508], [543261,"m978592",934,"m282035",568657],
+  [1920,"m3509",57755,"m101299",237455], [64295,"m1137888",1100,"m861",14329], [15370,"m334541",1893,"m506281",556356], [1562430,"t124364",1785654,"t46639",6972], [65727,"m190859",190,"m11901",152701], [568657,"m848538",17419,"t60059",62765],
+  [568657,"m848326",4173,"m10195",7624], [589162,"m80304",23659,"m9398",7399], [33676,"m9636",5293,"m127380",13], [14977,"m17661",941239,"m1585",17756], [34902,"m12651",1954,"m329833",955], [572541,"m535581",884,"m335988",4173],
+  [65727,"m157351",10860,"t39852",8984], [2524,"m580489",1136406,"m205775",2039], [2055,"m9340",16851,"m82682",54693], [13,"m12186",4090,"m299",198219], [13243,"t1892",2888,"m453405",2296], [568657,"m282035",934,"m20662",121529],
+  [6193,"m68718",785,"m90",783], [2524,"m13809",17276,"m449443",92614], [81187,"m17058",7639,"m5996",8727], [137108,"m1001865",378,"m9504",1158], [2520942,"m133805",56734,"m481084",11514], [2524,"m281957",93491,"m530385",1373737],
+  [568657,"m523638",2963,"m754",8891], [8691,"m83533",204,"m298382",1331], [568657,"m848326",4173,"m7978",1331], [1247604,"t108978",64295,"t1420",11664], [115440,"t111803",11705,"m956",10182], [3258734,"t153312",85924,"m209451",4690],
+  [2055,"t1431",1951,"m795",2963], [572541,"m102780",36592,"m50456",8783], [572541,"m244517",1665,"m956",11108], [34902,"m3933",20766,"m7985",22970], [1172108,"t1431",1951,"m9383",25702], [67378,"m11618",1922,"m1844",10182],
+  [1190668,"m384680",88124,"t1396",783], [2524,"m76341",6885,"m337339",976], [11288,"m1375441",61263,"t39272",177231], [54882,"m567604",1545693,"m475557",73421], [137108,"m661231",11355,"m49013",3895], [2223752,"m447277",55536,"m109431",589162],
+  [81187,"m17058",17756,"m1585",77081], [589162,"m109431",418,"m8872",12073], [137108,"t61828",13014,"m581726",13240], [572541,"t130853",63312,"m100241",6383], [572541,"t1396",783,"m109431",589162], [30614,"m10637",5292,"m602269",2941461],
+  [10990,"m12444",2440,"m122906",234352], [10990,"m109414",41089,"t153312",81685], [3533574,"t196950",1256603,"t240411",65510], [572541,"m522402",31,"m13448",1640], [137108,"m760774",4173,"m76338",7624], [141801,"m9770",8891,"m2976",4690],
+  [3533574,"t196950",1256603,"t85937",1563442], [10990,"m86834",934,"m616037",3613218], [2233,"m10498",20212,"m88794",1023139], [141801,"t1892",2888,"m11321",57755], [2676077,"t124364",5887,"m8881",25072], [2233,"m23685",4808,"t63247",228],
+  [1397778,"t71809",1251069,"m1077280",1003], [1267240,"m346698",15735,"m337339",976], [137108,"m246860",56734,"m639721",25072], [587020,"t33907",130977,"m85889",1665], [1920,"m44214",1925,"m60670",1003], [589162,"m109431",418,"t1409",56365],
+  [13243,"t141",57755,"m291805",103], [13243,"t1892",2888,"m8960",6885], [2223752,"m447404",2440,"m285",1640], [6949,"m9386",190,"m10747",19968], [2233,"m11821",57755,"m101299",27972], [3258734,"t153312",2203,"m4643",6574],
+  [33676,"m157544",454,"m59108",776], [30553,"m22998",14639,"t107113",77948], [528,"m14615",4302,"m301",198219], [1247604,"t108978",64295,"m101299",13014], [13243,"t240",18897,"m10204",1100], [933238,"t57092",47627,"m1808",3894],
+  [30223,"m1585",941239,"m17661",14977], [3895,"m9722",4090,"m2897",121323], [933238,"m479455",7056,"m463272",213394], [88978,"m24807",30530,"m34106",2782], [568657,"m848326",4173,"m551332",378], [587020,"m1242265",1216606,"t57243",66431],
+  [33676,"m1811",9205,"m36643",517], [30223,"m3083",6463,"m9359",1038], [976,"m615656",78871,"m535167",2113005], [1245,"m399174",819,"m23082",41089], [33676,"t46786",1173984,"m193612",237455], [3258734,"m1146302",138,"m396194",947],
+  [137108,"m246860",56734,"m19913",11664], [1397778,"m381288",5530,"m51052",34902], [39459,"m522478",9827,"m97367",21089], [2524,"m281957",93491,"m198663",25663], [65727,"m157351",10860,"m34544",3896], [33676,"m9636",5293,"m392044",955],
+  [87545,"m770",30017,"m1976",4958], [78902,"m1585",941239,"m17661",14977], [2520942,"t124364",1927025,"t71712",1281], [528,"t734",15112,"t1668",4491], [54882,"m1168190",543530,"m447365",93491], [30553,"m3114",4316,"m927",783],
+  [33676,"m1249",17346,"m12165",6885], [2233,"m9605",10431,"m429200",11288], [85,"m58",378,"t65708",2524], [2963,"m8224",73421,"m69",418], [287,"m652",2039,"m346648",1470911], [141801,"m9770",8891,"m18487",5292],
+  [589162,"m246403",85,"m338952",9642], [14977,"m996",121323,"m872",198219], [3258734,"m1146302",18277,"m1640",454], [2520942,"m133805",1231,"m68737",1229], [1892,"m286217",612216,"m14016",25251], [1496341,"t299167",516,"m291328",23882],
+  [65727,"t83127",1059597,"m356305",17419], [528,"m75",517,"m32657",139], [10990,"m321612",2283,"m131634",58502], [2520942,"m133805",1231,"m330",488], [8691,"m299536",91606,"m57212",1665], [543261,"t57243",66431,"t203857",17328],
+  [30124,"m25970",121323,"m996",14977], [933238,"t57092",47627,"m296096",237455], [18897,"m274862",454,"m504172",1902], [1267240,"m346698",30614,"m369972",8785], [1136406,"m580489",1115,"t1621",15370], [933238,"m575264",500,"m180",81685],
+  [30223,"m3083",120785,"m1976",4958], [4958,"m3088",4302,"m14615",1370580], [587020,"m606234",13014,"m672",10993], [6102,"m32294",198219,"m9277",152701], [30223,"m3083",6463,"m34106",14453], [34902,"t236235",115150,"m157351",65727],
+  [2233,"m1689",6384,"m263472",224513], [1496341,"t1413",34490,"m446354",88124], [9073,"m22692",30530,"m770",87545], [73968,"m441282",109513,"m330483",20374], [65727,"m13668",3196,"m241",57755], [1397778,"m377264",10431,"m4960",87007],
+  [1995207,"t38472",78080,"m12658",6968], [3258734,"t153312",785,"m468",8767], [2227,"m9836",2157,"m12159",18750], [54882,"m454639",17605,"m299536",60898], [10990,"m674",10980,"m457335",1372369], [65727,"m13668",3196,"m1957",16866],
+  [1995207,"t46952",13548,"t213375",6162], [109776,"m596",4958,"m13524",8253], [1172108,"m47933",150899,"m294993",62410], [30614,"m746036",18589,"t79593",52947], [1397778,"m556678",137108,"t247718",1399747], [2520942,"m133805",56734,"m33217",18324],
+  [1247604,"t108978",64295,"m799583",73968], [1562430,"t124364",5887,"m541671",6384], [85,"m1878",6886,"t119051",2604515], [16828,"m1771",60898,"m522016",64439], [3533574,"t196950",1256603,"t63145",992869], [505710,"m1170608",933238,"m501170",21089],
+  [1562430,"t124364",2578201,"t71712",1281], [589162,"m49527",228,"t63247",11006], [1190668,"m646380",16828,"m9738",7624], [6193,"m4148",35029,"m77016",76511], [14977,"m996",4091,"m46878",4958], [1233935,"m8696",8785,"m401981",72129],
+  [3258734,"m1146302",62,"m95",887], [933238,"t57092",47627,"t247718",2524], [34902,"m25475",140,"m8584",887], [1247604,"t108978",64295,"m308531",19537], [109776,"m596",4958,"m9474",15140], [85,"m259316",2372,"t106379",989325],
+  [12094,"m809",12073,"m8872",18977], [34902,"t107113",77948,"m26505",1281], [67378,"m10897",14639,"m400155",884], [10990,"m673",10993,"m301355",20374], [2055,"m562",62,"m1571",18082], [1095107,"m24807",121323,"m759",4316],
+  [1995207,"t38472",78080,"m6557",50463], [15370,"m591634",517,"m334074",1446006], [67378,"m11618",887,"m406997",1590759], [933238,"m579047",76511,"m301355",20374], [2520942,"m133805",20750,"m424139",8944], [78902,"m1585",17756,"m17058",7639],
+  [34902,"t5303",5049,"m184315",933238], [1221076,"m1093231",62747,"m157354",135651], [41269,"t734",15112,"m37821",26723], [528,"m75",524,"m616037",74568], [1247604,"t108978",64295,"m1137888",1100], [12094,"t107113",77948,"m475303",15556],
+  [14977,"m996",121323,"m821",93624], [974169,"m1153714",20766,"m9513",34902], [1397778,"m480857",10882,"m36669",10885], [2055,"m68812",16828,"m99861",39459], [14977,"m996",121323,"m770",87545], [1221076,"m1093231",62747,"t1431",1951],
+  [109776,"m37698",198219,"m15",119547], [1172108,"m203835",10431,"m1946",5293], [13,"m321741",7447,"m4011",528], [67378,"m11618",887,"m9428",7399], [1095107,"m3088",975692,"m995",3383], [15370,"m591634",517,"m710",48],
+  [1247604,"t108978",64295,"m385687",12835], [2055,"m68812",16828,"m550988",38673], [73968,"m533535",10297,"m152532",18324], [2223752,"m447404",73044,"m12600",62318], [3533574,"t196950",1256603,"t45782",1248340], [30124,"m25970",120785,"m3083",30223],
+  [81187,"m17058",17756,"m1585",4303], [39459,"m150689",1640,"m8195",1003], [1136406,"m271110",3141,"m10377",4517], [4091,"m46878",4958,"m3086",120785], [17756,"m34106",121323,"m759",4316], [1920,"m9587",205,"m96936",1094091],
+  [1496341,"t299167",516,"m342737",18050], [141801,"t1400",15886,"m497698",35029], [11701,"m27576",23626,"m2080",78110], [2963,"m2757",6949,"m10047",1925], [109776,"m596",30017,"m32294",6102], [1221076,"m826769",1428070,"m746419",1271],
+  [1562430,"t124364",5887,"m24021",11288], [71580,"m4347",5530,"m2977",2505], [64295,"m1265609",6065,"m10559",8767], [54882,"m383498",1892,"m2502",1372], [1233935,"m8696",15735,"m384018",976], [1172108,"m47933",1094091,"m510388",137905],
+  [1562430,"t124364",6195,"m1562",9827], [6102,"m32294",198219,"m26690",4958], [1892,"m22954",192,"m75656",19119], [1233935,"m8696",15735,"m41216",1331], [1245,"m240832",192,"m186",65727], [1496341,"m56292",121529,"m542178",5293],
+  [287,"m383498",16851,"m6977",572541], [12094,"m449563",192944,"t39272",177231], [287,"t1668",4491,"m9767",12708], [16483,"m1246",16501,"m38541",37014], [1496341,"t1413",34490,"m50837",550843], [1221076,"m826769",1428070,"m940551",518],
+  [543261,"m283995",51329,"m97367",21089], [109776,"m37698",120785,"m25970",30124], [30124,"m25970",120785,"m3083",6463], [30124,"m25970",121323,"m574",78902], [2223752,"m1314481",1813,"m241259",1283], [1496341,"m56292",500,"m575264",556356],
+  [2223752,"m447404",10859,"m238615",2282], [71580,"m299534",16828,"m24428",60878], [71580,"m4347",5530,"m68727",1925], [15274,"m9447",3489,"m429197",1665], [109776,"m37698",198219,"m11223",15112], [15370,"m375183",1651362,"m300671",17697],
+  [141801,"t1400",15886,"m5825",3196], [2223752,"m447404",2440,"m19585",884], [67378,"m11618",887,"m116741",9827], [30124,"m25970",120785,"m1585",77081], [2676077,"t124364",2520942,"m133805",20750], [17755,"m3083",6463,"m9359",1038],
+  [505710,"t85552",2034418,"m524216",6574], [2638587,"m628847",543530,"m447365",93491], [88978,"m24807",198219,"m9277",152701], [15370,"m591634",517,"m714",1620], [54882,"t1407",6194,"m454",5723], [54882,"m533535",6968,"m2080",2387],
+  [73968,"m791373",880,"m68734",4029], [67378,"m1090",352,"t48891",62861], [2963,"m1250",16431,"m38579",72095], [87545,"m770",4303,"m1585",77081], [11701,"m1996",20519,"m13807",63582], [1095107,"m24807",121323,"m11462",3363],
+  [1233935,"m8696",15735,"m385687",12835], [18897,"m274862",454,"m168672",3894], [1920,"m13475",74568,"m533535",2324569], [1136406,"m418879",71580,"m57212",1665], [18897,"m614930",9827,"t76479",1372], [81187,"m17058",17756,"m34106",14453],
+  [18897,"m6038",27428,"m476669",2074238], [1136406,"m1368337",1892,"m298",1925], [6193,"m2567",112,"m122917",72095], [1095107,"m24807",198219,"m11223",228], [30530,"m596",4958,"m9474",15140], [1920,"m204082",976,"m76163",78110],
+  [1172108,"m299537",9642,"m274857",956], [15370,"m10461",10697,"t57243",66431], [587020,"m698128",543261,"m353486",1597855], [30530,"m34106",6463,"m8348",1229], [976,"m615656",78871,"m842675",25246], [287,"m4944",18999,"m580489",2524],
+  [30124,"m25970",120785,"m31997",2782], [16828,"m13455",501,"m11529",25702], [1813,"m241259",1283,"m829280",2451415], [2676077,"t124364",3118207,"m1337562",118545], [87545,"m770",30017,"m16442",4302], [1995207,"t38472",78080,"t4586",55536],
+  [15274,"m10024",7447,"m160588",21127], [115440,"t1639",17303,"m173897",63], [5081,"m7978",1331,"m9598",2505], [1233935,"m8696",8785,"t84773",1321628], [1373737,"m1003596",22226,"m4964",41089], [6949,"m10220",15370,"m375183",1651362],
+  [1221076,"m334074",517,"m379149",18897], [3533574,"t196950",1256603,"t73223",131563], [976,"m27578",1336,"m75948",25251], [3533574,"t196950",1256603,"t82684",1248374], [39459,"t91363",2954,"m105864",16431], [6193,"m3131",1665,"m637649",7497],
+  [6102,"m32294",2782,"m34106",17756], [1221076,"t107113",77948,"m318846",3141], [1920,"m204082",6574,"m68735",77700], [1590797,"t66732",1356210,"m763215",1108907], [587020,"m1242265",65731,"m1088166",1318650], [2676077,"t124364",5887,"m139519",36594],
+  [528,"m75",516,"m299537",7624], [4091,"m46878",3895,"m27205",2524], [16828,"m646380",112,"m120",48], [941239,"m6844",30553,"m22998",14639], [87545,"m770",121323,"m11462",3363], [73968,"m1202033",1283,"m118",1285],
+  [6949,"m9313",41419,"t61859",1590759], [15274,"m378236",2387,"m263115",20766], [505710,"m1170608",933238,"m579047",76511], [556356,"m76757",18973,"m11425",69395], [15274,"m9836",6968,"m316029",933238], [3363,"m11462",121323,"m996",14977],
+  [85,"m1878",6886,"t117488",60878], [12094,"m14836",501,"m50620",72095], [74568,"m43074",174727,"t39272",177231], [287,"m107",976,"m615656",78871], [85,"m166426",116,"m508",25663], [941239,"m1585",120785,"m37698",109776],
+  [85,"m57201",1283,"m45269",49971], [2676077,"t124364",5887,"m2266",5293], [2963,"m71676",8785,"m48171",13014], [3895,"m9693",2296,"m63207",989325], [1995207,"t38472",78080,"t15632",58224], [11288,"m504949",1190668,"m384680",3894],
+  [81187,"m17058",17756,"m1585",941239], [2676077,"t124364",1562430,"m339967",58224], [12094,"t96608",1408809,"t93289",205258], [6949,"m82654",3292,"t110492",418], [1190668,"m157336",1892,"m2503",349], [976,"m138103",1336,"m944",612216],
+  [30614,"m82682",418,"m109431",589162], [1233935,"m8696",8785,"m791373",934], [3223,"m7446",70851,"m9739",13243], [500,"m616",9195,"m931285",1372], [17755,"m3083",3383,"m770",87545], [63312,"m100241",2440,"m1290821",1389549],
+  [9073,"m630",8517,"m596",109776], [18897,"m10771",33259,"m10833",4004], [1172108,"t79242",934289,"m25769",15555], [500,"m353081",7447,"m11836",6574], [15274,"m14746",5293,"m392044",39187],
+];
+
+function crossoverBaseScore(mode, isToday) {
+  return mode === "daily" && isToday ? 300 : 100;
+}
+function crossoverScore({ mode = "infinite", isToday = false,
+  titlesUsed, shortest, hintsUsed, won }) {
   if (!won) return 0;
+  const base = crossoverBaseScore(mode, isToday);
   const extra = Math.max(0, (titlesUsed || 0) - (shortest || titlesUsed || 0));
-  return Math.max(100, 1000 - extra * 100 - (hintsUsed || 0) * 150);
+  const extraCost = base === 300 ? 30 : 10;
+  const hintCost = base === 300 ? 45 : 15;
+  const minimum = base === 300 ? 30 : 10;
+  return Math.max(minimum, base - extra * extraCost - (hintsUsed || 0) * hintCost);
+}
+function crossoverHintCost(mode, isToday) {
+  return crossoverBaseScore(mode, isToday) === 300 ? 45 : 15;
 }
 function crossoverTitleKey(title) {
   return `${title.mediaType}:${title.id}`;
@@ -12161,14 +12331,61 @@ function normalizeCrossoverTitle(raw) {
 function crossoverChainTitles(chain) {
   return (chain || []).filter((step) => step.kind === "title").length;
 }
+/* Data de hoje em Brasília (America/Sao_Paulo), "YYYY-MM-DD":
+   é ela que decide qual é o par do dia, igual para todo
+   mundo, mesmo para quem está em outro fuso. */
+function crossoverTodayKey(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(now);
+  const get = (type) => parts.find((part) => part.type === type)?.value;
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+function crossoverDateToUtcMs(dateKey) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey || "");
+  if (!match) return null;
+  return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12);
+}
+/* Número do par diário de uma data (nº 1 = 18/12/2026), ou
+   null para data inválida/anterior ao começo do jogo. */
+function crossoverDayNumber(dateKey) {
+  const ms = crossoverDateToUtcMs(dateKey);
+  const epochMs = crossoverDateToUtcMs(CROSSOVER_DAILY_EPOCH);
+  if (ms === null || ms < epochMs) return null;
+  return Math.round((ms - epochMs) / 86400000) + 1;
+}
+function crossoverDateKeyForDayNumber(dayNumber) {
+  const epochMs = crossoverDateToUtcMs(CROSSOVER_DAILY_EPOCH);
+  const date = new Date(epochMs + (dayNumber - 1) * 86400000);
+  return date.toISOString().slice(0, 10);
+}
+/* O par curado daquela data — mesma conta em todo aparelho. */
+function crossoverDailyPairForDate(dateKey) {
+  const dayNumber = crossoverDayNumber(dateKey);
+  if (!dayNumber || !CROSSOVER_DAILY_PAIRS.length) return null;
+  const index = ((dayNumber - 1) * 37) % CROSSOVER_DAILY_PAIRS.length;
+  return { dayNumber, pair: CROSSOVER_DAILY_PAIRS[index] };
+}
+function crossoverFormatDate(dateKey) {
+  const ms = crossoverDateToUtcMs(dateKey);
+  if (ms === null) return dateKey || "";
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "UTC", day: "numeric", month: "short", year: "numeric",
+  }).format(new Date(ms));
+}
 // CROSSOVER_PURE_END
 
 const crossoverPersonCache = new Map();
 const crossoverTitlesCache = new Map();
 const crossoverCastCache = new Map();
-let crossoverState = null;
+let crossoverMode = "daily"; // aba aberta: "daily" | "infinite"
+let crossoverState = null; // partida do modo aberto
+const crossoverStates = { daily: null, infinite: null };
+let crossoverShowArchive = false;
 let crossoverToken = 0;
-let crossoverRecord = null; // recorde do usuário logado (SQL v11)
+let crossoverRecord = null; // recorde/pontos do logado (SQL v11/v12)
+let crossoverDbV12 = null; // null = não sabemos; false = pré-SQL v12
 
 const crossoverPhotoUrl = (person, size = "w185") =>
   person?.profilePath ? `${TMDB_CONFIG.image}/${size}${person.profilePath}` : null;
@@ -12184,6 +12401,17 @@ async function fetchCrossoverPerson(personId) {
   if (!person) throw new Error("Ator não encontrado na TMDB.");
   crossoverPersonCache.set(personId, person);
   return person;
+}
+
+/* Título pelo código gravado do par diário ("m123"/"t123"). */
+async function fetchCrossoverTitleByCode(code) {
+  const mediaType = code?.startsWith("t") ? "tv" : "movie";
+  const id = Number(String(code || "").slice(1));
+  if (!id) throw new Error("Título do par diário inválido.");
+  const raw = await tmdbFetch(`${mediaType}/${id}`);
+  const title = normalizeCrossoverTitle({ ...raw, media_type: mediaType });
+  if (!title) throw new Error("Título não encontrado na TMDB.");
+  return title;
 }
 
 /* Filmografia (atuação) de um ator, títulos mais populares
@@ -12246,9 +12474,7 @@ async function crossoverInBatches(items, size, fn) {
 
 /* Menor caminho (até 2 títulos) entre dois atores, com dados
    reais. Devolve [ator, título, ator, ...] ou null se não
-   achar dentro dos limites de busca (títulos/atores mais
-   populares primeiro — pares gerados pelo jogo sempre têm
-   caminho de 2 por construção). */
+   achar dentro dos limites de busca. */
 async function findCrossoverPath(fromPerson, toPerson, { maxTitles = 2 } = {}) {
   if (fromPerson.id === toPerson.id) return [fromPerson];
   const fromTitles = (await fetchCrossoverTitles(fromPerson.id))
@@ -12298,9 +12524,9 @@ function crossoverRandomPick(list, random = Math.random) {
   return list[Math.floor(random() * list.length)];
 }
 
-/* Gera um par com menor caminho de exatamente 2 títulos:
-   passeio real ator→título→ator→título→ator, rejeitando par
-   que feche em 1 título (conferido nas filmografias). */
+/* Par sorteado do modo Infinito, menor caminho de exatamente
+   2 títulos: passeio real ator→título→ator→título→ator,
+   rejeitando par que feche em 1 título. */
 async function generateCrossoverPair() {
   const page = 1 + Math.floor(Math.random() * 3);
   const json = await tmdbFetch("person/popular", { page: String(page) });
@@ -12357,22 +12583,98 @@ async function generateCrossoverPair() {
   throw new Error("Não consegui montar um par agora. Toque em “Novo par” para tentar de novo.");
 }
 
-function nextCrossoverPairNumber() {
-  let current = 51;
+/* ---------- Pontos e dias guardados no aparelho ----------
+   Visitante guarda tudo aqui; logado guarda na conta (SQL
+   v12) e o aparelho vira espelho para o arquivo de dias.
+   Migração da v23: o contador de pares recomeça do nº 1
+   (pedido do Sizau — antes começava em 51, de enfeite) e o
+   recorde da escala antiga (1.000) converte proporcional
+   para a nova (300), sem inflar. */
+function migrateCrossoverLocal() {
   try {
-    current = Number(localStorage.getItem("animstar.crossover.pair")) || 51;
-    localStorage.setItem("animstar.crossover.pair", String(current + 1));
-  } catch { /* sem armazenamento, número é só enfeite */ }
-  return current + 1;
+    if (localStorage.getItem("animstar.crossover.scale") !== "2") {
+      const oldBest = Number(localStorage.getItem("animstar.crossover.best")) || 0;
+      const converted = Math.round(oldBest * 0.3);
+      if (oldBest) {
+        localStorage.setItem("animstar.crossover.best", String(converted));
+      }
+      if (!localStorage.getItem("animstar.crossover.localStats")) {
+        localStorage.setItem("animstar.crossover.localStats", JSON.stringify({
+          total: converted, wins: 0, games: 0, dailyWins: 0, infiniteWins: 0,
+        }));
+      }
+      localStorage.setItem("animstar.crossover.scale", "2");
+    }
+    // Contador antigo (começava em 51) sai de cena: o Infinito
+    // numera do nº 1 e o Diário numera pela data.
+    localStorage.removeItem("animstar.crossover.pair");
+  } catch { /* sem armazenamento, o jogo segue sem guardar */ }
 }
 
+function crossoverIdentityKey() {
+  return currentUser()?.id || "visitante";
+}
+function crossoverLocalStats() {
+  try {
+    const raw = JSON.parse(
+      localStorage.getItem("animstar.crossover.localStats") || "null");
+    if (raw && typeof raw === "object") {
+      return {
+        total: Number(raw.total) || 0,
+        wins: Number(raw.wins) || 0,
+        games: Number(raw.games) || 0,
+        dailyWins: Number(raw.dailyWins) || 0,
+        infiniteWins: Number(raw.infiniteWins) || 0,
+      };
+    }
+  } catch { /* recomeça */ }
+  return { total: 0, wins: 0, games: 0, dailyWins: 0, infiniteWins: 0 };
+}
+function saveCrossoverLocalStats(stats) {
+  try {
+    localStorage.setItem("animstar.crossover.localStats", JSON.stringify(stats));
+  } catch { /* enfeite */ }
+}
+function crossoverLocalDaily() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(
+      `animstar.crossover.daily.${crossoverIdentityKey()}`) || "null");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch { return {}; }
+}
+function saveCrossoverLocalDaily(map) {
+  try {
+    localStorage.setItem(
+      `animstar.crossover.daily.${crossoverIdentityKey()}`,
+      JSON.stringify(map));
+  } catch { /* enfeite */ }
+}
 function crossoverLocalBest() {
   try {
     return Number(localStorage.getItem("animstar.crossover.best")) || 0;
   } catch { return 0; }
 }
+/* Dias do Diário já terminados: conta (banco) + aparelho. */
+function crossoverDailyResultsMap() {
+  const map = { ...crossoverLocalDaily() };
+  (crossoverRecord?.daily_results || []).forEach((row) => {
+    if (row?.date) map[row.date] = { score: Number(row.score) || 0, won: row.won === true };
+  });
+  return map;
+}
+function nextInfinitePairNumber() {
+  let next = 1;
+  try {
+    const current = Number(
+      localStorage.getItem("animstar.crossover.infinitePair")) || 0;
+    next = current + 1;
+    localStorage.setItem("animstar.crossover.infinitePair", String(next));
+  } catch { /* sem armazenamento, número é só enfeite */ }
+  return next;
+}
 
 async function loadCrossoverRecord() {
+  migrateCrossoverLocal();
   if (!currentUser()) {
     crossoverRecord = null;
     return null;
@@ -12381,29 +12683,113 @@ async function loadCrossoverRecord() {
     crossoverRecord = await restFetch("/rest/v1/rpc/my_crossover_record", {
       method: "POST", body: {},
     });
+    if (crossoverRecord && crossoverRecord.total_points !== undefined) {
+      crossoverDbV12 = true;
+    }
   } catch {
-    crossoverRecord = null; // pré-SQL v11: recorde fica só no aparelho
+    crossoverRecord = null; // pré-SQL v11: pontos só no aparelho
   }
   return crossoverRecord;
 }
 
-async function saveCrossoverResult(score, won) {
-  try {
-    const best = crossoverLocalBest();
-    if (score > best) {
-      localStorage.setItem("animstar.crossover.best", String(score));
+/* Registra o fim da partida. Diário: pontos contam uma vez
+   por data (banco e aparelho conferem); rejogar é treino.
+   Devolve { counted, score }. */
+async function saveCrossoverResult(state, score, won) {
+  migrateCrossoverLocal();
+  const isDaily = state.mode === "daily";
+  const localDaily = crossoverLocalDaily();
+  const alreadyLocal = isDaily && Boolean(localDaily[state.dateKey]);
+  const alreadyDb = isDaily && (crossoverRecord?.daily_results || [])
+    .some((row) => row?.date === state.dateKey);
+  let counted = !(alreadyLocal || alreadyDb);
+
+  if (counted) {
+    if (isDaily) {
+      localDaily[state.dateKey] = { score, won };
+      saveCrossoverLocalDaily(localDaily);
     }
-  } catch { /* enfeite */ }
-  if (!currentUser()) return null;
-  try {
-    crossoverRecord = await restFetch("/rest/v1/rpc/record_crossover_result", {
-      method: "POST",
-      body: { p_score: score, p_won: won },
-    });
-    return crossoverRecord;
-  } catch {
-    return null; // pré-SQL v11: joga igual, só não guarda no banco
+    const stats = crossoverLocalStats();
+    stats.total += score;
+    stats.games += 1;
+    if (won) {
+      stats.wins += 1;
+      if (isDaily) stats.dailyWins += 1;
+      else stats.infiniteWins += 1;
+    }
+    saveCrossoverLocalStats(stats);
+    try {
+      if (score > crossoverLocalBest()) {
+        localStorage.setItem("animstar.crossover.best", String(score));
+      }
+    } catch { /* enfeite */ }
   }
+
+  if (!currentUser() || !counted) return { counted, score };
+  try {
+    const result = await restFetch(
+      "/rest/v1/rpc/record_crossover_result_v2", {
+        method: "POST",
+        body: {
+          p_mode: state.mode,
+          p_score: score,
+          p_won: won,
+          p_play_date: isDaily ? state.dateKey : null,
+        },
+      });
+    crossoverDbV12 = true;
+    if (result && typeof result === "object") {
+      const dailyResults = [...(crossoverRecord?.daily_results || [])];
+      if (isDaily && result.counted) {
+        dailyResults.push({ date: state.dateKey, score, won });
+      }
+      crossoverRecord = { ...result, daily_results: dailyResults };
+      counted = result.counted !== false;
+    }
+    return { counted, score };
+  } catch (error) {
+    if (isMissingTableError(error)) {
+      // Pré-SQL v12: caminho antigo guarda recorde/vitórias.
+      // Manda na escala antiga (×1.000/300) para a conversão
+      // do SQL v12 devolver o valor certo depois.
+      crossoverDbV12 = false;
+      try {
+        const legacy = await restFetch(
+          "/rest/v1/rpc/record_crossover_result", {
+            method: "POST",
+            body: { p_score: Math.round(score / 0.3), p_won: won },
+          });
+        if (legacy && typeof legacy === "object") {
+          crossoverRecord = {
+            ...legacy,
+            best_score: Math.round((Number(legacy.best_score) || 0) * 0.3),
+            daily_results: crossoverRecord?.daily_results || [],
+          };
+        }
+      } catch { /* joga igual, só não guarda no banco */ }
+    }
+    return { counted, score };
+  }
+}
+
+function crossoverNewState(fields) {
+  return {
+    challengeScore: null,
+    chain: [{ kind: "actor", person: fields.start }],
+    currentActor: fields.start,
+    phase: "title",
+    pendingTitle: null,
+    pendingCast: null,
+    hintsUsed: 0,
+    lastHintKey: null,
+    message: null,
+    messageError: false,
+    finished: false,
+    recorded: false,
+    countedPoints: null,
+    alreadyPlayed: false,
+    ...fields,
+  };
 }
 
 function showCrossoverView(route = {}, { scroll = true } = {}) {
@@ -12415,33 +12801,166 @@ function showCrossoverView(route = {}, { scroll = true } = {}) {
   updateHelpButton();
   updateDrawerActive();
   if (scroll) section.scrollIntoView({ behavior: "smooth" });
+  migrateCrossoverLocal();
 
-  const samePair = crossoverState
-    && (!route.fromId || crossoverState.start.id === route.fromId)
-    && (!route.toId || crossoverState.target.id === route.toId)
-    // Link de desafio sempre começa uma partida nova do par,
-    // mesmo se a pessoa já jogou esses atores antes.
-    && !(route.fromId && route.toId
-      && (crossoverState.finished || route.challengeScore != null
-        || (route.pairNumber
-          && route.pairNumber !== crossoverState.pairNumber)));
-  if (samePair) {
-    renderCrossover();
+  // Guarda a partida do modo que estava aberto.
+  if (crossoverState) crossoverStates[crossoverState.mode] = crossoverState;
+
+  const todayKey = crossoverTodayKey();
+  let mode = route.mode
+    || (route.fromId && route.toId ? "infinite" : crossoverMode);
+  if (route.dateKey) mode = "daily";
+  crossoverMode = mode;
+
+  if (mode === "daily") {
+    const dateKey = route.dateKey || todayKey;
+    if (dateKey > todayKey) {
+      crossoverState = crossoverStates.daily;
+      renderCrossoverNotice(
+        `📅 O par de ${crossoverFormatDate(dateKey)} ainda não chegou! `
+        + "O Diário vira à meia-noite de Brasília — volte amanhã "
+        + "ou jogue um dia anterior no arquivo.",
+        { daily: true });
+      return;
+    }
+    if (!crossoverDayNumber(dateKey)) {
+      crossoverState = crossoverStates.daily;
+      renderCrossoverNotice(
+        `📅 O Crossover Diário começou em ${crossoverFormatDate(CROSSOVER_DAILY_EPOCH)} `
+        + "(par nº 1). Escolha uma data a partir daí no arquivo de dias.",
+        { daily: true });
+      return;
+    }
+    const current = crossoverStates.daily;
+    const sameDay = current && current.dateKey === dateKey;
+    // Link de desafio sempre recomeça aquele dia (treino, se
+    // a pessoa já terminou o dia antes).
+    if (sameDay && !(route.challengeScore != null && current.finished)) {
+      crossoverState = current;
+      if (route.challengeScore != null) {
+        current.challengeScore = route.challengeScore;
+      }
+      renderCrossover();
+      return;
+    }
+    loadCrossoverDaily(dateKey, route.challengeScore ?? null);
     return;
   }
+
+  // Infinito
   if (route.fromId && route.toId && route.fromId !== route.toId) {
-    loadCrossoverPair(route);
-  } else if (!crossoverState) {
-    startNewCrossoverPair();
-  } else {
+    const current = crossoverStates.infinite;
+    const sameChallenge = current && !current.finished
+      && current.start.id === route.fromId
+      && current.target.id === route.toId
+      && current.challengeScore === (route.challengeScore ?? null);
+    if (sameChallenge) {
+      crossoverState = current;
+      renderCrossover();
+      return;
+    }
+    loadCrossoverChallengePair(route);
+    return;
+  }
+  if (crossoverStates.infinite) {
+    crossoverState = crossoverStates.infinite;
     renderCrossover();
+  } else {
+    startNewCrossoverPair();
   }
 }
 
-/* Par vindo de link de desafio: busca os atores e confere o
-   menor caminho (até 2 títulos) para rotular e pontuar. */
-async function loadCrossoverPair(route) {
+function switchCrossoverMode(mode) {
+  if (mode === crossoverMode && crossoverState) {
+    renderCrossover();
+    return;
+  }
+  navigateTo({ name: "crossover", mode });
+}
+
+/* Par do Diário daquela data: lista curada + reconferência
+   nos elencos atuais da TMDB. */
+async function loadCrossoverDaily(dateKey, challengeScore = null) {
   const token = ++crossoverToken;
+  crossoverMode = "daily";
+  renderCrossoverLoading("Montando o par do dia…");
+  try {
+    const found = crossoverDailyPairForDate(dateKey);
+    if (!found) throw new Error("Data fora do arquivo do Diário.");
+    const [startId, titleCode1, middleId, titleCode2, targetId] = found.pair;
+    const [start, middle, target, firstTitle, secondTitle] = await Promise.all([
+      fetchCrossoverPerson(startId),
+      fetchCrossoverPerson(middleId),
+      fetchCrossoverPerson(targetId),
+      fetchCrossoverTitleByCode(titleCode1),
+      fetchCrossoverTitleByCode(titleCode2),
+    ]);
+    if (token !== crossoverToken || currentView !== "crossover") return;
+    // Reconferir o caminho gravado nos elencos de hoje.
+    let knownPath = [start, firstTitle, middle, secondTitle, target];
+    let shortest = 2;
+    try {
+      const [cast1, cast2] = await Promise.all([
+        fetchCrossoverCast(firstTitle),
+        fetchCrossoverCast(secondTitle),
+      ]);
+      const closes = cast1.some((person) => person.id === start.id)
+        && cast1.some((person) => person.id === middle.id)
+        && cast2.some((person) => person.id === middle.id)
+        && cast2.some((person) => person.id === target.id);
+      if (!closes) {
+        // A TMDB mudou desde a curadoria: procura outro
+        // caminho curto de verdade, sem inventar.
+        const path = await findCrossoverPath(start, target).catch(() => null);
+        if (path) {
+          knownPath = path;
+          shortest = path.filter((step) => step.mediaType).length || 2;
+        } else {
+          knownPath = null;
+        }
+      }
+    } catch {
+      knownPath = null; // dica/desistir tentam de novo na hora
+    }
+    if (token !== crossoverToken || currentView !== "crossover") return;
+    const todayKey = crossoverTodayKey();
+    crossoverState = crossoverNewState({
+      mode: "daily",
+      dateKey,
+      dayNumber: found.dayNumber,
+      pairNumber: found.dayNumber,
+      isToday: dateKey === todayKey,
+      start,
+      target,
+      shortest,
+      knownPath,
+      challengeScore,
+      alreadyPlayed: Boolean(crossoverDailyResultsMap()[dateKey]),
+    });
+    crossoverStates.daily = crossoverState;
+    loadCrossoverRecord().then(() => {
+      if (currentView === "crossover" && crossoverMode === "daily"
+          && crossoverState?.dateKey === dateKey) {
+        crossoverState.alreadyPlayed = Boolean(
+          crossoverDailyResultsMap()[dateKey]) && !crossoverState.recorded;
+        renderCrossover();
+      }
+    });
+    renderCrossover();
+  } catch (error) {
+    if (token !== crossoverToken || currentView !== "crossover") return;
+    renderCrossoverError(
+      "Não consegui montar o par deste dia agora (a TMDB pode estar fora do ar). "
+      + "Tente de novo em instantes — o par do dia continua o mesmo.",
+      { daily: true, dateKey });
+  }
+}
+
+/* Par vindo de link de desafio do Infinito: busca os atores
+   e confere o menor caminho para rotular e pontuar. */
+async function loadCrossoverChallengePair(route) {
+  const token = ++crossoverToken;
+  crossoverMode = "infinite";
   renderCrossoverLoading("Montando o desafio…");
   try {
     const [start, target] = await Promise.all([
@@ -12451,60 +12970,47 @@ async function loadCrossoverPair(route) {
     const path = await findCrossoverPath(start, target).catch(() => null);
     if (token !== crossoverToken || currentView !== "crossover") return;
     const titles = path ? path.filter((step) => step.mediaType).length : 2;
-    crossoverState = {
-      pairNumber: route.pairNumber || nextCrossoverPairNumber(),
+    crossoverState = crossoverNewState({
+      mode: "infinite",
+      pairNumber: nextInfinitePairNumber(),
+      isToday: false,
       start,
       target,
       shortest: titles || 2,
       knownPath: path,
       challengeScore: route.challengeScore ?? null,
-      chain: [{ kind: "actor", person: start }],
-      currentActor: start,
-      phase: "title",
-      pendingTitle: null,
-      pendingCast: null,
-      hintsUsed: 0,
-      lastHintKey: null,
-      message: null,
-      finished: false,
-      recorded: false,
-    };
+    });
+    crossoverStates.infinite = crossoverState;
     loadCrossoverRecord().then(() => {
       if (currentView === "crossover") renderCrossover();
     });
     renderCrossover();
-  } catch (error) {
+  } catch {
     if (token !== crossoverToken || currentView !== "crossover") return;
     renderCrossoverError(
       "Não consegui montar esse desafio (link de atores inválido ou TMDB fora do ar). "
-      + "Toque em “Novo par” para jogar um par sorteado.");
+      + "Toque em “Novo par” para jogar um par sorteado.",
+      { daily: false });
   }
 }
 
 async function startNewCrossoverPair() {
   const token = ++crossoverToken;
+  crossoverMode = "infinite";
   renderCrossoverLoading("Sorteando dois atores e conferindo o caminho…");
   try {
     const pair = await generateCrossoverPair();
     if (token !== crossoverToken || currentView !== "crossover") return;
-    crossoverState = {
-      pairNumber: nextCrossoverPairNumber(),
+    crossoverState = crossoverNewState({
+      mode: "infinite",
+      pairNumber: nextInfinitePairNumber(),
+      isToday: false,
       start: pair.start,
       target: pair.target,
       shortest: pair.shortest,
       knownPath: pair.knownPath,
-      challengeScore: null,
-      chain: [{ kind: "actor", person: pair.start }],
-      currentActor: pair.start,
-      phase: "title",
-      pendingTitle: null,
-      pendingCast: null,
-      hintsUsed: 0,
-      lastHintKey: null,
-      message: null,
-      finished: false,
-      recorded: false,
-    };
+    });
+    crossoverStates.infinite = crossoverState;
     loadCrossoverRecord().then(() => {
       if (currentView === "crossover") renderCrossover();
     });
@@ -12512,14 +13018,149 @@ async function startNewCrossoverPair() {
   } catch (error) {
     if (token !== crossoverToken || currentView !== "crossover") return;
     renderCrossoverError(error.message
-      || "Não consegui montar um par agora. Toque em “Novo par” para tentar de novo.");
+      || "Não consegui montar um par agora. Toque em “Novo par” para tentar de novo.",
+      { daily: false });
   }
+}
+
+function buildCrossoverModeTabs() {
+  const tabs = document.createElement("div");
+  tabs.className = "crossover-modes";
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "Modo do Crossover");
+  [
+    ["daily", "📅 Diário"],
+    ["infinite", "♾️ Infinito"],
+  ].forEach(([mode, label]) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `crossover-mode${crossoverMode === mode ? " is-active" : ""}`;
+    button.textContent = label;
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-selected", String(crossoverMode === mode));
+    button.addEventListener("click", () => switchCrossoverMode(mode));
+    tabs.appendChild(button);
+  });
+  if (crossoverMode === "daily") {
+    const archive = document.createElement("button");
+    archive.type = "button";
+    archive.className = "crossover-mode crossover-mode--archive";
+    archive.textContent = crossoverShowArchive
+      ? "🗓️ Fechar dias" : "🗓️ Dias anteriores";
+    archive.setAttribute("aria-expanded", String(crossoverShowArchive));
+    archive.addEventListener("click", () => {
+      crossoverShowArchive = !crossoverShowArchive;
+      if (crossoverShowArchive) {
+        loadCrossoverRecord().then(() => {
+          if (currentView === "crossover") renderCrossover();
+        });
+      }
+      renderCrossover();
+    });
+    tabs.appendChild(archive);
+  }
+  return tabs;
+}
+
+/* Arquivo de dias do Diário: lista do dia de hoje até o
+   nº 1, marcando vencido/desistiu/não jogado, + escolher
+   uma data no calendário. Data futura é recusada. */
+function buildCrossoverArchive() {
+  const box = document.createElement("div");
+  box.className = "crossover-archive";
+  const title = document.createElement("h3");
+  title.className = "crossover-archive__title";
+  title.textContent = "🗓️ Arquivo do Diário";
+  const note = document.createElement("p");
+  note.className = "profile-box__note";
+  note.textContent =
+    "Perdeu um dia? Jogue o par daquela data valendo 100 pontos. "
+    + "O par de hoje vale 300. Dia já terminado pode rejogar como treino, sem pontos novos.";
+  box.append(title, note);
+
+  const todayKey = crossoverTodayKey();
+  const todayNumber = crossoverDayNumber(todayKey) || 1;
+  const results = crossoverDailyResultsMap();
+
+  const form = document.createElement("form");
+  form.className = "crossover-archive__form";
+  const label = document.createElement("label");
+  label.htmlFor = "crossover-data";
+  label.textContent = "Escolher uma data:";
+  const input = document.createElement("input");
+  input.id = "crossover-data";
+  input.type = "date";
+  input.min = CROSSOVER_DAILY_EPOCH;
+  input.max = todayKey;
+  input.value = crossoverState?.dateKey || todayKey;
+  const go = document.createElement("button");
+  go.type = "submit";
+  go.className = "btn btn--cyan btn--small";
+  go.textContent = "Jogar esta data";
+  form.append(label, input, go);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const dateKey = input.value;
+    if (!dateKey || !crossoverDayNumber(dateKey)) {
+      showToast(`Escolha uma data a partir de ${crossoverFormatDate(CROSSOVER_DAILY_EPOCH)}. ✦`);
+      return;
+    }
+    if (dateKey > todayKey) {
+      showToast("Esse dia ainda não chegou — o Diário vira à meia-noite de Brasília. 📅");
+      return;
+    }
+    crossoverShowArchive = false;
+    navigateTo({ name: "crossover", mode: "daily", dateKey });
+  });
+  box.appendChild(form);
+
+  const list = document.createElement("div");
+  list.className = "crossover-archive__list";
+  const firstShown = Math.max(1, todayNumber - 89);
+  for (let dayNumber = todayNumber; dayNumber >= firstShown; dayNumber -= 1) {
+    const dateKey = crossoverDateKeyForDayNumber(dayNumber);
+    const result = results[dateKey];
+    const isToday = dateKey === todayKey;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "crossover-archive__day"
+      + (crossoverState?.dateKey === dateKey ? " is-current" : "");
+    const main = document.createElement("span");
+    main.className = "crossover-archive__day-main";
+    main.textContent = `Par nº ${dayNumber} · ${crossoverFormatDate(dateKey)}`
+      + (isToday ? " · hoje" : "");
+    const status = document.createElement("span");
+    status.className = "crossover-archive__day-status";
+    status.textContent = result
+      ? (result.won ? `✓ vencido · ${result.score} pts` : "🏳️ desistiu · 0 pts")
+      : (isToday ? "▶ jogar hoje · vale 300" : "• não jogado · vale 100");
+    button.append(main, status);
+    button.setAttribute("aria-label",
+      `Jogar o par nº ${dayNumber}, de ${crossoverFormatDate(dateKey)}. ${status.textContent}`);
+    button.addEventListener("click", () => {
+      crossoverShowArchive = false;
+      navigateTo({ name: "crossover", mode: "daily", dateKey });
+    });
+    list.appendChild(button);
+  }
+  box.appendChild(list);
+  if (firstShown > 1) {
+    const more = document.createElement("p");
+    more.className = "profile-box__note";
+    more.textContent =
+      "Dias mais antigos que os 90 da lista dá para abrir pelo calendário aqui em cima.";
+    box.appendChild(more);
+  }
+  return box;
 }
 
 function renderCrossoverLoading(text) {
   const content = document.getElementById("crossover-conteudo");
   if (!content) return;
-  content.replaceChildren();
+  content.replaceChildren(buildCrossoverModeTabs());
+  if (crossoverMode === "daily" && crossoverShowArchive) {
+    content.appendChild(buildCrossoverArchive());
+  }
   const box = document.createElement("div");
   box.className = "state__box";
   const spinner = document.createElement("div");
@@ -12531,10 +13172,45 @@ function renderCrossoverLoading(text) {
   content.appendChild(box);
 }
 
-function renderCrossoverError(text) {
+function renderCrossoverNotice(text, { daily = true } = {}) {
   const content = document.getElementById("crossover-conteudo");
   if (!content) return;
-  content.replaceChildren();
+  content.replaceChildren(buildCrossoverModeTabs());
+  const box = document.createElement("div");
+  box.className = "state__box";
+  const note = document.createElement("p");
+  note.textContent = text;
+  box.appendChild(note);
+  const actions = document.createElement("div");
+  actions.className = "crossover-actions";
+  if (daily) {
+    const today = document.createElement("button");
+    today.type = "button";
+    today.className = "btn btn--amber btn--small";
+    today.textContent = "📅 Jogar o par de hoje";
+    today.addEventListener("click", () =>
+      navigateTo({ name: "crossover", mode: "daily" }));
+    const archive = document.createElement("button");
+    archive.type = "button";
+    archive.className = "btn btn--ghost btn--small";
+    archive.textContent = "🗓️ Ver dias anteriores";
+    archive.addEventListener("click", () => {
+      crossoverShowArchive = true;
+      navigateTo({ name: "crossover", mode: "daily" });
+    });
+    actions.append(today, archive);
+  }
+  box.appendChild(actions);
+  content.appendChild(box);
+  if (daily && crossoverShowArchive) {
+    content.appendChild(buildCrossoverArchive());
+  }
+}
+
+function renderCrossoverError(text, { daily = false, dateKey = null } = {}) {
+  const content = document.getElementById("crossover-conteudo");
+  if (!content) return;
+  content.replaceChildren(buildCrossoverModeTabs());
   const box = document.createElement("div");
   box.className = "state__box";
   const note = document.createElement("p");
@@ -12542,8 +13218,11 @@ function renderCrossoverError(text) {
   const retry = document.createElement("button");
   retry.type = "button";
   retry.className = "btn btn--amber btn--small";
-  retry.textContent = "🎮 Novo par";
-  retry.addEventListener("click", startNewCrossoverPair);
+  retry.textContent = daily ? "📅 Tentar de novo" : "🎮 Novo par";
+  retry.addEventListener("click", () => {
+    if (daily) loadCrossoverDaily(dateKey || crossoverTodayKey());
+    else startNewCrossoverPair();
+  });
   box.append(note, retry);
   content.appendChild(box);
 }
@@ -12578,18 +13257,50 @@ function crossoverCurrentScore(state) {
   const titlesUsed = crossoverChainTitles(state.chain)
     + (state.phase === "cast" ? 1 : 0);
   return crossoverScore({
+    mode: state.mode,
+    isToday: state.isToday,
     titlesUsed: Math.max(titlesUsed, state.shortest),
     shortest: state.shortest,
     hintsUsed: state.hintsUsed,
     won: true,
   });
 }
+function crossoverFinalScore(state) {
+  return crossoverScore({
+    mode: state.mode,
+    isToday: state.isToday,
+    titlesUsed: crossoverChainTitles(state.chain),
+    shortest: state.shortest,
+    hintsUsed: state.hintsUsed,
+    won: state.phase === "won",
+  });
+}
+function crossoverRulesText(state) {
+  if (state.mode === "daily" && state.isToday) {
+    return "Par de hoje: vale 300 pontos · −30 por título além do menor caminho "
+      + "· −45 por dica · mínimo de 30 ao vencer. Pontos contam uma vez por dia.";
+  }
+  if (state.mode === "daily") {
+    return "Data passada: vale 100 pontos · −10 por título além do menor caminho "
+      + "· −15 por dica · mínimo de 10 ao vencer. Pontos contam uma vez por dia.";
+  }
+  return "Cada vitória vale 100 pontos · −10 por título além do menor caminho "
+    + "· −15 por dica · mínimo de 10 ao vencer. Jogue quantas vezes quiser!";
+}
 
 function renderCrossover() {
   const content = document.getElementById("crossover-conteudo");
   const state = crossoverState;
-  if (!content || !state) return;
-  content.replaceChildren();
+  if (!content) return;
+  if (!state) {
+    renderCrossoverLoading("Montando o jogo…");
+    return;
+  }
+  crossoverMode = state.mode;
+  content.replaceChildren(buildCrossoverModeTabs());
+  if (state.mode === "daily" && crossoverShowArchive) {
+    content.appendChild(buildCrossoverArchive());
+  }
 
   const card = document.createElement("div");
   card.className = "crossover-card";
@@ -12598,14 +13309,41 @@ function renderCrossover() {
   head.className = "crossover-head";
   const pair = document.createElement("span");
   pair.className = "crossover-pair";
-  pair.textContent = `Crossover · Par nº ${state.pairNumber}`;
+  pair.textContent = state.mode === "daily"
+    ? `📅 Diário · Par nº ${state.dayNumber} · ${crossoverFormatDate(state.dateKey)}`
+      + (state.isToday ? " · hoje" : "")
+    : `♾️ Infinito · Par nº ${state.pairNumber}`;
   const score = document.createElement("span");
   score.className = "crossover-score";
+  const training = state.mode === "daily" && state.alreadyPlayed && !state.recorded;
   score.textContent = state.finished
-    ? `Valeu ${crossoverFinalScore(state).toLocaleString("pt-BR")}`
-    : `Vale ${crossoverCurrentScore(state).toLocaleString("pt-BR")}`;
+    ? (state.countedPoints
+      ? `Valeu ${state.countedPoints.toLocaleString("pt-BR")} pontos`
+      : training || (state.mode === "daily" && state.alreadyPlayed)
+        ? "Treino · sem pontos novos"
+        : `Valeu ${crossoverFinalScore(state).toLocaleString("pt-BR")} pontos`)
+    : training
+      ? "Treino · sem pontos novos"
+      : `Vale ${crossoverCurrentScore(state).toLocaleString("pt-BR")}`;
   head.append(pair, score);
   card.appendChild(head);
+
+  const rules = document.createElement("p");
+  rules.className = "crossover-rules";
+  rules.textContent = crossoverRulesText(state);
+  card.appendChild(rules);
+
+  if (training) {
+    const note = document.createElement("p");
+    note.className = "crossover-message";
+    const previous = crossoverDailyResultsMap()[state.dateKey];
+    note.textContent = previous
+      ? `Você já terminou este dia (${previous.won
+        ? `${previous.score} pontos` : "desistiu, 0 pontos"}). `
+        + "Rejogar é treino: não soma pontos novos."
+      : "Você já terminou este dia. Rejogar é treino: não soma pontos novos.";
+    card.appendChild(note);
+  }
 
   const versus = document.createElement("div");
   versus.className = "crossover-versus";
@@ -12686,32 +13424,46 @@ function renderCrossover() {
   }
 
   card.appendChild(buildCrossoverActions(state));
-
-  const record = document.createElement("p");
-  record.className = "crossover-record";
-  const best = Math.max(
-    Number(crossoverRecord?.best_score) || 0, crossoverLocalBest());
-  record.textContent = best
-    ? `🏆 Seu recorde: ${best.toLocaleString("pt-BR")} pontos`
-      + (crossoverRecord?.wins
-        ? ` · ${crossoverRecord.wins} ${crossoverRecord.wins === 1 ? "vitória" : "vitórias"}`
-        : "")
-      + (currentUser() ? "" : " (neste aparelho — entre para guardar no perfil)")
-    : (currentUser()
-      ? "🏆 Vença um par para estrear seu recorde — ele pode ir para a Calçada da Fama."
-      : "🏆 Entre na sua conta para guardar seu recorde e disputar a Calçada da Fama.");
-  card.appendChild(record);
-
+  card.appendChild(buildCrossoverRecordLine());
   content.appendChild(card);
 }
 
-function crossoverFinalScore(state) {
-  return crossoverScore({
-    titlesUsed: crossoverChainTitles(state.chain),
-    shortest: state.shortest,
-    hintsUsed: state.hintsUsed,
-    won: state.phase === "won",
-  });
+function buildCrossoverRecordLine() {
+  const record = document.createElement("p");
+  record.className = "crossover-record";
+  const local = crossoverLocalStats();
+  const total = currentUser() && crossoverRecord?.total_points !== undefined
+    ? Number(crossoverRecord.total_points) || 0
+    : local.total;
+  // Pré-SQL v12 o recorde do banco ainda está na escala
+  // antiga (1.000): converte para não mostrar número inflado.
+  const dbBest = crossoverRecord?.total_points !== undefined
+    ? Number(crossoverRecord.best_score) || 0
+    : Math.round((Number(crossoverRecord?.best_score) || 0) * 0.3);
+  const best = Math.max(dbBest, crossoverLocalBest());
+  const wins = currentUser() && crossoverRecord
+    ? Number(crossoverRecord.wins) || 0 : local.wins;
+  const dailyWins = currentUser() && crossoverRecord?.daily_wins !== undefined
+    ? Number(crossoverRecord.daily_wins) || 0 : local.dailyWins;
+  const infiniteWins = currentUser() && crossoverRecord?.infinite_wins !== undefined
+    ? Number(crossoverRecord.infinite_wins) || 0 : local.infiniteWins;
+  if (!total && !best && !wins) {
+    record.textContent = currentUser()
+      ? "🏆 Vença um par para começar seus pontos acumulados — eles podem ir para a Calçada da Fama."
+      : "🏆 Entre na sua conta para guardar seus pontos acumulados e disputar a Calçada da Fama.";
+    return record;
+  }
+  record.textContent =
+    `⭐ ${total.toLocaleString("pt-BR")} pontos acumulados`
+    + (best ? ` · recorde de ${best.toLocaleString("pt-BR")} numa partida` : "")
+    + (wins ? ` · ${wins} ${wins === 1 ? "vitória" : "vitórias"}`
+      + ` (📅 ${dailyWins} · ♾️ ${infiniteWins})` : "")
+    + (currentUser()
+      ? (crossoverDbV12 === false
+        ? " (pontos acumulados neste aparelho até a atualização do banco)"
+        : "")
+      : " (neste aparelho — entre para guardar no perfil)");
+  return record;
 }
 
 function buildCrossoverTitleStep(state) {
@@ -12980,7 +13732,9 @@ async function chooseCrossoverActor(person) {
     const score = crossoverFinalScore(state);
     if (!state.recorded) {
       state.recorded = true;
-      await saveCrossoverResult(score, true);
+      const result = await saveCrossoverResult(state, score, true);
+      state.countedPoints = result.counted ? score : 0;
+      if (state.mode === "daily") state.alreadyPlayed = true;
     }
   } else {
     state.phase = "title";
@@ -12997,7 +13751,9 @@ function buildCrossoverWin(state) {
   const score = crossoverFinalScore(state);
   const scoreEl = document.createElement("p");
   scoreEl.className = "crossover-win__score";
-  scoreEl.textContent = `${score.toLocaleString("pt-BR")} pontos`;
+  scoreEl.textContent = state.countedPoints
+    ? `+${state.countedPoints.toLocaleString("pt-BR")} pontos`
+    : `${score.toLocaleString("pt-BR")} pontos (treino)`;
   const detail = document.createElement("p");
   detail.className = "profile-box__note";
   const titlesUsed = crossoverChainTitles(state.chain);
@@ -13009,7 +13765,10 @@ function buildCrossoverWin(state) {
       : ` (o menor caminho tinha ${state.shortest}).`)
     + (state.hintsUsed
       ? ` Dicas usadas: ${state.hintsUsed}.`
-      : " Sem nenhuma dica!");
+      : " Sem nenhuma dica!")
+    + (state.countedPoints
+      ? " Os pontos já somaram nos seus pontos acumulados."
+      : " Este dia já tinha sido terminado antes, então não soma pontos novos.");
   box.append(title, scoreEl, detail);
   if (state.challengeScore !== null && state.challengeScore !== undefined) {
     const compare = document.createElement("p");
@@ -13039,8 +13798,12 @@ function buildCrossoverGivenUp(state) {
     detail.textContent = `Um caminho possível era: ${names.join(" → ")}`;
   } else {
     detail.textContent =
-      "Não consegui revelar um caminho curto agora — mas o par tinha solução. "
-      + "Toque em “Novo par” e tente outro.";
+      "Não consegui revelar um caminho curto agora — mas o par tinha solução.";
+  }
+  if (state.mode === "daily") {
+    detail.textContent += state.countedPoints === 0 && state.wasAlreadyPlayed
+      ? " Este dia já estava registrado; rejogar continua sendo treino."
+      : " Este dia ficou registrado com 0 pontos — rejogar é treino, sem pontos novos.";
   }
   box.appendChild(detail);
   return box;
@@ -13060,14 +13823,15 @@ function buildCrossoverActions(state) {
   };
 
   if (!state.finished) {
-    add("💡 Pedir dica · −150", async (button) => {
-      button.disabled = true;
-      try {
-        await crossoverHint(state);
-      } finally {
-        button.disabled = false;
-      }
-    });
+    add(`💡 Pedir dica · −${crossoverHintCost(state.mode, state.isToday)}`,
+      async (button) => {
+        button.disabled = true;
+        try {
+          await crossoverHint(state);
+        } finally {
+          button.disabled = false;
+        }
+      });
     if (state.chain.length > 1 || state.phase === "cast") {
       add("↩ Desfazer passo", async () => {
         if (state.phase === "cast") {
@@ -13100,9 +13864,13 @@ function buildCrossoverActions(state) {
           || await findCrossoverPath(state.start, state.target).catch(() => null);
         state.phase = "givenup";
         state.finished = true;
+        state.wasAlreadyPlayed = state.alreadyPlayed;
         if (!state.recorded) {
           state.recorded = true;
-          await saveCrossoverResult(0, false);
+          const result = await saveCrossoverResult(state, 0, false);
+          state.countedPoints = 0;
+          state.wasAlreadyPlayed = !result.counted;
+          if (state.mode === "daily") state.alreadyPlayed = true;
         }
         renderCrossover();
       } finally {
@@ -13111,15 +13879,31 @@ function buildCrossoverActions(state) {
     });
   }
   add("👥 Desafiar um amigo", () => shareCrossoverChallenge(state));
-  add("🎮 Novo par", () => startNewCrossoverPair(), "btn btn--amber btn--small");
+  if (state.mode === "infinite") {
+    add("🎮 Novo par", () => startNewCrossoverPair(), "btn btn--amber btn--small");
+  } else if (state.finished) {
+    add("↻ Rejogar como treino", () =>
+      loadCrossoverDaily(state.dateKey, state.challengeScore));
+    if (!state.isToday) {
+      add("📅 Par de hoje", () =>
+        navigateTo({ name: "crossover", mode: "daily" }),
+        "btn btn--amber btn--small");
+    }
+    add("♾️ Jogar no Infinito", () => switchCrossoverMode("infinite"),
+      state.isToday ? "btn btn--amber btn--small" : "btn btn--ghost btn--small");
+    add("🗓️ Dias anteriores", () => {
+      crossoverShowArchive = true;
+      renderCrossover();
+    });
+  }
   return actions;
 }
 
-/* Dica (−150): um título que continua um caminho curto.
-   Na fase do título, revela o próximo título de um caminho
-   curto a partir do ator atual. Na fase do elenco, revela
-   quem do elenco aproxima da chegada. A mesma dica repetida
-   não cobra de novo. */
+/* Dica: um título que continua um caminho curto. Na fase do
+   título, revela o próximo título de um caminho curto a
+   partir do ator atual. Na fase do elenco, revela quem do
+   elenco aproxima da chegada. A mesma dica repetida não
+   cobra de novo. */
 async function crossoverHint(state) {
   const hintKey = state.phase === "cast"
     ? `cast:${crossoverTitleKey(state.pendingTitle)}`
@@ -13183,19 +13967,29 @@ async function crossoverHint(state) {
 }
 
 /* Entre amigos (assíncrono e honesto): link com o mesmo par
-   e, se a partida acabou, a pontuação a bater. */
+   — no Diário, o mesmo dia — e, se a partida acabou, a
+   pontuação a bater. */
 async function shareCrossoverChallenge(state) {
-  const route = {
-    name: "crossover",
-    fromId: state.start.id,
-    toId: state.target.id,
-    pairNumber: state.pairNumber,
-    challengeScore: state.phase === "won" ? crossoverFinalScore(state) : null,
-  };
+  const route = state.mode === "daily"
+    ? {
+      name: "crossover",
+      mode: "daily",
+      dateKey: state.dateKey,
+      challengeScore: state.phase === "won" ? crossoverFinalScore(state) : null,
+    }
+    : {
+      name: "crossover",
+      mode: "infinite",
+      fromId: state.start.id,
+      toId: state.target.id,
+      challengeScore: state.phase === "won" ? crossoverFinalScore(state) : null,
+    };
   const url = `${location.origin}${location.pathname}${routeHash(route)}`;
-  const text =
-    `🎮 Desafio Crossover no ANIMSTAR: ligue ${state.start.name} a `
-    + `${state.target.name} no menor caminho! ${url}`;
+  const text = state.mode === "daily"
+    ? `🎮 Desafio Crossover no ANIMSTAR: o par do dia ${crossoverFormatDate(state.dateKey)} `
+      + `liga ${state.start.name} a ${state.target.name}. Consegue no menor caminho? ${url}`
+    : `🎮 Desafio Crossover no ANIMSTAR: ligue ${state.start.name} a `
+      + `${state.target.name} no menor caminho! ${url}`;
   try {
     if (navigator.share) {
       await navigator.share({ title: "Desafio Crossover — ANIMSTAR", text, url });

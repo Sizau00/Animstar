@@ -1826,3 +1826,56 @@ a.watch-chip:hover { border-color: rgba(103, 232, 249, 0.7); }
 .hall-row__value strong { color: #fde68a; font-size: 1.3rem; line-height: 1.1; }
 .hall-row__value span { color: var(--muted); font-size: .78rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; }
 .hall-empty { max-width: 46rem; }
+
+/* v24: Crossover Diário/Infinito + arquivo de dias */
+.crossover-modes {
+  display: flex; flex-wrap: wrap; gap: .5rem; max-width: 46rem;
+  margin-bottom: .9rem;
+}
+.crossover-mode {
+  font: inherit; font-weight: 900; cursor: pointer;
+  padding: .55rem 1.1rem; border-radius: 999px;
+  border: 1.5px solid var(--border); color: var(--text);
+  background: rgba(13, 20, 51, 0.55);
+}
+.crossover-mode:hover { border-color: rgba(251, 191, 36, 0.7); }
+.crossover-mode.is-active {
+  background: var(--amber); border-color: var(--amber); color: #1a1205;
+}
+.crossover-mode--archive { margin-left: auto; font-weight: 800; }
+.crossover-rules {
+  color: var(--muted); font-weight: 650; font-size: .92rem;
+  margin: 0 0 .9rem;
+}
+.crossover-archive {
+  max-width: 46rem; margin-bottom: 1rem; padding: 1rem;
+  border: 1px solid var(--border); border-radius: 20px;
+  background: linear-gradient(160deg, rgba(23, 31, 68, 0.9), rgba(10, 15, 40, 0.92));
+  box-shadow: var(--shadow);
+}
+.crossover-archive__title { margin: 0 0 .3rem; font-size: 1.15rem; font-weight: 950; }
+.crossover-archive__form {
+  display: flex; flex-wrap: wrap; gap: .5rem; align-items: center;
+  margin: .8rem 0;
+}
+.crossover-archive__form label { font-weight: 800; }
+.crossover-archive__form input {
+  font: inherit; color: var(--text); color-scheme: dark;
+  padding: .5rem .7rem; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--surface);
+}
+.crossover-archive__list {
+  display: grid; gap: .45rem; max-height: 22rem; overflow-y: auto;
+  padding-right: .2rem;
+}
+.crossover-archive__day {
+  display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: center;
+  justify-content: space-between; width: 100%; text-align: left;
+  font: inherit; cursor: pointer; color: var(--text);
+  padding: .6rem .85rem; border-radius: var(--radius);
+  border: 1px solid var(--border); background: var(--surface);
+}
+.crossover-archive__day:hover { border-color: rgba(251, 191, 36, 0.7); }
+.crossover-archive__day.is-current { border-color: var(--amber); }
+.crossover-archive__day-main { font-weight: 850; }
+.crossover-archive__day-status { color: var(--muted); font-weight: 750; font-size: .9rem; }

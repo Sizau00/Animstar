@@ -1,4 +1,4 @@
-/* Service worker do ANIMSTAR (v23, itens 61–64 — colocação no ranking, Crossover,
+/* Service worker do ANIMSTAR (v24 — Crossover Diário/Infinito, amizade contando como seguir;
  * Calçada da Fama e perfil social).
  *
  * Guarda SÓ a casca do site (página, CSS, JS, ícones e imagens
@@ -13,12 +13,12 @@
  * uma versão nova do site, troque o número em CACHE_NAME. */
 "use strict";
 
-const CACHE_NAME = "animstar-v23";
+const CACHE_NAME = "animstar-v24";
 const SHELL = [
   "./",
   "index.html",
-  "styles.css?v=23",
-  "app.js?v=23",
+  "styles.css?v=24",
+  "app.js?v=24",
   "manifest.webmanifest",
   "icons/icon-192.png",
   "icons/icon-512.png",
