@@ -1,6 +1,7 @@
-/* Service worker do ANIMSTAR (3.0 — cadeia de temporadas sem
- * especial/filme/OVA no meio e botão da roleta abrindo o
- * título sorteado).
+/* Service worker do ANIMSTAR (3.2 — etiqueta de temporada no
+ * card, mini-temporadas fora da cadeia, Pra você só com
+ * temporada lançada, busca/página de atores e Crossover com
+ * foto clicável depois de terminar).
  *
  * Guarda SÓ a casca do site (página, CSS, JS, ícones e imagens
  * do fundo) para o app abrir rápido e funcionar como aplicativo.
@@ -14,12 +15,12 @@
  * uma versão nova do site, troque o número em CACHE_NAME. */
 "use strict";
 
-const CACHE_NAME = "animstar-3.0";
+const CACHE_NAME = "animstar-3.2";
 const SHELL = [
   "./",
   "index.html",
-  "styles.css?v=3.0",
-  "app.js?v=3.0",
+  "styles.css?v=3.2",
+  "app.js?v=3.2",
   "manifest.webmanifest",
   "icons/icon-192.png",
   "icons/icon-512.png",

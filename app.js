@@ -172,7 +172,7 @@ const MEDIA_TYPES = {
     synopsisLanguage: "pt-BR", // TMDB já entrega sinopse em português: sem tradução
     available: true,
     progress: { kind: "season-episode", label: "Temporada e episódio atuais" },
-    searchPlaceholder: "Buscar série… ex.: Breaking Bad, Dark, The Office",
+    searchPlaceholder: "Buscar série ou ator… ex.: Dark, Denzel Washington",
     eyebrow: "Sua constelação de séries",
     subtitle: "As séries em alta da semana, as populares do momento e a sua lista — temporada por temporada, episódio por episódio.",
     tmdbPath: "tv",
@@ -203,7 +203,7 @@ const MEDIA_TYPES = {
     synopsisLanguage: "pt-BR", // TMDB já entrega sinopse em português: sem tradução
     available: true,
     progress: { kind: "status-rating", label: "Quero ver / já vi + nota" },
-    searchPlaceholder: "Buscar filme… ex.: Interestelar, Parasita, Duna",
+    searchPlaceholder: "Buscar filme ou ator… ex.: Duna, Denzel Washington",
     eyebrow: "Sua constelação de filmes",
     subtitle: "Os filmes em alta da semana, o que está nos cinemas e a sua lista — com nota e tempo assistido.",
     tmdbPath: "movie",
@@ -502,12 +502,15 @@ function formatRating(averageRating) {
 
 
 /* ============================================================
-   v28 item 122 — Temporada no card do anime (1ª, 2ª…)
+   Temporada no card do anime (1ª, 2ª…) — v28 item 122,
+   corrigido na 3.2 (itens 133/134).
    Só quando a fonte sabe: título/abreviatura explícita
    ("2nd Season", "Season 3", "2ª temporada") ou cadeia de
-   prequel da Kitsu até uma temporada explícita / até a raiz.
-   Sem certeza, nenhum rótulo é inventado (ex.: especial de TV
-   entre temporadas não vira "2ª temporada").
+   prequel da Kitsu contando SÓ temporadas principais até uma
+   temporada explícita / até a raiz. Especial, filme, OVA,
+   música e mini-temporada (TV/ONA curtinha, ex.: Seisen no
+   Shirushi, 4 ep.) não são temporada principal: ficam fora
+   da cadeia e não ganham etiqueta de temporada.
    ============================================================ */
 // SEASON_LABEL_PURE_START
 function explicitSeasonFromTitles(titles) {
@@ -541,9 +544,38 @@ function snapshotTitleList(snapshot) {
     ...(snapshot?.abbreviatedTitles || []),
   ].filter(Boolean);
 }
+/* Temporada principal de verdade (3.2, item 134): TV/ONA com
+   temporada completa. Especial/filme/OVA/música nunca são;
+   mini-temporada de poucos episódios também não — a não ser
+   que o próprio título diga a temporada ("2nd Season" com
+   poucos episódios continua sendo a 2ª). Episódios ainda não
+   informados (temporada em exibição/anunciada) não condenam:
+   sem prova de que é mini, conta como principal. */
+const MINI_SEASON_MAX_EPISODES = 5;
+const NON_MAIN_SUBTYPES = new Set(["special", "movie", "OVA", "music"]);
+function isMainSeasonSnapshot(snapshot) {
+  if (!snapshot) return false;
+  const subtype = snapshot.subtype || null;
+  if (NON_MAIN_SUBTYPES.has(subtype)) return false;
+  if (subtype && subtype !== "TV" && subtype !== "ONA") return false;
+  const episodes = Number(snapshot.totalEpisodes);
+  if (Number.isFinite(episodes) && episodes > 0
+      && episodes <= MINI_SEASON_MAX_EPISODES
+      && !explicitSeasonFromTitles(snapshotTitleList(snapshot))) {
+    return false;
+  }
+  return true;
+}
+function isMiniSeasonSnapshot(snapshot) {
+  if (!snapshot || NON_MAIN_SUBTYPES.has(snapshot.subtype)) return false;
+  const episodes = Number(snapshot.totalEpisodes);
+  return Number.isFinite(episodes) && episodes > 0
+    && episodes <= MINI_SEASON_MAX_EPISODES
+    && !explicitSeasonFromTitles(snapshotTitleList(snapshot));
+}
 // SEASON_LABEL_PURE_END
 
-const SEASON_LABEL_CACHE_KEY = "animstar.seasonLabels.v1";
+const SEASON_LABEL_CACHE_KEY = "animstar.seasonLabels.v2";
 const seasonLabelMemory = new Map();
 function loadSeasonLabelCache() {
   try { return JSON.parse(localStorage.getItem(SEASON_LABEL_CACHE_KEY) || "{}") || {}; }
@@ -560,7 +592,7 @@ function saveSeasonLabelCache(cache) {
 async function fetchAnimeTitleAttrs(externalId) {
   const response = await fetch(
     `${KITSU_API}/${encodeURIComponent(externalId)}`
-    + "?fields[anime]=canonicalTitle,titles,abbreviatedTitles,subtype",
+    + "?fields[anime]=canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,startDate,status",
     { headers: { Accept: "application/vnd.api+json" } });
   if (!response.ok) return null;
   const json = await response.json();
@@ -572,58 +604,79 @@ async function resolveAnimeSeasonLabel(snapshot) {
   if (seasonLabelMemory.has(id)) return seasonLabelMemory.get(id);
   const cache = loadSeasonLabelCache();
   const cached = cache[id];
-  const maxAge = cached?.label ? 30 : 7;
+  // Etiqueta achada vale 30 dias; "sem etiqueta" só 1 dia, para
+  // uma falha antiga não esconder a temporada por uma semana
+  // (era parte do bug do item 133).
+  const maxAge = cached?.label ? 30 : 1;
   if (cached && Date.now() - (cached.at || 0) < maxAge * 24 * 60 * 60 * 1000) {
     seasonLabelMemory.set(id, cached.label || null);
     return cached.label || null;
   }
   let label = null;
+  let determined = true;
   try {
-    let titles = snapshotTitleList(snapshot);
-    let subtype = snapshot.subtype || null;
-    let explicit = explicitSeasonFromTitles(titles);
-    if (!explicit && (!subtype || titles.length < 2)) {
+    const mine = { ...snapshot };
+    let explicit = explicitSeasonFromTitles(snapshotTitleList(mine));
+    if (!explicit && (!mine.subtype || !mine.totalEpisodes
+        || snapshotTitleList(mine).length < 2)) {
       const attrs = await fetchAnimeTitleAttrs(id).catch(() => null);
       if (attrs) {
-        subtype = attrs.subtype || subtype;
-        titles = [attrs.canonicalTitle, attrs.titles?.en, attrs.titles?.en_jp,
-          attrs.titles?.ja_jp, ...(attrs.abbreviatedTitles || [])].filter(Boolean);
-        explicit = explicitSeasonFromTitles(titles);
+        mine.subtype = attrs.subtype || mine.subtype;
+        mine.totalEpisodes = attrs.episodeCount || mine.totalEpisodes;
+        mine.titles = attrs.titles || mine.titles;
+        mine.abbreviatedTitles = attrs.abbreviatedTitles || mine.abbreviatedTitles;
+        if (attrs.canonicalTitle) mine.title = attrs.canonicalTitle;
+        explicit = explicitSeasonFromTitles(snapshotTitleList(mine));
       }
     }
-    if (explicit) {
+    if (!isMainSeasonSnapshot(mine)) {
+      label = null; // especial/mini/filme/OVA: sem etiqueta
+    } else if (explicit) {
       label = seasonLabelText(explicit.season, explicit.part);
-    } else if (!subtype || subtype === "TV") {
-      // Sem número no título: sobe a cadeia de prequel. Raiz sem
-      // prequel = 1ª; ancestral explícito + passos = número;
-      // passos sem explícito em lugar nenhum = sem rótulo.
+    } else {
+      // Sem número no título: sobe a cadeia de prequel contando
+      // SÓ temporadas principais (especial/mini no meio é
+      // atravessado, não conta). Raiz principal sem prequel =
+      // 1ª; ancestral explícito + principais acima dele =
+      // número. Falha de rede não vira "sem etiqueta" guardado.
       let currentId = id;
-      let steps = 0;
+      let mainSteps = 0;
       const visited = new Set([id]);
-      while (steps < 12) {
-        const relations = await fetchAnimeRelations(currentId).catch(() => null);
-        const prequel = relations?.previous;
-        if (!prequel) {
-          label = steps === 0 && subtype === "TV" ? seasonLabelText(1) : null;
+      let hops = 0;
+      while (hops < 24) {
+        hops += 1;
+        const entries = await fetchAnimeRelationEntries(currentId)
+          .catch(() => null);
+        if (!entries) { determined = false; label = null; break; }
+        const prequels = entries.filter((e) => e.role === "prequel")
+          .sort((a, b) => String(b.startDate || "")
+            .localeCompare(String(a.startDate || "")));
+        if (!prequels.length) {
+          label = seasonLabelText(mainSteps + 1);
           break;
         }
-        steps += 1;
+        const prequel = prequels[0];
         const prequelId = String(prequel.snapshot.externalId);
         if (visited.has(prequelId)) { label = null; break; }
         visited.add(prequelId);
-        const ancestor = explicitSeasonFromTitles(
-          snapshotTitleList(prequel.snapshot));
-        if (ancestor) {
-          label = seasonLabelText(ancestor.season + steps);
-          break;
+        if (isMainSeasonSnapshot(prequel.snapshot)) {
+          mainSteps += 1;
+          const ancestor = explicitSeasonFromTitles(
+            snapshotTitleList(prequel.snapshot));
+          if (ancestor) {
+            label = seasonLabelText(ancestor.season + mainSteps);
+            break;
+          }
         }
         currentId = prequelId;
       }
     }
-  } catch { label = null; }
-  seasonLabelMemory.set(id, label);
-  cache[id] = { at: Date.now(), label };
-  saveSeasonLabelCache(cache);
+  } catch { label = null; determined = false; }
+  if (determined) {
+    seasonLabelMemory.set(id, label);
+    cache[id] = { at: Date.now(), label };
+    saveSeasonLabelCache(cache);
+  }
   return label;
 }
 const seasonLabelQueue = [];
@@ -650,13 +703,13 @@ const seasonLabelObserver = typeof IntersectionObserver !== "undefined"
   : null;
 function lazySeasonLabel(el, snapshot) {
   if (!el || !snapshot?.externalId) return;
+  if (!isMainSeasonSnapshot(snapshot)) return;
   const explicit = explicitSeasonFromTitles(snapshotTitleList(snapshot));
   if (explicit) {
     el.textContent = seasonLabelText(explicit.season, explicit.part);
     el.hidden = false;
     return;
   }
-  if (snapshot.subtype && snapshot.subtype !== "TV") return;
   const job = async () => {
     if (!el.isConnected) {
       await new Promise((resolve) => setTimeout(resolve, 80));
@@ -669,8 +722,13 @@ function lazySeasonLabel(el, snapshot) {
     }
   };
   if (seasonLabelObserver) {
-    el._seasonLabelJob = job;
-    seasonLabelObserver.observe(el);
+    // 3.2 (item 133): observar o PAI visível, nunca a própria
+    // etiqueta escondida — elemento com hidden/display:none
+    // jamais intersecta, e a etiqueta nunca era buscada (era
+    // por isso que Kamigami no Gekirin ficava sem "3ª").
+    const target = el.parentElement || el;
+    target._seasonLabelJob = job;
+    seasonLabelObserver.observe(target);
   } else {
     seasonLabelQueue.push(job);
     pumpSeasonLabelQueue();
@@ -1125,6 +1183,34 @@ function pickWeightedSurprise(candidates, affinity, random = Math.random) {
   return list[list.length - 1];
 }
 // SURPRISE_PURE_END
+
+/* "Pra você" (3.2, item 135): só temporada de fato já lançada.
+   Mini-temporada/especial/filme/OVA de anime fica fora, e
+   temporada que ainda nem lançou também (ex.: 3ª de
+   Apotecária) — recomendação é para assistir agora. Data
+   futura ou status de anúncio na fonte = fora; sem data nem
+   status, não inventamos lançamento nem bloqueio. */
+// FOR_YOU_PURE_START
+function isReleasedForYou(snapshot, todayKey) {
+  if (!snapshot) return false;
+  const status = String(snapshot.status || "").toLowerCase();
+  if (["upcoming", "tba", "unreleased", "announced", "planned",
+    "in production", "post production"].includes(status)) return false;
+  const date = String(snapshot.releaseDate || "").slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date) && todayKey && date > todayKey) {
+    return false;
+  }
+  return true;
+}
+function isForYouCandidate(candidate, mediaTypeId, todayKey) {
+  const snapshot = candidate?.snapshot;
+  if (!snapshot || !isReleasedForYou(snapshot, todayKey)) return false;
+  if (mediaTypeId === "anime" && !isMainSeasonSnapshot(snapshot)) {
+    return false;
+  }
+  return true;
+}
+// FOR_YOU_PURE_END
 // V12_PURE_END
 
 /* Gêneros navegáveis. Anime: categorias da Kitsu (filter
@@ -3936,6 +4022,7 @@ function hideAllViews() {
   document.getElementById("notificacoes").hidden = true;
   document.getElementById("calendario").hidden = true;
   document.getElementById("pra-voce").hidden = true;
+  document.getElementById("pessoa").hidden = true;
 }
 
 /* ---------- Minha lista: tela, filtros e edição ---------- */
@@ -5202,8 +5289,10 @@ async function fetchTmdbDetail(mediaType, externalId) {
   }
 
   const cast = (data.credits?.cast || []).slice(0, 8).map((person) => ({
+    id: person.id || null,
     name: person.name,
     character: person.character || null,
+    profilePath: person.profile_path || null,
   }));
   const crew = data.credits?.crew || [];
   const posterCandidates = [
@@ -5362,19 +5451,20 @@ const RELATION_ROLE_PT = {
   parent_story: "História principal",
   other: "Relacionado",
 };
-// Formatos que NÃO são temporada principal: ficam em
-// Relacionados e a cadeia de temporadas atravessa por eles.
-const NON_MAIN_SEASON_SUBTYPES = new Set(["special", "movie", "OVA", "music"]);
+// Temporada principal = isMainSeasonSnapshot (3.2, item 134):
+// especial/filme/OVA/música e mini-temporada curtinha ficam em
+// Relacionados e a cadeia de temporadas atravessa por eles, em
+// TODOS os animes. Subtype desconhecido conta como principal:
+// sem prova de que é especial, não some da cadeia.
 function isMainSeasonEntry(entry) {
-  // Subtype desconhecido (fonte não informou) conta como
-  // principal: sem prova de que é especial, não some da cadeia.
-  return !NON_MAIN_SEASON_SUBTYPES.has(entry?.snapshot?.subtype);
+  return isMainSeasonSnapshot(entry?.snapshot);
 }
 function relatedRoleLabel(entry) {
   if ((entry.role === "prequel" || entry.role === "sequel")
       && !isMainSeasonEntry(entry)) {
-    // Especial/filme/OVA vizinho: o rótulo diz o formato, para
-    // não parecer que ele é a temporada anterior/próxima.
+    // Vizinho que não é temporada principal: o rótulo diz o
+    // que ele é, para não parecer temporada anterior/próxima.
+    if (isMiniSeasonSnapshot(entry.snapshot)) return "Mini-temporada";
     return FORMAT_LABELS[entry.snapshot.subtype] || "Relacionado";
   }
   return RELATION_ROLE_PT[entry.role] || "Relacionado";
@@ -5392,7 +5482,7 @@ async function fetchAnimeRelationEntries(externalId) {
     "page[limit]": "20",
     "fields[mediaRelationships]": "role,destination",
     "fields[anime]":
-      "canonicalTitle,titles,abbreviatedTitles,subtype,startDate,episodeCount,episodeLength,posterImage,coverImage",
+      "canonicalTitle,titles,abbreviatedTitles,subtype,startDate,status,episodeCount,episodeLength,posterImage,coverImage,averageRating,userCount,ageRating,ageRatingGuide",
   });
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12000);
@@ -5421,6 +5511,7 @@ async function fetchAnimeRelationEntries(externalId) {
       entries.push({
         role,
         startDate: attrs.startDate || "",
+        raw: entry,
         snapshot: entrySnapshot(entry, MEDIA_TYPES.anime),
       });
     });
@@ -6216,14 +6307,14 @@ async function resolveSynopsisTranslation(mediaType, externalId, original, onPro
    padrão, botão para o original em inglês (e voltar), estado de
    carregamento e, se a tradução falhar, original com aviso e
    botão de tentar de novo. Título nunca é traduzido. */
-function buildSynopsisSection(info, synopsis, snapshot, mediaType, sourceName = "Kitsu") {
+function buildSynopsisSection(info, synopsis, snapshot, mediaType, sourceName = "Kitsu", label = "Sinopse") {
   const original = synopsis?.text?.trim() || "";
   const originalLanguage = synopsis?.language || mediaType.synopsisLanguage;
   const head = document.createElement("div");
   head.className = "detail__synopsis-head";
   const title = document.createElement("h3");
   title.className = "detail__subtitle detail__subtitle--synopsis";
-  title.textContent = "Sinopse";
+  title.textContent = label;
   head.appendChild(title);
 
   const body = document.createElement("p");
@@ -6233,14 +6324,14 @@ function buildSynopsisSection(info, synopsis, snapshot, mediaType, sourceName = 
   note.className = "detail__source-note";
 
   if (!original) {
-    body.textContent = `Sinopse não informada pela ${sourceName}.`;
+    body.textContent = `${label} não informada pela ${sourceName}.`;
     info.append(head, body);
     return;
   }
   if (originalLanguage === SYNOPSIS_TARGET_LANGUAGE
       || looksPortuguese(original)) {
     body.textContent = original;
-    note.textContent = `Sinopse em português, como publicada na ${sourceName}.`;
+    note.textContent = `${label} em português, como publicada na ${sourceName}.`;
     info.append(head, body, note);
     return;
   }
@@ -6299,20 +6390,20 @@ function buildSynopsisSection(info, synopsis, snapshot, mediaType, sourceName = 
       body.textContent = translated;
       toggle.textContent = "Ver original (inglês)";
       toggle.hidden = false;
-      note.textContent = "Tradução automática (MyMemory) da sinopse em inglês "
+      note.textContent = "Tradução automática (MyMemory) do texto em inglês "
         + `da ${sourceName}. Nomes e termos podem variar um pouco.`;
     } else if (mode === "en") {
       body.classList.remove("detail__synopsis--loading");
       body.textContent = original;
       toggle.textContent = "Ver tradução (português)";
       toggle.hidden = !translated;
-      note.textContent = `Sinopse original em inglês, como publicada na ${sourceName}.`;
+      note.textContent = `${label} original em inglês, como publicada na ${sourceName}.`;
     } else if (mode === "error") {
       body.classList.remove("detail__synopsis--loading");
       body.textContent = original;
       toggle.hidden = true;
       note.textContent = note.dataset.message
-        || `Não consegui traduzir agora. Sinopse original em inglês, da ${sourceName}.`;
+        || `Não consegui traduzir agora. ${label} original em inglês, da ${sourceName}.`;
     }
   };
 
@@ -6322,14 +6413,14 @@ function buildSynopsisSection(info, synopsis, snapshot, mediaType, sourceName = 
     toggle.hidden = false;
     toggle.textContent = "Ver original (inglês)";
     body.classList.add("detail__synopsis--loading");
-    body.textContent = "Traduzindo sinopse…";
+    body.textContent = "Traduzindo…";
     note.textContent = "";
     try {
       translated = await resolveSynopsisTranslation(
         mediaType, snapshot.externalId, original,
         (done, total) => {
           if (stillHere() && mode === "loading" && total > 1) {
-            body.textContent = `Traduzindo sinopse… (parte ${done} de ${total})`;
+            body.textContent = `Traduzindo… (parte ${done} de ${total})`;
           }
         }
       );
@@ -6341,9 +6432,9 @@ function buildSynopsisSection(info, synopsis, snapshot, mediaType, sourceName = 
       mode = "error";
       note.dataset.message = error.code === "quota"
         ? "O limite gratuito de traduções de hoje acabou por aqui. "
-          + "Sinopse original em inglês — tente de novo amanhã."
+          + `${label} original em inglês — tente de novo amanhã.`
         : "Não consegui traduzir agora (conexão ou serviço de tradução). "
-          + `Sinopse original em inglês, da ${sourceName}.`;
+          + `${label} original em inglês, da ${sourceName}.`;
       paint();
     }
   };
@@ -6543,12 +6634,45 @@ function renderTmdbDetail(detail, failed = false) {
       const castTitle = document.createElement("h3");
       castTitle.className = "detail__subtitle";
       castTitle.textContent = "Elenco principal";
-      const castText = document.createElement("p");
-      castText.className = "detail__synopsis";
-      castText.textContent = detail.cast
-        .map((person) => person.character ? `${person.name} (${person.character})` : person.name)
-        .join(" · ");
-      info.append(castTitle, castText);
+      const castRow = document.createElement("div");
+      castRow.className = "detail__cast-row";
+      detail.cast.forEach((person) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "detail__cast-person";
+        button.disabled = !person.id;
+        button.setAttribute("aria-label",
+          `Ver página de ${person.name}`);
+        const photo = person.profilePath
+          ? `https://image.tmdb.org/t/p/w92${person.profilePath}` : null;
+        if (photo) {
+          const img = document.createElement("img");
+          img.src = photo;
+          img.alt = "";
+          img.loading = "lazy";
+          button.appendChild(img);
+        } else {
+          const fallback = document.createElement("span");
+          fallback.className = "detail__cast-fallback";
+          fallback.textContent = "🎭";
+          button.appendChild(fallback);
+        }
+        const name = document.createElement("span");
+        name.className = "detail__cast-name";
+        name.textContent = person.name;
+        button.appendChild(name);
+        if (person.character) {
+          const character = document.createElement("span");
+          character.className = "detail__cast-char";
+          character.textContent = `como ${person.character}`;
+          button.appendChild(character);
+        }
+        if (person.id) {
+          button.addEventListener("click", () => openPerson(person.id));
+        }
+        castRow.appendChild(button);
+      });
+      info.append(castTitle, castRow);
     }
   }
 
@@ -7347,6 +7471,7 @@ function entrySnapshot(entry, mediaType) {
     totalEpisodes: attrs.episodeCount || null,
     episodeDurationMinutes: attrs.episodeLength || null,
     subtype: attrs.subtype || null,
+    status: attrs.status || null,
     titles: attrs.titles || null,
     abbreviatedTitles: attrs.abbreviatedTitles || [],
     genres: null, // vem dos detalhes ao adicionar/abrir
@@ -7565,7 +7690,7 @@ async function fetchSurprisePool(mediaType, affinity) {
 
   if (mediaType.id === "anime") {
     const fields =
-      "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide,genres";
+      "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,status,posterImage,coverImage,userCount,ageRating,ageRatingGuide,genres";
     const offsets = [0, 20, 40, 60, 100, 160];
     const randomOffset = () => offsets[Math.floor(Math.random() * offsets.length)];
     const requests = [{
@@ -8237,6 +8362,9 @@ function setupDrawer() {
   document.getElementById("menu-btn").addEventListener("click", openDrawer);
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
   document.getElementById("drawer-backdrop").addEventListener("click", closeDrawer);
+  setupPersonAutocomplete(
+    document.getElementById("drawer-search-input"),
+    document.getElementById("drawer-search-suggestions"));
   document.getElementById("drawer-search-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const query = document.getElementById("drawer-search-input").value.trim();
@@ -8725,6 +8853,410 @@ function showReleasesView(mediaTypeId, { genre = "all", sortRecent = "popularida
   loadReleasesBlock("upcoming");
 }
 
+/* ============================================================
+   3.2 item 136 — Atores e atrizes (TMDB)
+   Busca de pessoas com prévia enquanto digita e página da
+   pessoa (#/pessoa/<id>) com detalhes e os filmes/séries de
+   que ela participou. Fonte: TMDB (search/person, person e
+   combined_credits), a mesma de séries/filmes — CSP já cobre
+   api.themoviedb.org e image.tmdb.org.
+   ============================================================ */
+// PERSON_PURE_START
+const PERSON_DEPARTMENT_PT = {
+  Acting: "Atuação", Directing: "Direção", Writing: "Roteiro",
+  Production: "Produção", Camera: "Câmera", Editing: "Edição",
+  Sound: "Som", Art: "Arte", "Costume & Make-Up": "Figurino e maquiagem",
+  "Visual Effects": "Efeitos visuais", Lighting: "Iluminação",
+  Crew: "Equipe", Creator: "Criação",
+};
+function normalizeTmdbPerson(raw) {
+  if (!raw || !raw.id || !raw.name) return null;
+  const knownFor = (Array.isArray(raw.known_for) ? raw.known_for : [])
+    .map((title) => title?.title || title?.name)
+    .filter(Boolean).slice(0, 3);
+  return {
+    id: Number(raw.id),
+    name: String(raw.name),
+    profilePath: raw.profile_path || null,
+    department: PERSON_DEPARTMENT_PT[raw.known_for_department]
+      || raw.known_for_department || null,
+    popularity: Number(raw.popularity) || 0,
+    knownFor,
+  };
+}
+function normalizePersonCredits(combined) {
+  const byKey = new Map();
+  const add = (raw, role) => {
+    if (!raw?.id || raw.adult === true) return;
+    if (raw.media_type !== "movie" && raw.media_type !== "tv") return;
+    const key = `${raw.media_type}:${raw.id}`;
+    const date = raw.release_date || raw.first_air_date || "";
+    const entry = byKey.get(key) || {
+      raw,
+      mediaTypeId: raw.media_type === "movie" ? "movie" : "series",
+      title: raw.title || raw.name || "Sem título",
+      date,
+      year: /^\d{4}/.test(date) ? date.slice(0, 4) : null,
+      character: null,
+      job: null,
+      popularity: Number(raw.popularity) || 0,
+      voteCount: Number(raw.vote_count) || 0,
+    };
+    if (role === "cast" && raw.character) entry.character = String(raw.character);
+    if (role === "crew" && raw.job) entry.job = String(raw.job);
+    byKey.set(key, entry);
+  };
+  (Array.isArray(combined?.cast) ? combined.cast : [])
+    .forEach((raw) => add(raw, "cast"));
+  (Array.isArray(combined?.crew) ? combined.crew : [])
+    .forEach((raw) => add(raw, "crew"));
+  return [...byKey.values()].sort((a, b) =>
+    String(b.date || "").localeCompare(String(a.date || ""))
+    || b.popularity - a.popularity);
+}
+// PERSON_PURE_END
+
+const personCache = new Map();
+function personPhotoUrl(person, size = "w185") {
+  return person?.profilePath
+    ? `https://image.tmdb.org/t/p/${size}${person.profilePath}` : null;
+}
+async function fetchTmdbPeople(query) {
+  const json = await tmdbFetch("search/person", {
+    query, include_adult: "false",
+  });
+  return (Array.isArray(json.results) ? json.results : [])
+    .map(normalizeTmdbPerson).filter(Boolean)
+    .sort((a, b) => b.popularity - a.popularity)
+    .slice(0, 6);
+}
+async function fetchTmdbPerson(personId) {
+  const key = String(personId);
+  if (personCache.has(key)) return personCache.get(key);
+  const data = await tmdbFetch(`person/${encodeURIComponent(personId)}`, {
+    append_to_response: "combined_credits",
+  });
+  let biography = (data.biography || "").trim();
+  let biographyLanguage = biography ? "pt-BR" : null;
+  if (!biography) {
+    try {
+      const en = await tmdbFetch(`person/${encodeURIComponent(personId)}`,
+        { language: "en-US" });
+      biography = (en.biography || "").trim();
+      if (biography) biographyLanguage = "en";
+    } catch { /* sem biografia: a tela diz honestamente */ }
+  }
+  const person = {
+    ...normalizeTmdbPerson(data),
+    biography,
+    biographyLanguage,
+    birthday: data.birthday || null,
+    deathday: data.deathday || null,
+    placeOfBirth: data.place_of_birth || null,
+    alsoKnownAs: (data.also_known_as || []).filter(Boolean).slice(0, 4),
+    credits: normalizePersonCredits(data.combined_credits),
+  };
+  personCache.set(key, person);
+  return person;
+}
+function openPerson(personId) {
+  navigateTo({ name: "person", personId: String(personId) });
+}
+function personSuggestionButton(person, { compact = false } = {}) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "search-suggestion";
+  button.setAttribute("role", "option");
+  button.dataset.personId = String(person.id);
+  const photo = personPhotoUrl(person, "w92");
+  if (photo) {
+    const img = document.createElement("img");
+    img.src = photo;
+    img.alt = "";
+    img.loading = "lazy";
+    button.appendChild(img);
+  } else {
+    const fallback = document.createElement("span");
+    fallback.className = "search-suggestion__fallback";
+    fallback.textContent = "🎭";
+    button.appendChild(fallback);
+  }
+  const texts = document.createElement("span");
+  texts.className = "search-suggestion__texts";
+  const name = document.createElement("span");
+  name.className = "search-suggestion__name";
+  name.textContent = person.name;
+  const meta = document.createElement("span");
+  meta.className = "search-suggestion__meta";
+  meta.textContent = [person.department,
+    person.knownFor?.length ? person.knownFor.join(" · ") : null]
+    .filter(Boolean).join(" — ") || "Ator/atriz";
+  texts.append(name, meta);
+  button.appendChild(texts);
+  if (!compact) {
+    const tag = document.createElement("span");
+    tag.className = "search-suggestion__tag";
+    tag.textContent = "ver página →";
+    button.appendChild(tag);
+  }
+  button.addEventListener("click", () => openPerson(person.id));
+  return button;
+}
+
+/* Prévia enquanto digita: nomes de atores/atrizes parecidos
+   com o que a pessoa está escrevendo. Enter continua buscando
+   o título na aba aberta; tocar num nome abre a página dele. */
+function setupPersonAutocomplete(input, box) {
+  if (!input || !box) return;
+  let timer = null;
+  let token = 0;
+  const close = () => {
+    box.hidden = true;
+    box.replaceChildren();
+    input.setAttribute("aria-expanded", "false");
+  };
+  input.addEventListener("input", () => {
+    const query = input.value.trim();
+    clearTimeout(timer);
+    const mine = ++token;
+    if (query.length < 2) { close(); return; }
+    timer = setTimeout(async () => {
+      try {
+        const people = await fetchTmdbPeople(query);
+        if (mine !== token || input.value.trim() !== query) return;
+        box.replaceChildren();
+        if (!people.length) { close(); return; }
+        const head = document.createElement("p");
+        head.className = "search-suggestions__head";
+        head.textContent = "🎭 Atores e atrizes";
+        box.appendChild(head);
+        people.forEach((person) =>
+          box.appendChild(personSuggestionButton(person)));
+        box.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+      } catch { if (mine === token) close(); }
+    }, 300);
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") close();
+    if (event.key === "ArrowDown" && !box.hidden) {
+      event.preventDefault();
+      box.querySelector(".search-suggestion")?.focus();
+    }
+  });
+  box.addEventListener("keydown", (event) => {
+    const items = [...box.querySelectorAll(".search-suggestion")];
+    const index = items.indexOf(document.activeElement);
+    if (event.key === "Escape") { close(); input.focus(); }
+    if (event.key === "ArrowDown" && index >= 0) {
+      event.preventDefault();
+      items[Math.min(index + 1, items.length - 1)]?.focus();
+    }
+    if (event.key === "ArrowUp" && index >= 0) {
+      event.preventDefault();
+      if (index === 0) input.focus();
+      else items[index - 1]?.focus();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!box.hidden && !box.contains(event.target)
+        && event.target !== input) close();
+  });
+  input.form?.addEventListener("submit", close);
+}
+
+/* Pessoas encontradas na tela de resultados da busca. */
+async function renderSearchPeople(query) {
+  const box = document.getElementById("resultados-pessoas");
+  if (!box) return;
+  box.replaceChildren();
+  try {
+    const people = await fetchTmdbPeople(query);
+    if (searchState.query !== query || currentView !== "search") return;
+    if (!people.length) return;
+    const heading = document.createElement("h3");
+    heading.className = "detail__subtitle";
+    heading.textContent = "🎭 Atores e atrizes";
+    const list = document.createElement("div");
+    list.className = "search-people";
+    people.forEach((person) =>
+      list.appendChild(personSuggestionButton(person)));
+    box.append(heading, list);
+  } catch { /* sem pessoas: os títulos seguem sozinhos */ }
+}
+
+let personViewToken = 0;
+async function showPersonView(personId, { scroll = true } = {}) {
+  hideAllViews();
+  currentView = "person";
+  detailState = null;
+  document.body.dataset.mediaType = activeMediaType;
+  const section = document.getElementById("pessoa");
+  section.hidden = false;
+  updateHelpButton();
+  if (scroll) window.scrollTo({ top: 0, behavior: "smooth" });
+  const content = document.getElementById("pessoa-conteudo");
+  const token = ++personViewToken;
+  content.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "detail__loading";
+  loading.textContent = "Buscando a pessoa entre as estrelas…";
+  content.appendChild(loading);
+  try {
+    const person = await fetchTmdbPerson(personId);
+    if (token !== personViewToken || currentView !== "person") return;
+    renderPerson(person);
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao carregar pessoa", error);
+    if (token !== personViewToken || currentView !== "person") return;
+    content.replaceChildren();
+    const box = document.createElement("div");
+    box.className = "state__box state__box--error";
+    const text = document.createElement("p");
+    text.textContent = "Não consegui carregar esta pessoa agora. Verifique sua internet e tente de novo.";
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn btn--ghost";
+    retry.textContent = "Tentar de novo";
+    retry.addEventListener("click", () =>
+      showPersonView(personId, { scroll: false }));
+    box.append(text, retry);
+    content.appendChild(box);
+  }
+}
+
+function renderPerson(person) {
+  const content = document.getElementById("pessoa-conteudo");
+  content.replaceChildren();
+  const layout = document.createElement("div");
+  layout.className = "detail__layout person__layout";
+  const photoWrap = document.createElement("div");
+  photoWrap.className = "person__photo-wrap";
+  const photo = personPhotoUrl(person, "w500");
+  if (photo) {
+    const img = document.createElement("img");
+    img.className = "person__photo";
+    img.src = photo;
+    img.alt = `Foto de ${person.name}`;
+    photoWrap.appendChild(img);
+  } else {
+    const fallback = document.createElement("span");
+    fallback.className = "person__photo person__photo--fallback";
+    fallback.textContent = "🎭";
+    photoWrap.appendChild(fallback);
+  }
+  layout.appendChild(photoWrap);
+
+  const info = document.createElement("div");
+  info.className = "detail__info";
+  const heading = document.createElement("h2");
+  heading.className = "detail__title";
+  heading.id = "pessoa-title";
+  heading.textContent = person.name;
+  info.appendChild(heading);
+  if (person.department) {
+    const dept = document.createElement("p");
+    dept.className = "detail__alt-titles";
+    dept.textContent = person.department;
+    info.appendChild(dept);
+  }
+  const facts = document.createElement("dl");
+  facts.className = "detail__facts";
+  facts.append(
+    detailFact("Nascimento", formatDate(person.birthday)),
+    detailFact("Falecimento", formatDate(person.deathday)),
+    detailFact("Local de nascimento", person.placeOfBirth),
+    detailFact("Também conhecido(a) como",
+      person.alsoKnownAs?.join(", ") || null),
+    detailFact("Filmes e séries na TMDB",
+      person.credits.length ? String(person.credits.length) : null),
+  );
+  info.appendChild(facts);
+
+  if (person.biography) {
+    const bioBox = document.createElement("div");
+    info.appendChild(bioBox);
+    buildSynopsisSection(bioBox,
+      { text: person.biography, language: person.biographyLanguage },
+      { externalId: `person-${person.id}`, title: person.name },
+      MEDIA_TYPES.movie, "TMDB", "Biografia");
+  } else {
+    const bioTitle = document.createElement("h3");
+    bioTitle.className = "detail__subtitle";
+    bioTitle.textContent = "Biografia";
+    const note = document.createElement("p");
+    note.className = "detail__synopsis";
+    note.textContent = "A TMDB ainda não tem biografia desta pessoa.";
+    info.append(bioTitle, note);
+  }
+  layout.appendChild(info);
+  content.appendChild(layout);
+
+  const knownFor = [...person.credits]
+    .sort((a, b) => b.voteCount - a.voteCount || b.popularity - a.popularity)
+    .slice(0, 6);
+  const paintCredits = (title, credits, gridId) => {
+    if (!credits.length) return null;
+    const wrap = document.createElement("div");
+    const headingEl = document.createElement("h3");
+    headingEl.className = "detail__subtitle person__credits-title";
+    headingEl.textContent = title;
+    const grid = document.createElement("ul");
+    grid.className = "grid";
+    if (gridId) grid.id = gridId;
+    credits.forEach((credit) => {
+      const mediaType = MEDIA_TYPES[credit.mediaTypeId];
+      const card = createCard(credit.raw, mediaType);
+      const role = credit.character
+        ? `como ${credit.character}` : credit.job;
+      if (role) {
+        const roleEl = document.createElement("p");
+        roleEl.className = "card__person-role";
+        roleEl.textContent = role;
+        card.querySelector(".card__body")?.appendChild(roleEl);
+      }
+      grid.appendChild(card);
+    });
+    wrap.append(headingEl, grid);
+    return wrap;
+  };
+  const knownWrap = paintCredits("Conhecido(a) por", knownFor);
+  if (knownWrap) content.appendChild(knownWrap);
+
+  const allWrap = document.createElement("div");
+  content.appendChild(allWrap);
+  let shown = 24;
+  const paintAll = () => {
+    allWrap.replaceChildren();
+    const wrap = paintCredits(
+      `Filmes e séries (${person.credits.length})`,
+      person.credits.slice(0, shown), "pessoa-creditos-grid");
+    if (wrap) allWrap.appendChild(wrap);
+    if (shown < person.credits.length) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "btn btn--ghost search__back";
+      more.textContent = "Mostrar mais títulos";
+      more.addEventListener("click", () => { shown += 24; paintAll(); });
+      allWrap.appendChild(more);
+    }
+    refreshCardButtons();
+  };
+  if (person.credits.length) paintAll();
+  else {
+    const note = document.createElement("p");
+    note.className = "detail__synopsis";
+    note.textContent = "A TMDB não lista filmes nem séries desta pessoa.";
+    content.appendChild(note);
+  }
+  const source = document.createElement("p");
+  source.className = "detail__source-note";
+  source.textContent = "Dados da pessoa e dos títulos: TMDB.";
+  content.appendChild(source);
+  refreshCardButtons();
+  applyPendingScroll();
+}
+
 /* ---------- Busca ---------- */
 /* v28 item 120: filtro rápido nos resultados já buscados —
    ano, nota mínima e só minha lista, sem nova chamada à fonte.
@@ -8832,6 +9364,7 @@ async function showSearchResults(query, { scroll = true, mediaTypeId = activeMed
     renderSearchResults();
     return;
   }
+  document.getElementById("resultados-pessoas")?.replaceChildren();
   lastSearchKey = searchKey;
   resetSearchFilters();
   searchState = { query, mediaType, entries: [], loaded: false };
@@ -8846,6 +9379,7 @@ async function showSearchResults(query, { scroll = true, mediaTypeId = activeMed
     if (lastSearchKey !== searchKey) return;
     searchState = { query, mediaType, entries: entries || [], loaded: true };
     renderSearchResults();
+    renderSearchPeople(query);
   } catch (error) {
     console.error(`ANIMSTAR: falha ao buscar ${mediaType.label.toLowerCase()}`, error);
     if (lastSearchKey !== searchKey) return;
@@ -8925,6 +9459,10 @@ function setupSearch() {
   const form = document.getElementById("search-form");
   const input = document.getElementById("search-input");
   const back = document.getElementById("resultados-voltar");
+  setupPersonAutocomplete(input,
+    document.getElementById("search-suggestions"));
+  document.getElementById("pessoa-voltar")
+    ?.addEventListener("click", () => goBackOrHome());
 
   // Voltar interno = voltar do navegador (mesmo passo).
   back.addEventListener("click", () => goBackOrHome());
@@ -9067,6 +9605,7 @@ function parseRoute(hash) {
   if (head === "calcada-da-fama" || head === "calcada") {
     return { name: "hall" };
   }
+  if ((head === "pessoa" || head === "ator") && arg) return { name: "person", personId: arg };
   if (head === "anime" && arg) return { name: "detail", mediaType: "anime", externalId: arg };
   if (head === "serie" && arg) return { name: "detail", mediaType: "series", externalId: arg };
   if (head === "filme" && arg) return { name: "detail", mediaType: "movie", externalId: arg };
@@ -9157,6 +9696,8 @@ function routeHash(route) {
     }
     case "hall":
       return "#/calcada-da-fama";
+    case "person":
+      return `#/pessoa/${encodeURIComponent(route.personId)}`;
     case "detail": {
       const prefix = { anime: "anime", series: "serie", movie: "filme" }[route.mediaType] || "anime";
       return `#/${prefix}/${encodeURIComponent(route.externalId)}`;
@@ -9305,6 +9846,9 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
       break;
     case "hall":
       showHallView({ scroll });
+      break;
+    case "person":
+      showPersonView(route.personId, { scroll });
       break;
     case "detail": {
       const mediaType = MEDIA_TYPES[route.mediaType] || MEDIA_TYPES.anime;
@@ -11725,6 +12269,8 @@ const HELP_CONTENT = {
     items: [
       ["Três abas, uma lista só",
         "Animes, Séries e Filmes têm páginas iniciais próprias, mas a sua lista é uma só: na Minha lista você filtra por Tudo, Animes, Séries ou Filmes."],
+      ["🎭 Atores e atrizes",
+        "Enquanto você digita na busca, aparece uma prévia com atores e atrizes de nome parecido — toque num nome para abrir a página da pessoa, com detalhes e os filmes e séries de que ela participou (dados da TMDB). Nos resultados da busca eles também aparecem, e no elenco de um filme ou série, tocar na foto abre a mesma página."],
       ["Busca dentro da aba",
         "A busca procura no tipo da aba aberta: na aba Séries, ela acha séries; na de Filmes, filmes; na de Animes, animes. Nos resultados dá para filtrar rápido por ano, nota mínima e “Só minha lista”. Animação ocidental (ex.: Homem-Aranha no Aranhaverso) é filme; anime é o que está no catálogo de animes. Tocar na logo ANIMSTAR volta para a inicial e recarrega as informações."],
       ["De onde vêm os dados",
@@ -11742,7 +12288,7 @@ const HELP_CONTENT = {
       ["🎮 Crossover e ⭐ Calçada da Fama",
         "No menu ☰ ficam o joguinho Crossover — feche a corrente de um ator até outro escolhendo títulos e atores do elenco, no menor caminho, no modo Diário (um par por dia) ou no Infinito (toda hora) — e a Calçada da Fama, com os recordistas de séries, filmes, animes e do Crossover (só quem ligou “Aparecer no ranking”)."],
       ["✨ Pra você e 📅 Calendário da semana",
-        "Logado, a home mostra “Pra você”: títulos dos gêneros que você mais assiste e avalia bem, sem repetir o que já está na sua lista. No menu ☰, o Calendário da semana mostra, de segunda a domingo, os episódios novos dos títulos em Assistindo, Quero ver e Dropado — anime com dia/horário do MyAnimeList em horário de Brasília, série pela TMDB. Quem só volta depois fica em “Voltam depois”. Sem data na fonte, sem data inventada. A nota dos animes é a do MyAnimeList; a de séries e filmes, a da TMDB — a fonte aparece do lado da nota."],
+        "Logado, a home mostra “Pra você”: só temporadas de fato já lançadas dos gêneros que você mais assiste e avalia bem — mini-temporada, especial e temporada que ainda nem lançou ficam fora; se você terminou a 1ª temporada, a 2ª pode aparecer como continuação. Sem repetir o que já está na sua lista. No menu ☰, o Calendário da semana mostra, de segunda a domingo, os episódios novos dos títulos em Assistindo, Quero ver e Dropado — anime com dia/horário do MyAnimeList em horário de Brasília, série pela TMDB. Quem só volta depois fica em “Voltam depois”. Sem data na fonte, sem data inventada. A nota dos animes é a do MyAnimeList; a de séries e filmes, a da TMDB — a fonte aparece do lado da nota."],
       ["🔔 Notificações",
         "O sininho no topo avisa dentro do app: novo seguidor, amizade formada, resposta e curtida nos seus comentários, desafio de Crossover, episódio novo de título da sua lista, indicação de amigo (você decide se coloca no Quero ver), subida de nível e medalha nova. Toque numa notificação para ir direto ao lugar."],
       ["🎲 Roleta do Quero ver",
@@ -11859,6 +12405,8 @@ const HELP_CONTENT = {
   search: {
     title: "Como funciona a busca",
     items: [
+      ["🎭 Atores e atrizes",
+        "Digite o nome de um ator ou atriz (ex.: Denzel Washington): enquanto escreve, uma prévia mostra nomes parecidos, e nos resultados aparece a seção “Atores e atrizes”. Toque numa pessoa para ver a página dela, com detalhes e os filmes e séries de que participou. Apertar Enter continua buscando o título na aba aberta."],
       ["Buscas recentes",
         "Embaixo da caixa de busca ficam as suas buscas recentes, num toque para repetir na aba certa. Elas ficam guardadas só neste aparelho — toque em “Limpar” para apagar tudo."],
       ["Filtro rápido",
@@ -11866,7 +12414,7 @@ const HELP_CONTENT = {
       ["Anime × animação ocidental",
         "Tudo que está no catálogo de animes é anime. Animação norte-americana/ocidental, como Homem-Aranha no Aranhaverso, entra como filme — sem aviso."],
       ["Temporada no card",
-        "Card de anime mostra “1ª temporada”, “2ª temporada” etc. quando a fonte sabe. Sem certeza na fonte, nenhum número é inventado."],
+        "Card de anime mostra “1ª temporada”, “2ª temporada” etc. quando dá para saber pela cadeia de temporadas da fonte — mini-temporada e especial não contam como temporada. Sem certeza na fonte, nenhum número é inventado."],
     ],
   },
   friends: {
@@ -11943,10 +12491,21 @@ const HELP_CONTENT = {
         "Passar de 2 títulos e pedir dica tiram pontos: no Diário de hoje, −30 por título extra e −45 por dica (mínimo de 30 ao vencer); no Infinito e em data passada, −10 e −15 (mínimo de 10). Os pontos de cada dia do Diário contam uma vez só: rejogar um dia já terminado é treino, sem pontos novos. Tudo que você ganha soma nos seus pontos acumulados. Na nova temporada (19/12/2026) a pontuação zerou para todo mundo e o Diário recomeçou do par nº 1."],
       ["Dica, desfazer e desistir",
         "“Pedir dica” mostra um título que continua um caminho curto até a chegada. “Desfazer” volta um passo. “Desistir” revela um caminho possível — mas aí a partida não vale pontos e, no Diário, o dia fica registrado com 0."],
+      ["🎭 Página do ator (só depois de terminar)",
+        "Quando a partida termina, tocar na foto do ator de partida ou de chegada abre a página dele, com os filmes e séries de que participou. Durante o jogo as fotos não são clicáveis, para a filmografia não entregar a resposta. Dia do Diário já terminado mostra o selo “Concluído”; rejogar é treino, sem pontos novos."],
       ["Entre amigos",
         "“Desafiar um amigo” pode enviar o desafio pelo @: a pessoa recebe no sininho de notificações. Ou copie o link com o mesmo par (no Diário, o mesmo dia) e mande por fora — cada um joga no seu tempo."],
       ["Pontos acumulados e Calçada da Fama",
         "Logado, seus pontos acumulados ficam guardados na conta e podem entrar na Calçada da Fama, se você ligou “Aparecer no ranking” no perfil — inclusive o ranking “Crossover da semana”, com os pontos ganhos de segunda a domingo. Visitante guarda só neste aparelho. Os elencos vêm da TMDB: título sem elenco cadastrado lá não entra na corrente."],
+    ],
+  },
+  person: {
+    title: "Como funciona a página do ator/atriz",
+    items: [
+      ["Detalhes e títulos",
+        "Foto, área de atuação, nascimento, local de nascimento e biografia — e os filmes e séries de que a pessoa participou, do mais recente ao mais antigo, com o personagem ou a função em cada um. “Conhecido(a) por” mostra os títulos mais votados. Toque numa capa para abrir o título e colocar na sua lista."],
+      ["De onde vêm os dados",
+        "Tudo vem da TMDB, a mesma fonte de séries e filmes. Biografia sem versão em português aparece traduzida automaticamente, com aviso e botão para ver o original. Sem dado na fonte, a tela diz honestamente — nada é inventado."],
     ],
   },
   hall: {
@@ -15590,9 +16149,21 @@ function renderCrossoverError(text, { daily = false, dateKey = null } = {}) {
   content.appendChild(box);
 }
 
-function crossoverActorFigure(person, role, isTarget = false) {
-  const figure = document.createElement("div");
-  figure.className = `crossover-actor${isTarget ? " crossover-actor--target" : ""}`;
+function crossoverActorFigure(person, role, isTarget = false,
+  clickable = false) {
+  // 3.2 item 137: a foto só abre a página do ator DEPOIS de
+  // terminar o jogo — durante a partida, nada clicável aqui,
+  // para não vazar resposta pela filmografia.
+  const figure = document.createElement(
+    clickable && person.id ? "button" : "div");
+  figure.className = `crossover-actor${isTarget ? " crossover-actor--target" : ""}`
+    + (clickable && person.id ? " crossover-actor--link" : "");
+  if (clickable && person.id) {
+    figure.type = "button";
+    figure.setAttribute("aria-label", `Ver página de ${person.name}`);
+    figure.title = `Ver página de ${person.name}`;
+    figure.addEventListener("click", () => openPerson(person.id));
+  }
   const photo = crossoverPhotoUrl(person);
   if (photo) {
     const img = document.createElement("img");
@@ -15686,10 +16257,10 @@ function renderCrossover() {
     ? (state.countedPoints
       ? `Valeu ${state.countedPoints.toLocaleString("pt-BR")} pontos`
       : training || (state.mode === "daily" && state.alreadyPlayed)
-        ? "Treino · sem pontos novos"
+        ? "Concluído"
         : `Valeu ${crossoverFinalScore(state).toLocaleString("pt-BR")} pontos`)
     : training
-      ? "Treino · sem pontos novos"
+      ? "Concluído"
       : `Vale ${crossoverCurrentScore(state).toLocaleString("pt-BR")}`;
   head.append(pair, score);
   card.appendChild(head);
@@ -15720,7 +16291,7 @@ function renderCrossover() {
 
   const versus = document.createElement("div");
   versus.className = "crossover-versus";
-  versus.appendChild(crossoverActorFigure(state.start, "Partida"));
+  versus.appendChild(crossoverActorFigure(state.start, "Partida", false, state.finished));
   const middle = document.createElement("div");
   middle.className = "crossover-middle";
   const pathEl = document.createElement("span");
@@ -15736,8 +16307,15 @@ function renderCrossover() {
   shortestLabel.textContent = "no menor caminho";
   middle.append(pathEl, shortestEl, shortestLabel);
   versus.appendChild(middle);
-  versus.appendChild(crossoverActorFigure(state.target, "Chegada", true));
+  versus.appendChild(crossoverActorFigure(state.target, "Chegada", true, state.finished));
   card.appendChild(versus);
+  if (state.finished) {
+    const actorHint = document.createElement("p");
+    actorHint.className = "crossover-message";
+    actorHint.textContent =
+      "🎭 Toque na foto de um ator para ver a página dele.";
+    card.appendChild(actorHint);
+  }
 
   if (state.challengeScore !== null && state.challengeScore !== undefined) {
     const challenge = document.createElement("p");
@@ -17179,8 +17757,48 @@ async function deleteMyAccount() {
   navigateTo({ name: "home" }, { replace: true });
 }
 
-/* ---------- Pra você (item 79) ---------- */
+/* ---------- Pra você (item 79; 3.2 item 135) ----------
+   Só temporadas de fato já lançadas: mini-temporada/especial
+   fora, temporada ainda não lançada fora (ex.: 3ª de
+   Apotecária). Quem já assistiu a 1ª temporada pode receber
+   a 2ª como continuação — buscada na cadeia principal da
+   Kitsu a partir dos animes concluídos da lista, sem repetir
+   nada que já esteja nela. */
 let forYouToken = 0;
+async function fetchForYouContinuations(mediaType, affinity, todayKey) {
+  if (mediaType.id !== "anime") return [];
+  const completed = [...myItems.values()]
+    .filter((item) => item.media_type === "anime"
+      && item.source === "kitsu" && item.status === "completed")
+    .slice(0, 24);
+  const found = await Promise.allSettled(completed.map(async (item) => {
+    const relations = await fetchAnimeRelations(item.external_id);
+    const next = relations?.next;
+    if (!next?.raw) return null;
+    const snapshot = next.snapshot;
+    const key = itemKey("anime", "kitsu", snapshot.externalId);
+    if (myItems.has(key)) return null;
+    const candidate = {
+      entry: next.raw,
+      snapshot,
+      genres: itemGenres(item),
+      vote: snapshot.vote,
+      popularityScore: 0.8,
+      key,
+      continuationOf: item.title_snapshot,
+    };
+    return isForYouCandidate(candidate, "anime", todayKey)
+      ? candidate : null;
+  }));
+  const seen = new Set();
+  return found
+    .filter((r) => r.status === "fulfilled" && r.value)
+    .map((r) => r.value)
+    .filter((c) => !seen.has(c.key) && seen.add(c.key))
+    .sort((a, b) => surpriseCandidateWeight(b, affinity)
+      - surpriseCandidateWeight(a, affinity))
+    .slice(0, 4);
+}
 async function loadForYou(mediaType) {
   const section = document.getElementById("pra-voce");
   if (!section) return;
@@ -17191,17 +17809,29 @@ async function loadForYou(mediaType) {
     const affinity = genreAffinity(normalizedMyItems(), mediaType.id);
     const topGenres = topAffinityGenres(affinity, 3);
     if (!topGenres.length) { section.hidden = true; return; }
-    const pool = await fetchSurprisePool(mediaType, affinity);
+    const todayKey = localDateKey(new Date());
+    const [pool, continuations] = await Promise.all([
+      fetchSurprisePool(mediaType, affinity),
+      fetchForYouContinuations(mediaType, affinity, todayKey)
+        .catch(() => []),
+    ]);
     if (token !== forYouToken || currentView !== "home"
         || activeMediaType !== mediaType.id) return;
-    const picks = pool
-      .filter((candidate) => !myItems.has(candidate.key))
+    const continuationKeys = new Set(continuations.map((c) => c.key));
+    const rest = pool
+      .filter((candidate) => !myItems.has(candidate.key)
+        && !continuationKeys.has(candidate.key)
+        && isForYouCandidate(candidate, mediaType.id, todayKey))
       .sort((a, b) => surpriseCandidateWeight(b, affinity)
-        - surpriseCandidateWeight(a, affinity))
-      .slice(0, 12);
+        - surpriseCandidateWeight(a, affinity));
+    // Continuação entra na frente: é o próximo passo natural
+    // de quem terminou a temporada anterior.
+    const picks = [...continuations, ...rest].slice(0, 12);
     if (!picks.length) { section.hidden = true; return; }
     document.getElementById("pra-voce-note").textContent =
-      `porque você assiste muito ${topGenres.join(", ").toLowerCase()}`;
+      continuations.length
+        ? "continuações do que você terminou e títulos dos gêneros que você mais assiste"
+        : `porque você assiste muito ${topGenres.join(", ").toLowerCase()}`;
     const grid = document.getElementById("pra-voce-grid");
     grid.replaceChildren();
     const fragment = document.createDocumentFragment();

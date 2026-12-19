@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=3.0">
+  <link rel="stylesheet" href="styles.css?v=3.2">
 </head>
 <body data-media-type="anime">
   <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
@@ -79,9 +79,12 @@
     </div>
     <form class="drawer__search" id="drawer-search-form" role="search">
       <label class="visually-hidden" for="drawer-search-input">Busca rápida</label>
-      <input id="drawer-search-input" type="search" placeholder="Busca rápida…" autocomplete="off" enterkeyhint="search">
+      <input id="drawer-search-input" type="search" placeholder="Busca rápida…" autocomplete="off" enterkeyhint="search"
+             role="combobox" aria-expanded="false" aria-controls="drawer-search-suggestions" aria-autocomplete="list">
       <button type="submit" class="btn btn--cyan btn--small">Buscar</button>
     </form>
+    <div class="search-suggestions" id="drawer-search-suggestions" role="listbox"
+         aria-label="Atores e atrizes sugeridos" hidden></div>
     <p class="drawer__search-hint" id="drawer-search-hint">Buscar em animes</p>
     <nav class="drawer__nav" aria-label="Navegação principal">
       <p class="drawer__section">Descobrir</p>
@@ -131,9 +134,14 @@
           placeholder="Buscar anime… ex.: Monster, Frieren, PLUTO"
           autocomplete="off"
           enterkeyhint="search"
+          role="combobox" aria-expanded="false"
+          aria-controls="search-suggestions" aria-autocomplete="list"
         >
         <button type="submit" class="btn btn--cyan">Buscar</button>
       </form>
+      <!-- 3.2 item 136: prévia de atores/atrizes enquanto digita -->
+      <div class="search-suggestions" id="search-suggestions" role="listbox"
+           aria-label="Atores e atrizes sugeridos" hidden></div>
       <!-- v29 item 127: buscas recentes guardadas só neste
            aparelho (localStorage), num toque para repetir. -->
       <div class="search-history" id="search-history" hidden>
@@ -178,8 +186,16 @@
         </label>
         <p class="search-filters__count" id="resultados-filtro-count" aria-live="polite"></p>
       </div>
+      <div id="resultados-pessoas"></div>
       <div class="state" id="resultados-state"></div>
       <ul class="grid" id="resultados-grid"></ul>
+    </section>
+
+    <!-- Página do ator/atriz (3.2 item 136): detalhes e
+         filmes/séries da pessoa, dados da TMDB -->
+    <section class="section" id="pessoa" hidden aria-labelledby="pessoa-title">
+      <button type="button" class="btn btn--ghost detail__back" id="pessoa-voltar">← Voltar</button>
+      <div id="pessoa-conteudo" aria-live="polite"></div>
     </section>
 
     <!-- Minha lista: itens pessoais do usuário logado (Supabase) -->
@@ -865,6 +881,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=3.0"></script>
+  <script src="app.js?v=3.2"></script>
 </body>
 </html>
