@@ -1,6 +1,6 @@
-/* Service worker do ANIMSTAR (3.3 — aba Jogos com Palavras
- * Cruzadas diárias, Continuar assistindo, etiquetas na lista,
- * compatibilidade com amigo e busca mais compacta).
+/* Service worker do ANIMSTAR (3.4 — repaginada geral,
+ * personagens pixelados, sequência dos jogos, tempo do
+ * Quero ver, card do perfil e Configurações novas).
  *
  * Guarda SÓ a casca do site (página, CSS, JS, ícones e imagens
  * do fundo) para o app abrir rápido e funcionar como aplicativo.
@@ -14,17 +14,20 @@
  * uma versão nova do site, troque o número em CACHE_NAME. */
 "use strict";
 
-const CACHE_NAME = "animstar-3.3";
+const CACHE_NAME = "animstar-3.4";
 const SHELL = [
   "./",
   "index.html",
-  "styles.css?v=3.3",
-  "app.js?v=3.3",
+  "styles.css?v=3.4",
+  "app.js?v=3.4",
   "manifest.webmanifest",
   "icons/icon-192.png",
   "icons/icon-512.png",
   "icons/icon-maskable-512.png",
   "icons/apple-touch-icon.png",
+  "fundo/psyduck-pixel.webp",
+  "fundo/kenny-pixel.webp",
+  "fundo/deadpool-pixel.webp",
 ];
 
 self.addEventListener("install", (event) => {

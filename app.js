@@ -65,6 +65,73 @@ const STATUS_LABELS = {
   dropped: "Dropado",
 };
 
+
+/* ============================================================
+   3.4 item 151 — Título original ou traduzido (Configurações).
+   Preferência guardada no aparelho. Padrão = traduzido, que é
+   o comportamento de sempre (anime: título em inglês da Kitsu
+   ou o canônico; série/filme: nome em pt-BR da TMDB). No modo
+   original: anime usa o romaji (en_jp, ex.: Shingeki no
+   Kyojin) e série/filme o título original da TMDB. As duas
+   variantes ficam num cache do aparelho para a Minha lista
+   (que guarda só um título no banco) também respeitar.
+   ============================================================ */
+const TITLE_MODE_KEY = "animstar.titleMode.v1";
+const TITLE_VARIANTS_KEY = "animstar.titleVariants.v1";
+function titleMode() {
+  try {
+    return localStorage.getItem(TITLE_MODE_KEY) === "original"
+      ? "original" : "translated";
+  } catch { return "translated"; }
+}
+function setTitleMode(mode) {
+  try {
+    localStorage.setItem(TITLE_MODE_KEY,
+      mode === "original" ? "original" : "translated");
+  } catch { /* preferência só nesta visita */ }
+}
+// TITLE_PURE_START
+function pickDisplayTitle(variants, mode) {
+  if (!variants) return null;
+  const original = variants.original || null;
+  const translated = variants.translated || null;
+  return mode === "original"
+    ? (original || translated)
+    : (translated || original);
+}
+// TITLE_PURE_END
+function loadTitleVariants() {
+  try {
+    return JSON.parse(localStorage.getItem(TITLE_VARIANTS_KEY) || "{}") || {};
+  } catch { return {}; }
+}
+function rememberTitleVariants(source, externalId, variants) {
+  if (!variants?.original && !variants?.translated) return;
+  try {
+    const all = loadTitleVariants();
+    const key = `${source}:${externalId}`;
+    const before = all[key];
+    if (before?.original === variants.original
+        && before?.translated === variants.translated) return;
+    all[key] = {
+      original: variants.original || before?.original || null,
+      translated: variants.translated || before?.translated || null,
+      at: Date.now(),
+    };
+    const entries = Object.entries(all)
+      .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 600);
+    localStorage.setItem(TITLE_VARIANTS_KEY,
+      JSON.stringify(Object.fromEntries(entries)));
+  } catch { /* cache de títulos é enfeite */ }
+}
+function titleVariantsFor(source, externalId) {
+  return loadTitleVariants()[`${source}:${externalId}`] || null;
+}
+function displayTitleForItem(item) {
+  const variants = titleVariantsFor(item.source, item.external_id);
+  return pickDisplayTitle(variants, titleMode()) || item.title_snapshot;
+}
+
 /* ---------- Temporadas de anime ----------
    inverno: jan–mar · primavera: abr–jun
    verão:   jul–set · outono:    out–dez            */
@@ -4127,7 +4194,6 @@ function hideAllViews() {
   document.getElementById("amigos").hidden = true;
   document.getElementById("perfil-publico").hidden = true;
   document.getElementById("ranking").hidden = true;
-  document.getElementById("continuar").hidden = true;
   document.getElementById("crossover").hidden = true;
   document.getElementById("jogos").hidden = true;
   document.getElementById("cruzadinha").hidden = true;
@@ -4152,7 +4218,6 @@ function showHomeView(scroll = true, mediaTypeId = activeMediaType) {
   // SQL v10 ele se esconde sozinho dentro de loadRanking().
   document.getElementById("ranking").hidden = false;
   loadRanking();
-  loadContinueWatching();
   loadForYou(mediaType);
   syncMediaTypeUI();
   loadHomeSections(mediaType);
@@ -4523,6 +4588,7 @@ function renderMyList() {
   count.textContent = all.length
     ? `${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação`
     : "";
+  renderWantTime(all); // 3.4 item 154
   grid.replaceChildren();
   state.replaceChildren();
 
@@ -4569,7 +4635,6 @@ async function updateListItem(item, patch, { completion = null, forceKind = null
   const watchedAfter = episodesWatched(item);
   myItems.set(key, item);
   renderMyList();
-  renderContinueWatching();
   refreshCardButtons();
   if (detailState) renderDetailListArea();
   if (detailState) renderDetailSeasons();
@@ -4626,7 +4691,6 @@ async function updateListItem(item, patch, { completion = null, forceKind = null
       }
       myItems.set(key, saved);
       renderMyList();
-      renderContinueWatching();
       refreshCardButtons();
       if (detailState) renderDetailListArea();
       if (detailState) renderDetailSeasons();
@@ -4649,7 +4713,6 @@ async function updateListItem(item, patch, { completion = null, forceKind = null
     console.error("ANIMSTAR: falha ao salvar item da lista", error);
     myItems.set(key, before);
     renderMyList();
-    renderContinueWatching();
     refreshCardButtons();
     if (detailState) renderDetailListArea();
     if (detailState) renderDetailSeasons();
@@ -4673,7 +4736,6 @@ async function removeListItem(item) {
     expandedItems.delete(key);
     myTagsByItem.delete(String(item.id));
     renderMyList();
-    renderContinueWatching();
     refreshCardButtons();
     if (detailState) {
       renderDetailListArea();
@@ -4690,7 +4752,8 @@ async function removeListItem(item) {
 function snapshotFromListItem(item) {
   return {
     externalId: String(item.external_id),
-    title: item.title_snapshot,
+    title: displayTitleForItem(item),
+    titleVariants: titleVariantsFor(item.source, item.external_id),
     poster: item.poster_url || null,
     posterCandidates: item.poster_url ? [item.poster_url] : [],
     totalEpisodes: item.total_episodes || null,
@@ -5171,7 +5234,7 @@ function createListCard(item) {
   const titleButton = document.createElement("button");
   titleButton.type = "button";
   titleButton.className = "card__title-btn";
-  titleButton.textContent = item.title_snapshot;
+  titleButton.textContent = snapshot.title;
   titleButton.setAttribute("aria-label", `Ver detalhes de ${item.title_snapshot}`);
   titleButton.addEventListener("click", () => openDetail(snapshot, mediaType));
   heading.appendChild(titleButton);
@@ -6876,7 +6939,20 @@ function renderTmdbDetail(detail, failed = false) {
   content.replaceChildren();
 
   if (detail) enrichSnapshotFromTmdb(snapshot, detail);
-  const title = detail?.title || snapshot.title;
+  const title = detail
+    ? (pickDisplayTitle(
+        { translated: detail.title, original: detail.originalTitle },
+        titleMode()) || snapshot.title)
+    : snapshot.title;
+  if (detail) {
+    rememberTitleVariants(mediaType.source, snapshot.externalId, {
+      translated: detail.title, original: detail.originalTitle,
+    });
+    snapshot.title = title;
+    snapshot.titleVariants = {
+      translated: detail.title, original: detail.originalTitle,
+    };
+  }
   const candidates = detail?.posterCandidates?.length
     ? detail.posterCandidates
     : snapshot.posterCandidates || (snapshot.poster ? [snapshot.poster] : []);
@@ -6898,10 +6974,13 @@ function renderTmdbDetail(detail, failed = false) {
   heading.textContent = title;
   info.appendChild(heading);
 
-  if (detail?.originalTitle && detail.originalTitle !== title) {
+  const altTitle = detail
+    ? (titleMode() === "original" ? detail.title : detail.originalTitle)
+    : null;
+  if (altTitle && altTitle !== title) {
     const alt = document.createElement("p");
     alt.className = "detail__alt-titles";
-    alt.textContent = detail.originalTitle;
+    alt.textContent = altTitle;
     info.appendChild(alt);
   }
   if (detail?.tagline) {
@@ -7093,13 +7172,21 @@ function renderDetail(detail, failed = false) {
   content.replaceChildren();
 
   const attrs = detail?.attrs || {};
-  const title = attrs.canonicalTitle || snapshot.title;
+  const animeDetailVariants = {
+    translated: attrs.titles?.en || attrs.canonicalTitle || null,
+    original: attrs.titles?.en_jp || attrs.canonicalTitle || null,
+  };
+  const title = (detail
+    ? pickDisplayTitle(animeDetailVariants, titleMode()) : null)
+    || snapshot.title;
   const candidates = detail
     ? posterCandidatesFromAttrs(attrs, { largeFirst: true })
     : snapshot.posterCandidates || (snapshot.poster ? [snapshot.poster] : []);
   // Mantém o snapshot atualizado com o total/capa estáveis dos detalhes.
   if (detail) {
-    if (attrs.canonicalTitle) snapshot.title = attrs.canonicalTitle;
+    snapshot.title = title;
+    snapshot.titleVariants = animeDetailVariants;
+    rememberTitleVariants("kitsu", snapshot.externalId, animeDetailVariants);
     if (attrs.episodeCount) snapshot.totalEpisodes = attrs.episodeCount;
     if (attrs.episodeLength) {
       snapshot.episodeDurationMinutes = attrs.episodeLength;
@@ -7142,7 +7229,7 @@ function renderDetail(detail, failed = false) {
   info.appendChild(seasonEl);
   lazySeasonLabel(seasonEl, snapshot);
 
-  const altTitles = [attrs.titles?.en, attrs.titles?.ja_jp]
+  const altTitles = [attrs.titles?.en, attrs.titles?.en_jp, attrs.titles?.ja_jp]
     .filter((t) => t && t !== title);
   if (altTitles.length) {
     const alt = document.createElement("p");
@@ -7815,9 +7902,16 @@ async function renderComments() {
 function entrySnapshot(entry, mediaType) {
   if (mediaType.source === "tmdb") {
     const poster = tmdbPosterUrl(entry.poster_path, "w342");
+    const tmdbVariants = {
+      translated: entry.name || entry.title || null,
+      original: entry.original_name || entry.original_title || null,
+    };
+    rememberTitleVariants(mediaType.source, entry.id, tmdbVariants);
     return {
       externalId: String(entry.id),
-      title: entry.name || entry.title || `${mediaType.singular} sem título`,
+      title: pickDisplayTitle(tmdbVariants, titleMode())
+        || `${mediaType.singular} sem título`,
+      titleVariants: tmdbVariants,
       poster,
       posterCandidates: [
         poster,
@@ -7840,9 +7934,16 @@ function entrySnapshot(entry, mediaType) {
   }
   const attrs = entry.attributes || {};
   const candidates = posterCandidatesFromAttrs(attrs);
+  const animeVariants = {
+    translated: attrs.titles?.en || attrs.canonicalTitle || null,
+    original: attrs.titles?.en_jp || attrs.canonicalTitle || null,
+  };
+  rememberTitleVariants(mediaType.source, entry.id, animeVariants);
   return {
     externalId: String(entry.id),
-    title: attrs.canonicalTitle || `${mediaType.singular} sem título`,
+    title: pickDisplayTitle(animeVariants, titleMode())
+      || `${mediaType.singular} sem título`,
+    titleVariants: animeVariants,
     // poster = primeira URL estável (para o banco); candidates =
     // todas, incluindo a assinada temporária, para exibir na hora.
     poster: candidates.find(isStableImageUrl) || null,
@@ -12908,14 +13009,14 @@ const HELP_CONTENT = {
         "Na página inicial fica o top 5 em tempo assistido — mas só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém aparece sem escolher. Se você ligou, embaixo do top 5 aparece a sua colocação, mesmo fora dos cinco primeiros. Toque numa pessoa para abrir o perfil dela."],
       ["🎮 Jogos e ⭐ Calçada da Fama",
         "No menu ☰, a aba Jogos junta os joguinhos: o Crossover — feche a corrente de um ator até outro escolhendo títulos e atores do elenco, no menor caminho, no modo Diário (um par por dia) ou no Infinito (toda hora), valendo pontos — e as Palavras Cruzadas, uma grade nova todo dia para cada tema (Anime, Série e Filme), só pela diversão, sem pontos. Do lado fica a Calçada da Fama, com os recordistas de séries, filmes, animes e do Crossover (só quem ligou “Aparecer no ranking”)."],
-      ["▶️ Continuar assistindo",
-        "Logado, a página inicial mostra os títulos em Assistindo, onde você parou (ex.: Ep. 7 de 12) e um botão “+1 episódio” para marcar o próximo sem abrir a lista — salva de verdade, e no último episódio o título conclui. Filme em Assistindo ganha o botão “✓ Assisti”. Sem nada em Assistindo, a fileira some."],
       ["✨ Pra você e 📅 Calendário da semana",
         "Logado, a home mostra “Pra você”: só temporadas de fato já lançadas dos gêneros que você mais assiste e avalia bem — mini-temporada, especial e temporada que ainda nem lançou ficam fora; se você terminou a 1ª temporada, a 2ª pode aparecer como continuação — e a 2ª nunca aparece ao lado da 1ª para quem ainda não assistiu a 1ª: continuação só depois de assistir a anterior. Sem repetir o que já está na sua lista. No menu ☰, o Calendário da semana mostra, de segunda a domingo, os episódios novos dos títulos em Assistindo, Quero ver e Dropado — anime com dia/horário do MyAnimeList em horário de Brasília, série pela TMDB. Quem só volta depois fica em “Voltam depois”. Sem data na fonte, sem data inventada. A nota dos animes é a do MyAnimeList; a de séries e filmes, a da TMDB — a fonte aparece do lado da nota."],
       ["🔔 Notificações",
         "O sininho no topo avisa dentro do app: novo seguidor, amizade formada, resposta e curtida nos seus comentários, desafio de Crossover, episódio novo de título da sua lista, indicação de amigo (você decide se coloca no Quero ver), subida de nível e medalha nova. Toque numa notificação para ir direto ao lugar."],
       ["🎲 Roleta do Quero ver",
         "Não sabe o que assistir? A roleta gira entre os títulos guardados em “Quero ver” e cai em um. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
+      ["⏳ Tempo do Quero ver",
+        "No topo da Minha lista, o selinho dourado soma quanto tempo de maratona te espera no Quero ver: episódios × duração de cada título (filme conta a duração dele). Título sem duração ou sem total de episódios na fonte fica fora da conta e aparece como “+N sem duração conhecida” — nada é inventado."],
       ["Voltar do celular",
         "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
     ],
@@ -13014,6 +13115,8 @@ const HELP_CONTENT = {
         "Só o dono do site é o moderador — ninguém mais. No perfil dele fica a aba de moderação, com denúncias e comentários públicos para apagar, além de remover capa, bio ou foto ofensiva e suspender conta abusiva. Mas o moderador NÃO vê sua lista privada, seu e-mail, sua senha nem suas notificações — o banco bloqueia isso até para ele."],
       ["Amigos, backup e excluir conta",
         "Na tela Amigos (menu ☰) você busca pessoas pelo nome ou @, segue e segue de volta e vê quem está online. Em Configurações dá para baixar um backup da sua lista (JSON/CSV) e, se um dia quiser, excluir a conta para sempre — com senha e confirmação, apagando perfil, lista, comentários, favoritos e pontos. Ao subir de nível, chovem estrelas na tela; medalha nova aparece como conquista no canto — e os dois caem também no sininho."],
+      ["🃏 Card do perfil",
+        "O botão “Compartilhar meu card” gera uma imagem bonita com sua foto, @, nível, horas assistidas, medalhas e favoritos — para mandar no WhatsApp ou baixar. Só entra no card o que já é público no seu perfil."],
     ],
   },
   settings: {
@@ -13025,6 +13128,12 @@ const HELP_CONTENT = {
         "Escolha uma imagem larga, confira a prévia e ajuste a posição. Depois de salvar, a prévia recolhe e fica só a capa no perfil."],
       ["Privacidade",
         "Seu e-mail aparece só aqui, para você. Nome, foto, @, bio, nível e as 3 medalhas em destaque são públicos; todas as suas medalhas, só você vê; os títulos da lista seguem a sua escolha de privacidade."],
+      ["🔑 Trocar senha",
+        "Confirme a senha atual e escolha a nova (pelo menos 6 caracteres). Você continua logado neste aparelho; nos outros, entre com a senha nova."],
+      ["🌐 Título original ou traduzido",
+        "Escolha como os títulos aparecem: traduzido (Attack on Titan) ou original (Shingeki no Kyojin). Vale para cards, busca, Minha lista e página do título, onde a fonte tem os dois nomes. A preferência fica guardada neste aparelho."],
+      ["📥 Importar lista do MyAnimeList/AniList",
+        "MyAnimeList: digite seu usuário (lista pública) ou escolha o arquivo XML exportado de lá. AniList: baixe o gdpr_data.json em Settings → Account → GDPR Data Download e escolha o arquivo aqui — ele é lido só no seu aparelho. Antes de gravar, você confere o resumo: o que já está na sua lista fica como está, nada é apagado ou trocado, e título não encontrado no catálogo fica de fora."],
     ],
   },
   search: {
@@ -13135,6 +13244,8 @@ const HELP_CONTENT = {
         "O Crossover é a corrente de atores: Diário (um par por dia) e Infinito (toda hora), valendo pontos que somam nos seus pontos acumulados e podem entrar na Calçada da Fama. As Palavras Cruzadas são uma grade nova todo dia para cada tema — Anime, Série e Filme, as três jogáveis no mesmo dia — só pela diversão: sem pontos e fora da Calçada."],
       ["Resultado sem spoiler",
         "Nos dois jogos, ao terminar dá para compartilhar o resultado num textinho estilo Termo, sem entregar resposta nenhuma, para colar no WhatsApp e chamar a galera."],
+      ["🔥 Sequência dos jogos diários",
+        "A chamazinha conta os dias seguidos em que você completou um jogo do dia: vencer o Crossover Diário ou completar uma cruzadinha. Não vale pontos nem entra em ranking — é só para não quebrar a sequência. Ela fica guardada neste aparelho."],
     ],
   },
   crossword: {
@@ -16277,6 +16388,7 @@ function cwLoadProgress() {
   } catch { return {}; }
 }
 function cwSaveProgressEntry(dateKey, theme, entry) {
+  if (entry?.done) recordGamesStreakDay(dateKey); // 3.4 item 153
   try {
     const all = cwLoadProgress();
     all[`${dateKey}|${theme}`] = entry;
@@ -16320,6 +16432,7 @@ function showGamesView({ scroll = true } = {}) {
     : doneThemes
       ? `🧩 ${doneThemes} de 3 grades de hoje completas`
       : "🧩 Grades de hoje esperando você";
+  renderGamesStreak();
   const crossoverStatus = document.getElementById("jogos-crossover-status");
   crossoverStatus.textContent = "🎬 Par novo todo dia + modo infinito";
   const dailyState = crossoverStates.daily;
@@ -17393,6 +17506,7 @@ async function saveCrossoverResult(state, score, won) {
       localDaily[state.dateKey] = { score, won };
       saveCrossoverLocalDaily(localDaily);
     }
+    if (isDaily && won) recordGamesStreakDay(state.dateKey); // 3.4 item 153
     const stats = crossoverLocalStats();
     stats.total += score;
     stats.games += 1;
@@ -19766,175 +19880,6 @@ async function deleteMyAccount() {
 
 
 /* ============================================================
-   3.3 item 146 — Continuar assistindo na página inicial.
-   Fileira com os títulos em Assistindo (mais recentes
-   primeiro), onde a pessoa parou e botão rápido de
-   +1 episódio que salva de verdade na lista (mesmo caminho
-   da Minha lista: updateListItem, com atividade/estatística).
-   Chegou no último episódio: conclui o título. Filme em
-   Assistindo ganha "✓ Assisti" (abre a escolha de sempre:
-   assisti agora × faz tempo). Sem login ou sem nada em
-   Assistindo, a seção some — home limpa, sem texto sobrando.
-   ============================================================ */
-function continueWatchingItems() {
-  return [...myItems.values()]
-    .filter((item) => item.status === "watching")
-    .sort((a, b) => String(b.updated_at || "")
-      .localeCompare(String(a.updated_at || "")))
-    .slice(0, 12);
-}
-function continueProgress(item) {
-  if (item.media_type === "movie") {
-    return { label: "Filme", fraction: 0 };
-  }
-  if (item.media_type === "series") {
-    const counts = itemSeasonCounts(item);
-    const season = item.current_season || 1;
-    const episode = item.current_episode || 0;
-    const cap = counts?.[season - 1] || null;
-    const watched = episodesWatched(item);
-    const total = item.total_episodes
-      || (counts?.length ? counts.reduce((sum, n) => sum + (Number(n) || 0), 0) : null);
-    return {
-      label: cap ? `T${season} · Ep. ${episode} de ${cap}` : `T${season} · Ep. ${episode}`,
-      fraction: total ? Math.min(1, watched / total) : 0,
-    };
-  }
-  const episode = item.current_episode || 0;
-  const total = item.total_episodes || null;
-  return {
-    label: total ? `Ep. ${episode} de ${total}` : `Ep. ${episode}`,
-    fraction: total ? Math.min(1, episode / total) : 0,
-  };
-}
-async function advanceOneEpisode(item) {
-  if (item.media_type === "movie") {
-    openStatusPicker(snapshotFromListItem(item),
-      MEDIA_TYPES[item.media_type], { existingItem: item });
-    return;
-  }
-  if (item.media_type === "series") {
-    const counts = itemSeasonCounts(item);
-    const totalSeasons = item.total_seasons || counts?.length || null;
-    const next = stepSeriesProgress(
-      item.current_season || 1, item.current_episode || 0, 1,
-      counts, totalSeasons);
-    const patch = {
-      current_season: next.season,
-      current_episode: next.episode,
-    };
-    if (counts?.length && !item.season_counts) patch.season_counts = counts;
-    if (watchedEpisodesColumnAvailable !== false && counts?.length) {
-      patch.watched_episodes = linearMapUpTo(
-        itemWatchedMap(item), next.season, next.episode, counts);
-    }
-    const cap = counts?.[next.season - 1] || null;
-    const finished = Boolean(totalSeasons && cap
-      && next.season >= totalSeasons && next.episode >= cap);
-    if (finished) patch.status = "completed";
-    const ok = await updateListItem(item, patch,
-      finished ? { completion: { when: "now" } } : {});
-    if (ok) {
-      showToast(finished
-        ? `🎉 ${item.title_snapshot} concluído!`
-        : `✓ ${item.title_snapshot} — T${next.season} Ep. ${next.episode} marcado`);
-    }
-    return;
-  }
-  const next = (item.current_episode || 0) + 1;
-  const capped = item.total_episodes
-    ? Math.min(next, item.total_episodes) : next;
-  const finished = Boolean(item.total_episodes
-    && capped >= item.total_episodes);
-  const patch = { current_episode: capped };
-  if (finished) patch.status = "completed";
-  const ok = await updateListItem(item, patch,
-    finished ? { completion: { when: "now" } } : {});
-  if (ok) {
-    showToast(finished
-      ? `🎉 ${item.title_snapshot} concluído!`
-      : `✓ ${item.title_snapshot} — episódio ${capped} marcado`);
-  }
-}
-function renderContinueWatching() {
-  const section = document.getElementById("continuar");
-  const row = document.getElementById("continuar-row");
-  if (!section || !row) return;
-  if (currentView !== "home" || !currentUser()) {
-    section.hidden = true;
-    return;
-  }
-  const items = continueWatchingItems();
-  if (!items.length) {
-    section.hidden = true;
-    row.replaceChildren();
-    return;
-  }
-  row.replaceChildren();
-  items.forEach((item) => {
-    const mediaType = MEDIA_TYPES[item.media_type] || MEDIA_TYPES.anime;
-    const snapshot = snapshotFromListItem(item);
-    const progress = continueProgress(item);
-    const card = document.createElement("article");
-    card.className = "continue-card";
-    card.appendChild(createPosterWrap({
-      title: item.title_snapshot,
-      candidates: snapshot.posterCandidates,
-      ageRating: snapshot.ageRating,
-      refreshCandidates: posterRefreshFor(snapshot, mediaType),
-      onOpen: () => openDetail(snapshot, mediaType),
-    }));
-    const body = document.createElement("div");
-    body.className = "continue-card__body";
-    const title = document.createElement("h3");
-    title.className = "continue-card__title";
-    const titleBtn = document.createElement("button");
-    titleBtn.type = "button";
-    titleBtn.className = "card__title-btn";
-    titleBtn.textContent = item.title_snapshot;
-    titleBtn.setAttribute("aria-label",
-      `Ver detalhes de ${item.title_snapshot}`);
-    titleBtn.addEventListener("click", () => openDetail(snapshot, mediaType));
-    title.appendChild(titleBtn);
-    const meta = document.createElement("p");
-    meta.className = "continue-card__meta";
-    meta.textContent = progress.label;
-    const bar = document.createElement("div");
-    bar.className = "continue-card__bar";
-    bar.setAttribute("aria-hidden", "true");
-    const fill = document.createElement("i");
-    fill.style.width = `${Math.round(progress.fraction * 100)}%`;
-    bar.appendChild(fill);
-    const plus = document.createElement("button");
-    plus.type = "button";
-    plus.className = "btn btn--cyan btn--small continue-card__plus";
-    plus.textContent = item.media_type === "movie"
-      ? "✓ Assisti" : "+1 episódio";
-    plus.setAttribute("aria-label", item.media_type === "movie"
-      ? `Marcar ${item.title_snapshot} como assistido`
-      : `Marcar mais um episódio de ${item.title_snapshot}`);
-    plus.addEventListener("click", async () => {
-      plus.disabled = true;
-      try { await advanceOneEpisode(item); }
-      finally { plus.disabled = false; }
-    });
-    body.append(title, meta, bar, plus);
-    card.appendChild(body);
-    row.appendChild(card);
-  });
-  section.hidden = false;
-}
-async function loadContinueWatching() {
-  if (!currentUser()) {
-    const section = document.getElementById("continuar");
-    if (section) section.hidden = true;
-    return;
-  }
-  if (!myItemsLoaded) await loadMyItems().catch(() => {});
-  renderContinueWatching();
-}
-
-/* ============================================================
    3.3 item 145 — Compartilhar resultado dos jogos, estilo
    Termo: textinho bonito, SEM spoiler (nada de resposta,
    atores ou palavras), para colar no WhatsApp e trazer
@@ -20439,6 +20384,936 @@ function setupPwa() {
   });
 }
 
+
+/* ============================================================
+   3.4 — itens 150 a 157 (repaginada e personagens no CSS/HTML;
+   aqui: sequência dos jogos, tempo do Quero ver, trocar senha,
+   título original/traduzido, importar lista e card do perfil).
+   ============================================================ */
+
+/* ---------- 153: sequência dos jogos diários ----------
+   Conta o dia quando a pessoa COMPLETA um jogo do dia:
+   vence o Crossover Diário ou completa uma cruzadinha.
+   Sem pontos e sem ranking — só a chamazinha. Fica neste
+   aparelho (a cruzadinha também é local), com backfill dos
+   registros que já existem (cruzadinha salva + Diário do
+   Crossover no aparelho/banco). */
+// STREAK_PURE_START
+function streakFromDays(days, todayKey) {
+  const set = new Set((days || []).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)));
+  const shift = (key, delta) => {
+    const [y, m, d] = key.split("-").map(Number);
+    const date = new Date(Date.UTC(y, m - 1, d + delta, 12));
+    return date.toISOString().slice(0, 10);
+  };
+  let cursor = set.has(todayKey) ? todayKey : shift(todayKey, -1);
+  if (!set.has(cursor)) return { streak: 0, playedToday: false };
+  let streak = 0;
+  while (set.has(cursor)) {
+    streak += 1;
+    cursor = shift(cursor, -1);
+  }
+  return { streak, playedToday: set.has(todayKey) };
+}
+// STREAK_PURE_END
+const GAMES_STREAK_KEY = "animstar.games.streak.v1";
+function gamesStreakDays() {
+  let days = [];
+  try {
+    days = JSON.parse(localStorage.getItem(GAMES_STREAK_KEY) || "[]") || [];
+  } catch { days = []; }
+  const set = new Set(Array.isArray(days) ? days : []);
+  // Backfill: cruzadinhas completas salvas neste aparelho.
+  try {
+    Object.entries(cwLoadProgress()).forEach(([key, entry]) => {
+      if (entry?.done) set.add(key.split("|")[0]);
+    });
+  } catch { /* sem registro antigo */ }
+  // Backfill: Diário do Crossover vencido (aparelho + banco).
+  try {
+    Object.entries(crossoverDailyResultsMap()).forEach(([date, row]) => {
+      if (row?.won) set.add(date);
+    });
+  } catch { /* idem */ }
+  return [...set].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+}
+function recordGamesStreakDay(dateKey) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey || "")) return;
+  try {
+    const days = new Set(gamesStreakDays());
+    days.add(dateKey);
+    // Guarda no máximo ~2 anos de dias.
+    const sorted = [...days].sort().slice(-730);
+    localStorage.setItem(GAMES_STREAK_KEY, JSON.stringify(sorted));
+  } catch { /* sequência é enfeite */ }
+}
+function renderGamesStreak() {
+  const box = document.getElementById("jogos-streak");
+  if (!box) return;
+  const today = cwTodayKey();
+  const days = gamesStreakDays();
+  const { streak, playedToday } = streakFromDays(days, today);
+  const set = new Set(days);
+  box.replaceChildren();
+  box.hidden = false;
+  const flame = document.createElement("span");
+  flame.className = "games-streak__flame";
+  flame.innerHTML = streak > 0
+    ? `🔥 <b>${streak} ${streak === 1 ? "dia" : "dias"} seguidos</b> de jogos`
+    : "🔥 Sequência dos jogos diários";
+  const dots = document.createElement("span");
+  dots.className = "games-streak__dots";
+  dots.setAttribute("aria-label", "Dias desta semana com jogo completo");
+  const [y, m, d] = today.split("-").map(Number);
+  const todayDate = new Date(Date.UTC(y, m - 1, d, 12));
+  const mondayOffset = (todayDate.getUTCDay() + 6) % 7; // seg=0
+  const labels = ["S", "T", "Q", "Q", "S", "S", "D"];
+  for (let i = 0; i < 7; i += 1) {
+    const date = new Date(todayDate);
+    date.setUTCDate(date.getUTCDate() - mondayOffset + i);
+    const key = date.toISOString().slice(0, 10);
+    const dot = document.createElement("span");
+    dot.className = "games-streak__dot"
+      + (set.has(key) ? " is-done" : "")
+      + (key === today ? " is-today" : "");
+    dot.textContent = set.has(key) ? "✓" : labels[i];
+    dot.title = key === today ? "Hoje" : key;
+    dots.appendChild(dot);
+  }
+  const note = document.createElement("span");
+  note.className = "games-streak__note";
+  note.textContent = playedToday
+    ? "Hoje já contou. Amanhã tem jogo novo! ✨"
+    : "Complete o Crossover do dia ou uma cruzadinha para contar o dia. Sem pontos, só a sequência.";
+  box.append(flame, dots, note);
+}
+
+/* ---------- 154: tempo total do Quero ver ---------- */
+// WANT_TIME_PURE_START
+function wantListMinutes(items, durationOf) {
+  let minutes = 0;
+  let unknown = 0;
+  let counted = 0;
+  (items || []).filter((item) => item.status === "want").forEach((item) => {
+    const duration = durationOf(item);
+    if (item.media_type === "movie") {
+      if (duration) { minutes += duration; counted += 1; }
+      else unknown += 1;
+      return;
+    }
+    const episodes = Number(item.total_episodes)
+      || (Array.isArray(item.season_counts)
+        ? item.season_counts.reduce((sum, n) => sum + (Number(n) || 0), 0)
+        : 0);
+    if (duration && episodes) {
+      minutes += duration * episodes;
+      counted += 1;
+    } else {
+      unknown += 1;
+    }
+  });
+  return { minutes, unknown, counted };
+}
+// WANT_TIME_PURE_END
+function renderWantTime(allItems) {
+  const el = document.getElementById("minha-lista-tempo");
+  if (!el) return;
+  const { minutes, unknown } = wantListMinutes(
+    allItems, (item) => itemDurationMinutes(item));
+  if (!minutes) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  el.hidden = false;
+  el.textContent = `⏳ ${formatWatchTime(minutes)} de maratona te esperando no Quero ver`
+    + (unknown ? ` (+${unknown} sem duração conhecida)` : "");
+  el.title = "Soma dos episódios/filmes do Quero ver pela duração de cada um. Título sem duração ou sem total de episódios na fonte fica fora da conta.";
+}
+
+/* ---------- 150: trocar senha + 151: título ---------- */
+function settingsMessage(id, text, ok = false) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text || "";
+  el.style.color = ok ? "#6ee7b7" : "";
+}
+async function handleChangePassword() {
+  const current = document.getElementById("senha-atual").value;
+  const next = document.getElementById("senha-nova").value;
+  const next2 = document.getElementById("senha-nova-2").value;
+  const btn = document.getElementById("senha-trocar-btn");
+  const fail = (text) => settingsMessage("senha-message", text);
+  if (!currentUser()) return fail("Entre na sua conta para trocar a senha.");
+  if (!current) return fail("Digite sua senha atual.");
+  if (!next || next.length < 6) {
+    return fail("A nova senha precisa de pelo menos 6 caracteres.");
+  }
+  if (next !== next2) return fail("A confirmação não bate com a nova senha.");
+  if (next === current) return fail("A nova senha é igual à atual.");
+  btn.disabled = true;
+  settingsMessage("senha-message", "Trocando…", true);
+  try {
+    // Confirma a senha atual reautenticando (não guarda nada).
+    await supabaseFetch("/auth/v1/token?grant_type=password", {
+      method: "POST",
+      body: { email: currentUser().email, password: current },
+    });
+    await ensureFreshSession();
+    await supabaseFetch("/auth/v1/user", {
+      method: "PUT",
+      body: { password: next },
+      useAuth: true,
+    });
+    document.getElementById("senha-atual").value = "";
+    document.getElementById("senha-nova").value = "";
+    document.getElementById("senha-nova-2").value = "";
+    settingsMessage("senha-message", "✓ Senha trocada!", true);
+    showToast("🔑 Senha trocada!");
+  } catch (error) {
+    fail(error?.status === 400 || /invalid/i.test(String(error?.message || ""))
+      ? "Senha atual incorreta. Confira e tente de novo."
+      : "Não consegui trocar agora. Verifique sua internet e tente de novo.");
+  } finally {
+    btn.disabled = false;
+  }
+}
+function setupSettings34() {
+  const titleSelect = document.getElementById("config-titulo-modo");
+  if (titleSelect) {
+    titleSelect.value = titleMode();
+    titleSelect.addEventListener("change", () => {
+      setTitleMode(titleSelect.value);
+      settingsMessage("config-titulo-message",
+        titleSelect.value === "original"
+          ? "✓ Títulos originais ligados (ex.: Shingeki no Kyojin)."
+          : "✓ Títulos traduzidos ligados (ex.: Attack on Titan).",
+        true);
+      // Reaplica onde já está na tela.
+      if (currentView === "list") renderMyList();
+      if (detailState) renderDetail(detailState.detail || null);
+      refreshCardButtons();
+      // Cards do catálogo/busca pegam o modo novo ao recarregar a aba.
+      if (typeof loadHomeSections === "function"
+          && (currentView === "home" || currentView === "catalog")) {
+        loadHomeSections(activeMedia(), { force: true });
+      }
+    });
+  }
+  document.getElementById("senha-trocar-btn")
+    ?.addEventListener("click", handleChangePassword);
+  setupImport34();
+  document.getElementById("perfil-card-btn")
+    ?.addEventListener("click", openProfileCard);
+}
+
+/* ---------- 152: importar lista (MyAnimeList / AniList) ----------
+   MyAnimeList: usuário público pela API oficial, através da
+   ponte mal-anime (a API do MAL não tem CORS; a ponte busca
+   fora do navegador) — ou arquivo XML exportado do MAL.
+   AniList: a API deles proíbe uso em tracker concorrente
+   (termos), então a importação é pelo arquivo que a própria
+   pessoa baixa da conta dela (gdpr_data.json), lido só no
+   aparelho. Nos dois casos, cada título é casado com a Kitsu
+   pelo mapeamento oficial (myanimelist/anime, anilist/anime),
+   nada existente é apagado/trocado, e a pessoa confere o
+   resumo antes de gravar. */
+// IMPORT_PURE_START
+const IMPORT_STATUS_MAP = {
+  // MyAnimeList
+  watching: "watching", completed: "completed",
+  on_hold: "watching", dropped: "dropped", plan_to_watch: "want",
+  // AniList
+  CURRENT: "watching", COMPLETED: "completed", PAUSED: "watching",
+  DROPPED: "dropped", PLANNING: "want", REPEATING: "watching",
+  // XML do MAL (texto)
+  "Watching": "watching", "Completed": "completed",
+  "On-Hold": "watching", "Dropped": "dropped", "Plan to Watch": "want",
+};
+function normalizeImportEntry(raw) {
+  const status = IMPORT_STATUS_MAP[raw?.status];
+  const externalId = String(raw?.externalId || "").trim();
+  if (!status || !/^\d+$/.test(externalId)) return null;
+  let rating = Number(raw?.rating);
+  if (!Number.isFinite(rating) || rating <= 0) rating = null;
+  // AniList pode guardar nota 0-100; acima de 10 vira escala 10.
+  if (rating !== null && rating > 10) rating = Math.round(rating / 10);
+  if (rating !== null) rating = Math.min(10, Math.max(1, Math.round(rating)));
+  const progress = Math.max(0, Math.floor(Number(raw?.progress) || 0));
+  return {
+    externalId,
+    status,
+    rating,
+    progress,
+    title: String(raw?.title || "").slice(0, 500) || null,
+  };
+}
+function parseMalXmlEntries(xmlText) {
+  const entries = [];
+  const blocks = String(xmlText || "").match(/<anime>[\s\S]*?<\/anime>/g) || [];
+  const pick = (block, tag) => {
+    const match = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(block);
+    return match
+      ? match[1].replace(/<!\[CDATA\[|\]\]>/g, "").trim()
+      : "";
+  };
+  blocks.forEach((block) => {
+    const entry = normalizeImportEntry({
+      externalId: pick(block, "series_animedb_id"),
+      status: pick(block, "my_status"),
+      rating: pick(block, "my_score"),
+      progress: pick(block, "my_watched_episodes"),
+      title: pick(block, "series_title"),
+    });
+    if (entry) entries.push(entry);
+  });
+  return entries;
+}
+function parseAnilistGdprEntries(data) {
+  // O gdpr_data.json muda de formato entre versões; procura
+  // recursivamente objetos que parecem item de lista de anime
+  // (mediaId + status) e também listas com media embutida.
+  const found = [];
+  const seen = new Set();
+  const visit = (node, depth) => {
+    if (!node || depth > 8) return;
+    if (Array.isArray(node)) {
+      node.forEach((child) => visit(child, depth + 1));
+      return;
+    }
+    if (typeof node !== "object") return;
+    const mediaId = node.mediaId ?? node.media_id ?? node.media?.id;
+    const status = node.status;
+    const mediaType = node.media?.type || node.type;
+    if (mediaId && status && IMPORT_STATUS_MAP[status]
+        && (!mediaType || String(mediaType).toUpperCase() === "ANIME")) {
+      const entry = normalizeImportEntry({
+        externalId: mediaId,
+        status,
+        rating: node.scoreRaw ?? node.score,
+        progress: node.progress,
+        title: node.media?.title?.romaji
+          || node.media?.title?.english || node.title || null,
+      });
+      if (entry && !seen.has(entry.externalId)) {
+        seen.add(entry.externalId);
+        found.push(entry);
+      }
+    }
+    Object.values(node).forEach((child) => visit(child, depth + 1));
+  };
+  visit(data, 0);
+  return found;
+}
+// IMPORT_PURE_END
+
+let importState34 = null; // { source, entries, matched, skippedExisting, unmatched }
+function importProgress34(fraction, text) {
+  const box = document.getElementById("import-progress");
+  const fill = document.getElementById("import-progress-fill");
+  const label = document.getElementById("import-progress-text");
+  if (!box) return;
+  box.hidden = fraction === null;
+  if (fraction !== null) {
+    fill.style.width = `${Math.round(Math.min(1, Math.max(0, fraction)) * 100)}%`;
+    label.textContent = text || "";
+  }
+}
+function importFail34(text) {
+  importProgress34(null);
+  settingsMessage("import-message", text);
+}
+async function fetchMalListViaProxy(username, onProgress) {
+  const entries = [];
+  let offset = 0;
+  for (let page = 0; page < 20; page += 1) {
+    const url = `${MAL_CONFIG.proxy}?user=${encodeURIComponent(username)}`
+      + `&offset=${offset}`;
+    let response;
+    try {
+      response = await fetch(url);
+    } catch {
+      throw new Error("sem-conexao");
+    }
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data || data.error) {
+      const code = data?.error || `http_${response.status}`;
+      if (code === "id_invalido" || code === "parametro_invalido") {
+        throw new Error("ponte-antiga");
+      }
+      if (code === "mal_403" || code === "lista_privada") {
+        throw new Error("privada-ou-inexistente");
+      }
+      if (code === "mal_404") throw new Error("privada-ou-inexistente");
+      throw new Error("mal-indisponivel");
+    }
+    (data.data || []).forEach((row) => {
+      const entry = normalizeImportEntry({
+        externalId: row.node?.id,
+        status: row.list_status?.status,
+        rating: row.list_status?.score,
+        progress: row.list_status?.num_episodes_watched,
+        title: row.node?.title,
+      });
+      if (entry) entries.push(entry);
+    });
+    onProgress?.(entries.length);
+    if (!data.paging?.next || !(data.data || []).length) break;
+    offset += data.data.length;
+  }
+  return entries;
+}
+async function matchImportToKitsu(entries, site, onProgress) {
+  // Casa em lote (20 por vez) pelo mapeamento da Kitsu,
+  // já trazendo título/capa/total/duração do anime.
+  const matched = new Map(); // externalId -> snapshot
+  for (let start = 0; start < entries.length; start += 20) {
+    const chunk = entries.slice(start, start + 20);
+    const ids = chunk.map((e) => e.externalId).join(",");
+    const url = "https://kitsu.io/api/edge/mappings"
+      + `?filter[externalSite]=${encodeURIComponent(site)}`
+      + `&filter[externalId]=${ids}&include=item&page[limit]=20`
+      + "&fields[anime]=canonicalTitle,titles,episodeCount,episodeLength,posterImage,subtype,startDate,status,averageRating,userCount,ageRating,ageRatingGuide";
+    try {
+      const response = await fetch(url, {
+        headers: { Accept: "application/vnd.api+json" },
+      });
+      if (response.ok) {
+        const json = await response.json();
+        const included = new Map((json.included || [])
+          .map((item) => [String(item.id), item]));
+        (json.data || []).forEach((mapping) => {
+          const kitsuId = mapping.relationships?.item?.data?.id;
+          const item = included.get(String(kitsuId));
+          if (!item) return;
+          const snapshot = entrySnapshot(item, MEDIA_TYPES.anime);
+          matched.set(String(mapping.attributes?.externalId), snapshot);
+        });
+      }
+    } catch { /* lote falhou: esses contam como não encontrados */ }
+    onProgress?.(Math.min(entries.length, start + 20), entries.length);
+  }
+  return matched;
+}
+async function prepareImport34(source, entries) {
+  if (!entries.length) {
+    return importFail34("Não achei nenhum anime nessa lista. Confira o usuário/arquivo e tente de novo.");
+  }
+  importProgress34(0.05, `Achei ${entries.length} títulos. Casando com o catálogo…`);
+  const site = source === "mal" ? "myanimelist/anime" : "anilist/anime";
+  const matched = await matchImportToKitsu(entries, site, (done, total) => {
+    importProgress34(0.05 + 0.85 * (done / total),
+      `Casando com o catálogo… ${done} de ${total}`);
+  });
+  if (!myItemsLoaded) await loadMyItems().catch(() => {});
+  let skippedExisting = 0;
+  let unmatched = 0;
+  const ready = [];
+  entries.forEach((entry) => {
+    const snapshot = matched.get(entry.externalId);
+    if (!snapshot) { unmatched += 1; return; }
+    if (myItems.has(itemKey("anime", "kitsu", snapshot.externalId))) {
+      skippedExisting += 1;
+      return;
+    }
+    ready.push({ entry, snapshot });
+  });
+  importState34 = { source, ready, skippedExisting, unmatched, total: entries.length };
+  importProgress34(null);
+  settingsMessage("import-message", "");
+  const resumo = document.getElementById("import-resumo");
+  resumo.hidden = false;
+  resumo.className = "import-resumo";
+  resumo.innerHTML = "";
+  const lines = [
+    `Lista lida: <b>${entries.length} títulos</b>.`,
+    ready.length
+      ? `<b>${ready.length}</b> vão entrar na sua lista (com pasta, progresso e nota).`
+      : "Nenhum título novo para entrar.",
+    skippedExisting
+      ? `${skippedExisting} já estavam na sua lista e ficam como estão.`
+      : "",
+    unmatched
+      ? `${unmatched} não foram encontrados no catálogo e ficam de fora.`
+      : "",
+  ].filter(Boolean);
+  resumo.innerHTML = lines.join("<br>");
+  document.getElementById("import-confirmar-btn").hidden = !ready.length;
+  document.getElementById("import-cancelar-btn").hidden = false;
+  document.getElementById("import-buscar-btn").hidden = true;
+}
+async function confirmImport34() {
+  if (!importState34?.ready?.length || !currentUser()) return;
+  const btn = document.getElementById("import-confirmar-btn");
+  btn.disabled = true;
+  const { ready } = importState34;
+  let imported = 0;
+  let failed = 0;
+  // Grava em lotes pequenos; nunca apaga nem troca o que já existe.
+  for (let start = 0; start < ready.length; start += 25) {
+    const chunk = ready.slice(start, start + 25);
+    const payloads = chunk.map(({ entry, snapshot }) => {
+      const total = snapshot.totalEpisodes || null;
+      const payload = {
+        user_id: currentUser().id,
+        media_type: "anime",
+        source: "kitsu",
+        external_id: String(snapshot.externalId),
+        title_snapshot: String(snapshot.title || entry.title || "").slice(0, 500),
+        poster_url: isStableImageUrl(snapshot.poster)
+          && snapshot.poster.length <= 2000 ? snapshot.poster : null,
+        status: entry.status,
+        current_episode: entry.status === "completed" && total
+          ? total
+          : Math.min(entry.progress, total || entry.progress),
+        current_season: null,
+        total_episodes: total,
+        total_seasons: null,
+      };
+      // Mesmas chaves em todo o lote (o insert em massa do
+      // PostgREST usa as chaves do primeiro objeto).
+      payload.rating = entry.rating || null;
+      payload.episode_duration_minutes =
+        snapshot.episodeDurationMinutes || null;
+      payload.genres = snapshot.genres?.length
+        ? snapshot.genres.slice(0, 30) : null;
+      return payload;
+    });
+    try {
+      const rows = await restFetch("/rest/v1/user_list_items", {
+        method: "POST",
+        body: payloads,
+        prefer: "return=representation,resolution=ignore-duplicates",
+      });
+      const saved = Array.isArray(rows) ? rows : [];
+      saved.forEach((row) => {
+        myItems.set(itemKey(row.media_type, row.source, row.external_id), row);
+      });
+      imported += saved.length || chunk.length;
+    } catch (error) {
+      // Coluna nova faltando ou lote recusado: tenta um a um,
+      // sem as colunas opcionais, para não perder a importação.
+      for (const payload of payloads) {
+        try {
+          const lean = { ...payload };
+          delete lean.episode_duration_minutes;
+          delete lean.genres;
+          const rows = await restFetch("/rest/v1/user_list_items", {
+            method: "POST",
+            body: lean,
+            prefer: "return=representation",
+          });
+          const row = Array.isArray(rows) ? rows[0] : null;
+          if (row) {
+            myItems.set(itemKey(row.media_type, row.source, row.external_id), row);
+          }
+          imported += 1;
+        } catch (singleError) {
+          if (singleError?.status === 409) imported += 0;
+          else failed += 1;
+        }
+      }
+    }
+    importProgress34((start + chunk.length) / ready.length,
+      `Importando… ${Math.min(ready.length, start + chunk.length)} de ${ready.length}`);
+  }
+  importProgress34(null);
+  myItemsLoaded = true;
+  refreshCardButtons();
+  if (currentView === "list") renderMyList();
+  const resumo = document.getElementById("import-resumo");
+  resumo.innerHTML = `✅ <b>${imported} ${imported === 1 ? "título importado" : "títulos importados"}</b> para a sua lista.`
+    + (failed ? `<br>${failed} não entraram (tente de novo depois).` : "")
+    + "<br>É só abrir a Minha lista para ver. ✦";
+  showToast(`📥 ${imported} ${imported === 1 ? "título importado" : "títulos importados"}!`);
+  importState34 = null;
+  btn.hidden = true;
+  btn.disabled = false;
+  document.getElementById("import-cancelar-btn").hidden = true;
+  document.getElementById("import-buscar-btn").hidden = false;
+}
+function resetImport34() {
+  importState34 = null;
+  importProgress34(null);
+  settingsMessage("import-message", "");
+  const resumo = document.getElementById("import-resumo");
+  resumo.hidden = true;
+  resumo.innerHTML = "";
+  document.getElementById("import-confirmar-btn").hidden = true;
+  document.getElementById("import-cancelar-btn").hidden = true;
+  document.getElementById("import-buscar-btn").hidden = false;
+}
+async function readImportFile34(file) {
+  if (!file) return null;
+  if (/\.gz$/i.test(file.name) && "DecompressionStream" in window) {
+    const stream = file.stream()
+      .pipeThrough(new DecompressionStream("gzip"));
+    return new Response(stream).text();
+  }
+  return file.text();
+}
+function setupImport34() {
+  let source = "mal";
+  const malBtn = document.getElementById("import-src-mal");
+  const aniBtn = document.getElementById("import-src-anilist");
+  if (!malBtn || !aniBtn) return;
+  const setSource = (next) => {
+    source = next;
+    malBtn.classList.toggle("is-active", next === "mal");
+    aniBtn.classList.toggle("is-active", next === "anilist");
+    malBtn.setAttribute("aria-pressed", String(next === "mal"));
+    aniBtn.setAttribute("aria-pressed", String(next === "anilist"));
+    document.getElementById("import-mal-box").hidden = next !== "mal";
+    document.getElementById("import-anilist-box").hidden = next !== "anilist";
+    resetImport34();
+  };
+  malBtn.addEventListener("click", () => setSource("mal"));
+  aniBtn.addEventListener("click", () => setSource("anilist"));
+  const nameOf = (inputId, labelId) => {
+    const input = document.getElementById(inputId);
+    input?.addEventListener("change", () => {
+      document.getElementById(labelId).textContent =
+        input.files?.[0]?.name || "";
+    });
+  };
+  nameOf("import-mal-file", "import-mal-file-name");
+  nameOf("import-anilist-file", "import-anilist-file-name");
+  document.getElementById("import-cancelar-btn")
+    ?.addEventListener("click", resetImport34);
+  document.getElementById("import-confirmar-btn")
+    ?.addEventListener("click", confirmImport34);
+  document.getElementById("import-buscar-btn")
+    ?.addEventListener("click", async () => {
+      if (!currentUser()) {
+        return importFail34("Entre na sua conta para importar.");
+      }
+      settingsMessage("import-message", "");
+      try {
+        if (source === "mal") {
+          const file = document.getElementById("import-mal-file").files?.[0];
+          if (file) {
+            importProgress34(0.05, "Lendo o arquivo…");
+            const text = await readImportFile34(file);
+            return prepareImport34("mal", parseMalXmlEntries(text));
+          }
+          const username = document.getElementById("import-mal-user")
+            .value.trim().replace(/^@/, "");
+          if (!username) {
+            return importFail34("Digite seu usuário do MyAnimeList ou escolha o arquivo XML.");
+          }
+          importProgress34(0.05, "Buscando sua lista no MyAnimeList…");
+          const entries = await fetchMalListViaProxy(username, (count) => {
+            importProgress34(0.1, `Buscando… ${count} títulos até agora`);
+          });
+          return prepareImport34("mal", entries);
+        }
+        const file = document.getElementById("import-anilist-file").files?.[0];
+        if (!file) {
+          return importFail34("Escolha o arquivo gdpr_data.json baixado do AniList.");
+        }
+        importProgress34(0.05, "Lendo o arquivo…");
+        const text = await readImportFile34(file);
+        let data = null;
+        try { data = JSON.parse(text); } catch { /* arquivo errado */ }
+        if (!data) {
+          return importFail34("Esse arquivo não parece o gdpr_data.json do AniList.");
+        }
+        return prepareImport34("anilist", parseAnilistGdprEntries(data));
+      } catch (error) {
+        const messages = {
+          "ponte-antiga": "A ponte do MyAnimeList precisa da atualização nova para importar por usuário. Enquanto isso, dá para importar pelo arquivo XML exportado do MAL.",
+          "privada-ou-inexistente": "Não achei essa lista: confira o usuário e se a lista está pública no MyAnimeList.",
+          "sem-conexao": "Sem conexão agora. Verifique sua internet e tente de novo.",
+          "mal-indisponivel": "O MyAnimeList não respondeu agora. Tente de novo em instantes — ou importe pelo arquivo XML.",
+        };
+        importFail34(messages[error?.message]
+          || "Não consegui ler essa lista agora. Tente de novo em instantes.");
+      }
+    });
+}
+
+/* ---------- 155: card do perfil para compartilhar ---------- */
+function loadCardImage(url) {
+  return new Promise((resolve) => {
+    if (!url) return resolve(null);
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
+async function buildProfileCardCanvas() {
+  const items = [...myItems.values()];
+  const stats = achievementStatsFromItems(
+    items, myActivities, myProfile?.created_at || currentUser()?.created_at);
+  const result = computeAchievements(stats);
+  const level = result.level;
+  const hours = Math.floor(stats.minutes / 60);
+  const favorites = (myFavorites
+    || await fetchFavorites(currentUser().id).catch(() => null)
+    || []).slice().sort((a, b) => Number(a.slot) - Number(b.slot));
+  const featuredIds = typeof getMyFeaturedMedalIds === "function"
+    ? getMyFeaturedMedalIds() : [];
+  const featured = featuredIds.map((id) => medalById(id)).filter(Boolean);
+  const medals = (featured.length ? featured : result.earnedMedals).slice(0, 3);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = 800;
+  canvas.height = 1000;
+  const ctx = canvas.getContext("2d");
+  const bg = ctx.createLinearGradient(0, 0, 800, 1000);
+  bg.addColorStop(0, "#141d45");
+  bg.addColorStop(0.55, "#0d1433");
+  bg.addColorStop(1, "#070b1f");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 800, 1000);
+  const glow = (x, y, r, color) => {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, color);
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  };
+  glow(680, 90, 380, "rgba(139,92,246,0.5)");
+  glow(80, 880, 380, "rgba(34,211,238,0.35)");
+  // Estrelinhas determinísticas (mesmo card toda vez).
+  let seed = 42;
+  const rand = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  ctx.fillStyle = "#ffffff";
+  for (let i = 0; i < 130; i += 1) {
+    ctx.globalAlpha = 0.25 + rand() * 0.7;
+    ctx.beginPath();
+    ctx.arc(rand() * 800, rand() * 1000, 0.8 + rand() * 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = "rgba(167,139,250,0.65)";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(18, 18, 764, 964);
+
+  ctx.textAlign = "center";
+  // Texto que sempre cabe no card: encolhe a fonte e, se ainda
+  // não couber, corta com … (nada vaza pelas bordas).
+  const fitText = (text, y, weight, size, maxWidth = 700) => {
+    let s2 = size;
+    ctx.font = `${weight} ${s2}px system-ui, sans-serif`;
+    while (ctx.measureText(text).width > maxWidth && s2 > 15) {
+      s2 -= 1;
+      ctx.font = `${weight} ${s2}px system-ui, sans-serif`;
+    }
+    let out = text;
+    while (ctx.measureText(out).width > maxWidth && out.length > 4) {
+      out = `${out.slice(0, -2).trimEnd()}…`;
+    }
+    ctx.fillText(out, 400, y);
+  };
+  ctx.fillStyle = "#fbbf24";
+  ctx.font = "900 44px system-ui, sans-serif";
+  ctx.fillText("✦ ANIMSTAR", 400, 92);
+
+  // Avatar circular (foto ou inicial).
+  const avatarImg = await loadCardImage(myProfile?.avatar_url);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(400, 238, 86, 0, Math.PI * 2);
+  ctx.clip();
+  if (avatarImg) {
+    ctx.drawImage(avatarImg, 314, 152, 172, 172);
+  } else {
+    const ag = ctx.createLinearGradient(314, 152, 486, 324);
+    ag.addColorStop(0, "#8b5cf6");
+    ag.addColorStop(1, "#0ea5e9");
+    ctx.fillStyle = ag;
+    ctx.fillRect(314, 152, 172, 172);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "900 92px system-ui, sans-serif";
+    ctx.fillText(
+      (profileDisplayName().charAt(0) || "✦").toUpperCase(), 400, 272);
+  }
+  ctx.restore();
+  ctx.strokeStyle = "#fbbf24";
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(400, 238, 86, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = "#f4f6ff";
+  ctx.font = "850 46px system-ui, sans-serif";
+  const name = profileDisplayName().slice(0, 26);
+  ctx.fillText(name, 400, 392);
+  ctx.fillStyle = "#67e8f9";
+  ctx.font = "700 32px system-ui, sans-serif";
+  ctx.fillText(`@${myProfile?.username || "animstar"}`, 400, 438);
+  ctx.fillStyle = "#fde68a";
+  ctx.font = "800 34px system-ui, sans-serif";
+  ctx.fillText(`${level.icon} ${level.name} · nível ${level.number}`, 400, 492);
+
+  const statLine = `${hours.toLocaleString("pt-BR")}h assistidas`
+    + ` · ${stats.completed} concluídos`
+    + ` · ${stats.totalTitles} na lista`;
+  ctx.fillStyle = "#c3cbf0";
+  ctx.font = "700 30px system-ui, sans-serif";
+  ctx.fillText(statLine, 400, 544);
+
+  if (medals.length) {
+    ctx.font = "44px system-ui, sans-serif";
+    ctx.fillText(medals.map((m) => m.icon).join("  "), 400, 612);
+    ctx.fillStyle = "#c3cbf0";
+    fitText(medals.map((m) => m.title).join(" · "), 648, 650, 23);
+  }
+
+  // Favoritos: capas (quando a fonte deixa desenhar) ou títulos.
+  const favY = 700;
+  ctx.fillStyle = "#f4f6ff";
+  ctx.font = "850 30px system-ui, sans-serif";
+  ctx.fillText("⭐ Favoritos", 400, favY);
+  const favs = favorites.slice(0, 5);
+  if (favs.length) {
+    const posterW = 118;
+    const posterH = 165;
+    const totalW = favs.length * posterW + (favs.length - 1) * 16;
+    let x = (800 - totalW) / 2;
+    for (const fav of favs) {
+      const img = await loadCardImage(fav.poster_url);
+      ctx.save();
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x, favY + 22, posterW, posterH, 12); else ctx.rect(x, favY + 22, posterW, posterH);
+      ctx.clip();
+      if (img) {
+        ctx.drawImage(img, x, favY + 22, posterW, posterH);
+      } else {
+        const fg = ctx.createLinearGradient(x, favY, x, favY + posterH);
+        fg.addColorStop(0, "#312e81");
+        fg.addColorStop(1, "#0ea5e9");
+        ctx.fillStyle = fg;
+        ctx.fillRect(x, favY + 22, posterW, posterH);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "40px system-ui, sans-serif";
+        ctx.fillText("✦", x + posterW / 2, favY + 105);
+      }
+      ctx.restore();
+      x += posterW + 16;
+    }
+    ctx.fillStyle = "#c3cbf0";
+    fitText(favs.map((f) => f.title_snapshot).join(" · "),
+      favY + 228, 650, 24);
+  } else {
+    const topRated = items
+      .filter((item) => Number(item.rating) >= 9)
+      .slice(0, 3)
+      .map((item) => displayTitleForItem(item));
+    ctx.fillStyle = "#c3cbf0";
+    fitText(topRated.length ? topRated.join(" · ")
+      : "Minha constelação de animes, séries e filmes",
+      favY + 52, 650, 27);
+  }
+
+  ctx.fillStyle = "#8f9bd6";
+  ctx.font = "650 25px system-ui, sans-serif";
+  ctx.fillText("animstar.animstar.workers.dev", 400, 952);
+  return canvas;
+}
+async function openProfileCard() {
+  if (!currentUser()) {
+    showToast("Entre na sua conta para gerar seu card.");
+    return;
+  }
+  const btn = document.getElementById("perfil-card-btn");
+  btn.disabled = true;
+  btn.textContent = "🃏 Gerando seu card…";
+  try {
+    if (!myItemsLoaded) await loadMyItems().catch(() => {});
+    const canvas = await buildProfileCardCanvas();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("sem-imagem");
+    const url = URL.createObjectURL(blob);
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+    backdrop.innerHTML = "";
+    const modal = document.createElement("div");
+    modal.className = "modal profile-card-modal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-label", "Card do seu perfil");
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "modal__close";
+    close.setAttribute("aria-label", "Fechar");
+    close.textContent = "×";
+    const title = document.createElement("h3");
+    title.className = "modal__title";
+    title.textContent = "🃏 Seu card ANIMSTAR";
+    const img = document.createElement("img");
+    img.className = "profile-card-img";
+    img.src = url;
+    img.alt = "Card do seu perfil ANIMSTAR";
+    const actions = document.createElement("div");
+    actions.className = "profile-card-actions";
+    const shareBtn = document.createElement("button");
+    shareBtn.type = "button";
+    shareBtn.className = "btn btn--amber";
+    shareBtn.textContent = "📤 Compartilhar";
+    const downloadBtn = document.createElement("button");
+    downloadBtn.type = "button";
+    downloadBtn.className = "btn btn--cyan";
+    downloadBtn.textContent = "⬇️ Baixar imagem";
+    const fileName = `animstar-${myProfile?.username || "perfil"}.png`;
+    downloadBtn.addEventListener("click", () => {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      a.click();
+    });
+    shareBtn.addEventListener("click", async () => {
+      const file = new File([blob], fileName, { type: "image/png" });
+      try {
+        if (navigator.canShare?.({ files: [file] })) {
+          await navigator.share({
+            files: [file],
+            title: "Meu card ANIMSTAR",
+            text: "✦ Minha constelação no ANIMSTAR",
+          });
+        } else if (navigator.share) {
+          await navigator.share({
+            title: "Meu card ANIMSTAR",
+            text: "✦ Minha constelação no ANIMSTAR",
+            url: `${location.origin}${location.pathname}`,
+          });
+          showToast("Baixe a imagem para mandar junto. 🃏");
+        } else {
+          downloadBtn.click();
+        }
+      } catch (error) {
+        if (error?.name !== "AbortError") downloadBtn.click();
+      }
+    });
+    const dismiss = () => {
+      backdrop.remove();
+      URL.revokeObjectURL(url);
+    };
+    close.addEventListener("click", dismiss);
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) dismiss();
+    });
+    actions.append(shareBtn, downloadBtn);
+    modal.append(close, title, img, actions);
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+    close.focus();
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao gerar card", error);
+    showToast("Não consegui gerar o card agora. Tente de novo.");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🃏 Compartilhar meu card";
+  }
+}
+
 function init() {
   if (initDone) return; // handlers duplicados quebram a navegação
   initDone = true;
@@ -20465,6 +21340,7 @@ function init() {
   setupNotifications();
   setupCalendar();
   setupPresence();
+  setupSettings34();
   setupPwa();
   setupRouter();
 

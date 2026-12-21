@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=3.3">
+  <link rel="stylesheet" href="styles.css?v=3.4">
 </head>
 <body data-media-type="anime">
   <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
@@ -33,17 +33,20 @@
       <img class="sky-photo sky-photo--zoro-cruzados" data-src="fundo/zoro-bracos-cruzados.webp" alt="" decoding="async" fetchpriority="low">
       <img class="sky-photo sky-photo--laika-pixel" data-src="fundo/laika-pixel.webp" alt="" decoding="async" fetchpriority="low">
       <img class="sky-photo sky-photo--laika-bolha" data-src="fundo/laika-bolha.webp" alt="" decoding="async" fetchpriority="low">
+      <img class="sky-photo sky-photo--psyduck" data-src="fundo/psyduck-pixel.webp" alt="" decoding="async" fetchpriority="low">
     </div>
 
     <div class="sky-scene sky-scene--series" aria-hidden="true">
       <img class="sky-photo sky-photo--walter" data-src="fundo/walter-white.webp" alt="" decoding="async" fetchpriority="low">
       <img class="sky-photo sky-photo--gato" data-src="fundo/gato-cowboy.webp" alt="" decoding="async" fetchpriority="low">
+      <img class="sky-photo sky-photo--kenny" data-src="fundo/kenny-pixel.webp" alt="" decoding="async" fetchpriority="low">
     </div>
 
     <div class="sky-scene sky-scene--movie" aria-hidden="true">
       <img class="sky-photo sky-photo--jawa" data-src="fundo/jawa.webp" alt="" decoding="async" fetchpriority="low">
       <img class="sky-photo sky-photo--rocky-boxe" data-src="fundo/rocky-boxe.webp" alt="" decoding="async" fetchpriority="low">
       <img class="sky-photo sky-photo--rocky-aquarela" data-src="fundo/rocky-aquarela.webp" alt="" decoding="async" fetchpriority="low">
+      <img class="sky-photo sky-photo--deadpool" data-src="fundo/deadpool-pixel.webp" alt="" decoding="async" fetchpriority="low">
     </div>
   </div>
   <!-- ATENÇÃO (v20): o fechamento acima encerra o .sky. Na v19 faltava
@@ -203,6 +206,7 @@
       <div class="section__head">
         <h2 class="section__title" id="minha-lista-title">Minha lista</h2>
         <p class="section__season" id="minha-lista-count"></p>
+        <p class="want-time" id="minha-lista-tempo" hidden></p>
         <button type="button" class="btn btn--ghost btn--small" id="minha-lista-estatisticas">📊 Estatísticas</button>
         <button type="button" class="btn btn--amber btn--small" id="roleta-btn">🎲 Roleta do Quero ver</button>
       </div>
@@ -295,6 +299,7 @@
         <div id="perfil-recentes"></div>
         <div id="perfil-avaliacoes"></div>
         <div id="perfil-generos"></div>
+        <button type="button" class="btn btn--amber profile-stats-btn" id="perfil-card-btn">🃏 Compartilhar meu card</button>
         <button type="button" class="btn btn--cyan profile-stats-btn" id="perfil-estatisticas">📊 Ver minhas estatísticas</button>
         <div class="profile-box moderation-box" id="perfil-moderacao" hidden>
           <h3 class="profile-box__title">🛡️ Moderação</h3>
@@ -374,6 +379,62 @@
           <p class="auth-message" id="perfil-message" role="alert" hidden></p>
           <button type="submit" class="btn btn--amber auth-submit" id="perfil-salvar">Salvar alterações</button>
         </form>
+
+        <div class="profile-box" id="config-titulos">
+          <h3 class="profile-box__title">🌐 Título dos cards</h3>
+          <p class="profile-box__note">Como os títulos aparecem nos cards e nas páginas: traduzido (ex.: Attack on Titan) ou original (ex.: Shingeki no Kyojin).</p>
+          <label class="field"><span>Mostrar título</span>
+            <select id="config-titulo-modo" class="list-select">
+              <option value="translated">Traduzido</option>
+              <option value="original">Original</option>
+            </select></label>
+          <p class="auth-message" id="config-titulo-message" role="status" hidden></p>
+        </div>
+        <div class="profile-box" id="config-senha">
+          <h3 class="profile-box__title">🔑 Trocar senha</h3>
+          <p class="profile-box__note">Confirme a senha atual e escolha a nova. Você continua logado neste aparelho.</p>
+          <label class="field"><span>Senha atual</span>
+            <input id="senha-atual" type="password" autocomplete="current-password" placeholder="Sua senha de hoje"></label>
+          <label class="field"><span>Nova senha</span>
+            <input id="senha-nova" type="password" autocomplete="new-password" placeholder="Pelo menos 6 caracteres"></label>
+          <label class="field"><span>Repita a nova senha</span>
+            <input id="senha-nova-2" type="password" autocomplete="new-password" placeholder="A mesma senha nova"></label>
+          <p class="auth-message" id="senha-message" role="alert" hidden></p>
+          <button type="button" class="btn btn--cyan btn--small" id="senha-trocar-btn">Trocar senha</button>
+        </div>
+        <div class="profile-box" id="config-importar">
+          <h3 class="profile-box__title">📥 Importar minha lista</h3>
+          <p class="profile-box__note">Traga sua lista do MyAnimeList ou do AniList. Nada que já está na sua lista é apagado ou trocado — só entra o que falta. Você confere o resumo antes de importar.</p>
+          <div class="import-sources" role="group" aria-label="De onde importar">
+            <button type="button" class="list-filter is-active" id="import-src-mal" aria-pressed="true">MyAnimeList</button>
+            <button type="button" class="list-filter" id="import-src-anilist" aria-pressed="false">AniList</button>
+          </div>
+          <div id="import-mal-box">
+            <label class="field"><span>Seu usuário no MyAnimeList</span>
+              <input id="import-mal-user" type="text" autocomplete="off" placeholder="ex.: seuusuario"></label>
+            <p class="field__hint">Sua lista no MyAnimeList precisa estar pública. Ou, se preferir, escolha o arquivo XML que o MyAnimeList exporta (Account Settings → Import/Export).</p>
+            <label class="btn btn--ghost btn--small profile-photo-btn" for="import-mal-file">Escolher arquivo XML</label>
+            <input id="import-mal-file" type="file" accept=".xml,.gz,text/xml,application/xml,application/gzip" class="visually-hidden">
+            <span class="field__hint" id="import-mal-file-name"></span>
+          </div>
+          <div id="import-anilist-box" hidden>
+            <p class="field__hint">No AniList: Settings → Account → GDPR Data Download → Download. Depois escolha aqui o arquivo <b>gdpr_data.json</b> que baixar (se vier compactado, descompacte antes). O arquivo é lido só no seu aparelho.</p>
+            <label class="btn btn--ghost btn--small profile-photo-btn" for="import-anilist-file">Escolher gdpr_data.json</label>
+            <input id="import-anilist-file" type="file" accept=".json,application/json" class="visually-hidden">
+            <span class="field__hint" id="import-anilist-file-name"></span>
+          </div>
+          <div class="import-progress" id="import-progress" hidden>
+            <div class="import-progress__bar"><span id="import-progress-fill"></span></div>
+            <p class="field__hint" id="import-progress-text" role="status"></p>
+          </div>
+          <div id="import-resumo" hidden></div>
+          <p class="auth-message" id="import-message" role="alert" hidden></p>
+          <div class="profile-box__actions">
+            <button type="button" class="btn btn--cyan btn--small" id="import-buscar-btn">Buscar minha lista</button>
+            <button type="button" class="btn btn--amber btn--small" id="import-confirmar-btn" hidden>Importar agora</button>
+            <button type="button" class="btn btn--ghost btn--small" id="import-cancelar-btn" hidden>Cancelar</button>
+          </div>
+        </div>
         <div class="profile-box" id="perfil-backup">
           <h3 class="profile-box__title">💾 Backup dos meus dados</h3>
           <p class="profile-box__note">Baixe uma cópia da sua lista e do seu perfil. Guarde o arquivo num lugar seguro: ele é a sua cópia se algo acontecer com a conta.</p>
@@ -607,6 +668,7 @@
         <h2 class="section__title" id="jogos-title">🎮 Jogos</h2>
         <p class="section__season">escolha o jogo do dia</p>
       </div>
+      <div class="games-streak" id="jogos-streak" hidden></div>
       <div class="games-grid">
         <button type="button" class="game-card" id="jogos-crossover">
           <span class="game-card__icon" aria-hidden="true">🎬</span>
@@ -658,17 +720,6 @@
       <div id="calcada-conteudo" aria-live="polite"></div>
     </section>
 
-    <!-- Continuar assistindo (3.3 item 146): fileira na home
-         com os títulos em Assistindo, onde a pessoa parou e
-         botão rápido de +1 episódio. Só logado e só se tiver
-         algo em Assistindo; some sozinha quando não tem. -->
-    <section class="section" id="continuar" hidden aria-labelledby="continuar-title">
-      <div class="section__head">
-        <h2 class="section__title" id="continuar-title">▶️ Continuar assistindo</h2>
-        <p class="section__season">onde você parou</p>
-      </div>
-      <div class="continue-row" id="continuar-row"></div>
-    </section>
 
     <!-- Ranking de tempo assistido (v22, item 57): top 5 de quem
          escolheu aparecer, visível em todas as abas da home. -->
@@ -936,6 +987,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=3.3"></script>
+  <script src="app.js?v=3.4"></script>
 </body>
 </html>
