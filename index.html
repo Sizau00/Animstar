@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=3.4">
+  <link rel="stylesheet" href="styles.css?v=3.6">
 </head>
 <body data-media-type="anime">
   <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
@@ -240,6 +240,9 @@
            etiquetas que a própria pessoa criou. Escondido
            até ela ter etiqueta (ou aviso curto sem SQL v18). -->
       <div class="list-filters tag-filters" id="list-tag-filters" role="group" aria-label="Filtrar por etiqueta" hidden></div>
+      <!-- Possíveis duplicados entre catálogos (item 158):
+           aparece só quando há par suspeito na lista. -->
+      <div class="duplicados" id="duplicados-box" hidden></div>
       <div class="state" id="minha-lista-state"></div>
       <ul class="grid" id="minha-lista-grid"></ul>
       <button type="button" class="btn btn--ghost search__back" id="minha-lista-voltar">← Voltar para a página inicial</button>
@@ -838,6 +841,9 @@
       mas não é endossado nem certificado pela TMDB.
       <span lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</span></span>
     </p>
+    <!-- Versão atual (pedido do Sizau): texto preenchido pelo
+         app.js a partir de ANIMSTAR_VERSION, p/ nunca dessincronizar. -->
+    <p class="footer__version" id="footer-version">ANIMSTAR 3.6</p>
   </footer>
 
   <!-- Modal de entrar / criar conta -->
@@ -987,6 +993,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=3.4"></script>
+  <script src="app.js?v=3.6"></script>
 </body>
 </html>

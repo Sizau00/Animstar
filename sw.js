@@ -1,6 +1,5 @@
-/* Service worker do ANIMSTAR (3.4 — repaginada geral,
- * personagens pixelados, sequência dos jogos, tempo do
- * Quero ver, card do perfil e Configurações novas).
+/* Service worker do ANIMSTAR (3.6 — Minha lista em
+ * ordem alfabética, temporadas lado a lado).
  *
  * Guarda SÓ a casca do site (página, CSS, JS, ícones e imagens
  * do fundo) para o app abrir rápido e funcionar como aplicativo.
@@ -14,12 +13,12 @@
  * uma versão nova do site, troque o número em CACHE_NAME. */
 "use strict";
 
-const CACHE_NAME = "animstar-3.4";
+const CACHE_NAME = "animstar-3.6";
 const SHELL = [
   "./",
   "index.html",
-  "styles.css?v=3.4",
-  "app.js?v=3.4",
+  "styles.css?v=3.6",
+  "app.js?v=3.6",
   "manifest.webmanifest",
   "icons/icon-192.png",
   "icons/icon-512.png",

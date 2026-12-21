@@ -58,6 +58,15 @@ const MAL_CONFIG = {
 };
 
 /* Status da lista pessoal (iguais aos do banco de dados). */
+/* Versão do site: fonte única p/ o rodapé discreto.
+   Ao subir versão nova, trocar aqui + ?v= no index.html +
+   CACHE_NAME no sw.js (tudo com o nome que o Sizau der). */
+const ANIMSTAR_VERSION = "3.6";
+function renderFooterVersion() {
+  const el = document.getElementById("footer-version");
+  if (el) el.textContent = `ANIMSTAR ${ANIMSTAR_VERSION}`;
+}
+
 const STATUS_LABELS = {
   watching: "Assistindo",
   want: "Quero ver",
@@ -116,6 +125,7 @@ function rememberTitleVariants(source, externalId, variants) {
     all[key] = {
       original: variants.original || before?.original || null,
       translated: variants.translated || before?.translated || null,
+      year: variants.year || before?.year || null,
       at: Date.now(),
     };
     const entries = Object.entries(all)
@@ -130,6 +140,110 @@ function titleVariantsFor(source, externalId) {
 function displayTitleForItem(item) {
   const variants = titleVariantsFor(item.source, item.external_id);
   return pickDisplayTitle(variants, titleMode()) || item.title_snapshot;
+}
+
+/* ============================================================
+   Ordem alfabética da lista (3.6, item 163): A–Z pelo título
+   exibido (respeita original/traduzido), sem acento/caixa
+   atrapalhando e com números naturais. Temporadas da mesma
+   obra ficam lado a lado, em ordem: a chave principal é a
+   franquia (título sem sufixo de temporada/parte e sem o
+   subtítulo depois de ":" ou " - "), e o desempate é o
+   número da temporada (do título ou da etiqueta já conhecida
+   da cadeia), depois a parte, depois o título inteiro.
+   ============================================================ */
+// LIST_SORT_PURE_START
+const LIST_SORT_COLLATOR = typeof Intl !== "undefined"
+  ? new Intl.Collator("pt-BR", { numeric: true, sensitivity: "base" })
+  : null;
+function normalizeSortTitle(title) {
+  return String(title || "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/\s+/g, " ").trim();
+}
+const ROMAN_SEASONS = { ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10 };
+function listSortInfo(title, seasonHint = null) {
+  let text = normalizeSortTitle(title);
+  let season = null;
+  let part = null;
+  const partMatch = /\b(?:part|parte|cour)\s+(\d{1,2})\b/.exec(text)
+    || /\b(\d{1,2})(?:st|nd|rd|th)\s+cour\b/.exec(text);
+  if (partMatch) {
+    part = Number(partMatch[1]);
+    text = text.replace(partMatch[0], " ");
+  }
+  const seasonMatch = /\b(\d{1,2})(?:st|nd|rd|th)\s+season\b/.exec(text)
+    || /\bseason\s+(\d{1,2})\b/.exec(text)
+    || /\b(\d{1,2})[ªa]\s+temporada\b/.exec(text)
+    || /\btemporada\s+(\d{1,2})\b/.exec(text);
+  if (seasonMatch) {
+    season = Number(seasonMatch[1]);
+    text = text.replace(seasonMatch[0], " ");
+  }
+  text = text.replace(/[\s:–—-]+$/g, "").replace(/\s+/g, " ").trim();
+  if (season === null) {
+    const roman = /\s(ii|iii|iv|v|vi|vii|viii|ix|x)$/.exec(text);
+    if (roman && /[a-z]/.test(text.slice(0, roman.index))) {
+      season = ROMAN_SEASONS[roman[1]];
+      text = text.slice(0, roman.index).trim();
+    }
+  }
+  if (season === null) {
+    const trailing = /\s(\d{1,2})$/.exec(text);
+    if (trailing && Number(trailing[1]) >= 1
+        && /[a-z]/.test(text.slice(0, trailing.index))) {
+      season = Number(trailing[1]);
+      text = text.slice(0, trailing.index).trim();
+    }
+  }
+  // Franquia: antes do subtítulo (":" ou " - "), quando esse
+  // começo é um nome de verdade (ex.: "sword art online:
+  // alicization" -> "sword art online"). Começo curtinho
+  // ("re:zero") fica inteiro, para não agrupar errado.
+  let franchise = text.replace(/[\s:–—-]+$/g, "").trim();
+  const cut = franchise.search(/:|\s[-–—]\s/);
+  if (cut > 0) {
+    const head = franchise.slice(0, cut).trim();
+    if (head.includes(" ") || head.length >= 5) franchise = head;
+  }
+  const hintSeason = Number(seasonHint?.season) || null;
+  const hintPart = Number(seasonHint?.part) || null;
+  return {
+    franchise: franchise || text,
+    season: hintSeason || season || 1,
+    part: hintPart || part || 1,
+    full: normalizeSortTitle(title),
+  };
+}
+function compareListSortInfo(a, b) {
+  const cmp = (x, y) => LIST_SORT_COLLATOR
+    ? LIST_SORT_COLLATOR.compare(x, y)
+    : String(x).localeCompare(String(y), "pt-BR", { numeric: true });
+  return cmp(a.franchise, b.franchise)
+    || a.season - b.season
+    || a.part - b.part
+    || cmp(a.full, b.full);
+}
+function sortListItemsAlphabetical(items, titleOf, hintOf = null) {
+  return [...items]
+    .map((item, index) => ({
+      item, index,
+      info: listSortInfo(titleOf(item), hintOf ? hintOf(item) : null),
+    }))
+    .sort((a, b) => compareListSortInfo(a.info, b.info) || a.index - b.index)
+    .map(({ item }) => item);
+}
+// LIST_SORT_PURE_END
+/* Temporada já conhecida da etiqueta do card (cadeia da
+   Kitsu), sem buscar rede: só o que já está na memória/cache. */
+function knownSeasonHintForItem(item, labelCache) {
+  if (item.media_type !== "anime") return null;
+  const id = String(item.external_id);
+  const label = seasonLabelMemory.get(id) || labelCache?.[id]?.label || null;
+  const match = label && /(\d{1,2})ª temporada(?: · parte (\d{1,2}))?/.exec(label);
+  return match
+    ? { season: Number(match[1]), part: match[2] ? Number(match[2]) : null }
+    : null;
 }
 
 /* ---------- Temporadas de anime ----------
@@ -3916,7 +4030,7 @@ function confirmJapaneseAnimation(snapshot, mediaType) {
   }
   return true;
 }
-function requestAddToList(snapshot, mediaType) {
+async function requestAddToList(snapshot, mediaType) {
   if (!confirmJapaneseAnimation(snapshot, mediaType)) return;
   const saved = myItems.get(itemKey(mediaType.id, mediaType.source, snapshot.externalId));
   if (saved) {
@@ -3927,6 +4041,22 @@ function requestAddToList(snapshot, mediaType) {
     pendingAdd = { snapshot, mediaType };
     openAuthModal("login", `Entre ou crie sua conta grátis para salvar “${snapshot.title}” na sua lista.`);
     return;
+  }
+  // Item 158: a mesma obra já pode estar na lista vinda de
+  // outro catálogo (ex.: anime na lista, adicionando a série).
+  const crossDup = await findCrossDuplicateForSnapshot(snapshot, mediaType)
+    .catch(() => null);
+  if (crossDup?.confident) {
+    const typeLabel = MEDIA_TYPES[crossDup.item.media_type]?.singular
+      || crossDup.item.media_type;
+    const seeList = window.confirm(
+      `Você já tem essa obra na lista: “${displayTitleForItem(crossDup.item)}” `
+      + `(${typeLabel}). Adicionar de novo duplicaria.\n\n`
+      + "OK = ver na Minha lista · Cancelar = adicionar mesmo assim");
+    if (seeList) {
+      openMyList();
+      return;
+    }
   }
   openStatusPicker(snapshot, mediaType);
 }
@@ -4565,14 +4695,674 @@ function createTagChips(item) {
   return row;
 }
 
+/* ============================================================
+   Próxima versão item 158 — Duplicados entre catálogos.
+   A mesma obra pode existir como Anime (Kitsu/MAL) e como
+   Série/Filme (TMDB) com nomes diferentes (ex.: "Tenpai:
+   Item no Chikara" x "Overgeared", mesma capa). A detecção é
+   conservadora: só vira "possível duplicado" com sinal de
+   título ou de capa; episódios/duração/gêneros sozinhos NÃO
+   bastam (muito anime tem 12 eps de 24 min). Nada é apagado
+   sozinho: a pessoa confirma a junção na Minha lista, ou diz
+   "não é duplicado" (lembrado neste aparelho).
+   ============================================================ */
+// DEDUPE_PURE_START
+function normalizeDupTitle(raw) {
+  return String(raw || "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\b(temporada|season|parte|part)\s*\d+\b/g, " ")
+    .replace(/\b\d+(st|nd|rd|th)\s+season\b/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim().replace(/\s+/g, " ");
+}
+function dupTitleTokens(raw) {
+  const stop = new Set(["the", "a", "an", "de", "do", "da", "no", "na", "o"]);
+  return normalizeDupTitle(raw).split(" ")
+    .filter((t) => t && !stop.has(t));
+}
+function dupTitlesMatch(titlesA, titlesB) {
+  const setA = new Set((titlesA || []).map(normalizeDupTitle).filter((t) => t.length >= 3));
+  const setB = new Set((titlesB || []).map(normalizeDupTitle).filter((t) => t.length >= 3));
+  for (const t of setA) if (setB.has(t)) return { exact: true, similar: true };
+  let similar = false;
+  setA.forEach((a) => {
+    const tokensA = new Set(dupTitleTokens(a));
+    if (tokensA.size < 2) return;
+    setB.forEach((b) => {
+      const tokensB = new Set(dupTitleTokens(b));
+      if (tokensB.size < 2) return;
+      const common = [...tokensA].filter((t) => tokensB.has(t)).length;
+      const jaccard = common / new Set([...tokensA, ...tokensB]).size;
+      const containment = common / Math.min(tokensA.size, tokensB.size);
+      if (jaccard >= 0.75 || (containment >= 0.85 && common >= 2)) {
+        similar = true;
+      }
+    });
+  });
+  return { exact: false, similar };
+}
+function coverHashDistance(hashA, hashB) {
+  if (!hashA || !hashB || hashA.length !== hashB.length) return null;
+  let distance = 0;
+  for (let i = 0; i < hashA.length; i += 1) {
+    let x = parseInt(hashA[i], 16) ^ parseInt(hashB[i], 16);
+    while (x) { distance += x & 1; x >>= 1; }
+  }
+  return distance;
+}
+/* Descritores: { key, mediaType, source, titles[], year,
+   totalEpisodes, duration, genres[], poster, coverHash } */
+function duplicateSignals(a, b) {
+  const none = { confident: false, possible: false, reasons: [] };
+  if (!a || !b || a.key === b.key) return none;
+  // Mesmo catálogo e mesmo tipo: temporadas/entradas próprias,
+  // nunca duplicado entre catálogos.
+  if (a.mediaType === b.mediaType && a.source === b.source) return none;
+  // Anos conhecidos e bem diferentes: remake/obra distinta.
+  if (a.year && b.year && Math.abs(a.year - b.year) > 1) return none;
+  const reasons = [];
+  const title = dupTitlesMatch(a.titles, b.titles);
+  if (title.exact) reasons.push("mesmo título");
+  else if (title.similar) reasons.push("título parecido");
+  const epsA = Number(a.totalEpisodes) || null;
+  const epsB = Number(b.totalEpisodes) || null;
+  const epsEqual = Boolean(epsA && epsB && epsA === epsB && epsA > 1);
+  if (epsEqual) reasons.push(`mesmos ${epsA} episódios`);
+  const durA = Number(a.duration) || null;
+  const durB = Number(b.duration) || null;
+  const durationClose = Boolean(durA && durB && Math.abs(durA - durB) <= 2);
+  if (durationClose) reasons.push("mesma duração");
+  const genresA = new Set((a.genres || []).map((g) => String(g).toLowerCase()));
+  const genresB = new Set((b.genres || []).map((g) => String(g).toLowerCase()));
+  const commonGenres = [...genresA].filter((g) => genresB.has(g)).length;
+  const genreJaccard = genresA.size && genresB.size
+    ? commonGenres / new Set([...genresA, ...genresB]).size : 0;
+  const genresStrong = commonGenres >= 2 && genreJaccard >= 0.34;
+  if (genresStrong) reasons.push("gêneros parecidos");
+  const posterSame = Boolean(a.poster && b.poster && a.poster === b.poster);
+  if (posterSame) reasons.push("mesma capa");
+  const hashDist = coverHashDistance(a.coverHash, b.coverHash);
+  const coverClose = hashDist !== null && hashDist <= 12;
+  const coverVeryClose = hashDist !== null && hashDist <= 6;
+  if (coverClose && !posterSame) reasons.push("capa igual ou quase igual");
+  if (a.year && b.year && a.year === b.year) reasons.push(`mesmo ano (${a.year})`);
+
+  const confident = posterSame
+    || (title.exact && (epsEqual || durationClose))
+    || (coverClose && (epsEqual || durationClose))
+    || (coverVeryClose && (title.similar || genresStrong));
+  const possible = confident
+    || title.exact
+    || coverClose
+    || (title.similar && (epsEqual || (durationClose && genresStrong)));
+  return { confident, possible, reasons, hashDist };
+}
+function findDuplicatePairs(descriptors, dismissed = new Set()) {
+  const pairs = [];
+  const list = descriptors || [];
+  for (let i = 0; i < list.length; i += 1) {
+    for (let j = i + 1; j < list.length; j += 1) {
+      const a = list[i];
+      const b = list[j];
+      const pairKey = [a.key, b.key].sort().join("||");
+      if (dismissed.has(pairKey)) continue;
+      const signals = duplicateSignals(a, b);
+      if (signals.possible) {
+        pairs.push({ a, b, pairKey, ...signals });
+      }
+    }
+  }
+  // Confiantes primeiro; um item aparece num par só (o melhor).
+  pairs.sort((x, y) => Number(y.confident) - Number(x.confident));
+  const used = new Set();
+  return pairs.filter((pair) => {
+    if (used.has(pair.a.key) || used.has(pair.b.key)) return false;
+    used.add(pair.a.key);
+    used.add(pair.b.key);
+    return true;
+  });
+}
+const DUP_STATUS_RANK = { want: 1, dropped: 2, watching: 3, completed: 4 };
+function chooseKeptDuplicate(itemA, itemB) {
+  // Regra do Sizau: catálogo MAL/Kitsu = anime fica.
+  const typeRank = { anime: 3, series: 2, movie: 1 };
+  const rankA = typeRank[itemA.media_type] || 0;
+  const rankB = typeRank[itemB.media_type] || 0;
+  if (rankA !== rankB) return rankA > rankB ? [itemA, itemB] : [itemB, itemA];
+  const ratedA = Number(itemA.rating) > 0;
+  const ratedB = Number(itemB.rating) > 0;
+  if (ratedA !== ratedB) return ratedA ? [itemA, itemB] : [itemB, itemA];
+  const timeA = Date.parse(itemA.created_at || "") || 0;
+  const timeB = Date.parse(itemB.created_at || "") || 0;
+  return timeA <= timeB ? [itemA, itemB] : [itemB, itemA];
+}
+/* Plano da junção: patch p/ o item que fica + etiquetas unidas.
+   watched = episódios assistidos de cada um (já calculados). */
+function mergeDuplicatePlan(keep, other, {
+  keepWatched = 0, otherWatched = 0, keepTags = [], otherTags = [],
+} = {}) {
+  const patch = {};
+  const status = (DUP_STATUS_RANK[other.status] || 0)
+      > (DUP_STATUS_RANK[keep.status] || 0)
+    ? other.status : keep.status;
+  if (status !== keep.status) patch.status = status;
+  const watched = Math.max(keepWatched, otherWatched);
+  if (keep.media_type === "anime") {
+    const total = Number(keep.total_episodes) || Number(other.total_episodes) || null;
+    const episode = status === "completed" && total
+      ? total : Math.min(watched, total || watched);
+    if (episode !== (keep.current_episode || 0)) {
+      patch.current_episode = episode;
+    }
+    if (!keep.total_episodes && other.total_episodes) {
+      patch.total_episodes = other.total_episodes;
+    }
+  } else if (keep.media_type === "series") {
+    const counts = Array.isArray(keep.season_counts) && keep.season_counts.length
+      ? keep.season_counts
+      : (Array.isArray(other.season_counts) ? other.season_counts : null);
+    if (counts?.length) {
+      // Converte o total assistido p/ temporada/episódio linear.
+      let remaining = watched;
+      let season = 1;
+      let episode = 0;
+      for (let s = 0; s < counts.length; s += 1) {
+        season = s + 1;
+        episode = Math.min(remaining, counts[s]);
+        remaining -= episode;
+        if (remaining <= 0) break;
+      }
+      if (status === "completed") {
+        season = counts.length;
+        episode = counts[counts.length - 1];
+      }
+      if (season !== (keep.current_season || 1)
+          || episode !== (keep.current_episode || 0)) {
+        patch.current_season = season;
+        patch.current_episode = episode;
+      }
+      if (!keep.season_counts?.length) patch.season_counts = counts;
+    } else if (watched > keepWatched) {
+      patch.current_episode = watched;
+    }
+    if (!keep.total_episodes && other.total_episodes) {
+      patch.total_episodes = other.total_episodes;
+    }
+    if (!keep.total_seasons && other.total_seasons) {
+      patch.total_seasons = other.total_seasons;
+    }
+  }
+  // Nota: a do item que fica manda; sem nota nele, herda a outra.
+  const keepRating = Number(keep.rating) > 0 ? Number(keep.rating) : null;
+  const otherRating = Number(other.rating) > 0 ? Number(other.rating) : null;
+  if (!keepRating && otherRating) patch.rating = otherRating;
+  const ratingKept = keepRating || otherRating;
+  const ratingDropped = keepRating && otherRating && keepRating !== otherRating
+    ? otherRating : null;
+  // Datas: começo mais antigo, fim mais recente.
+  const starts = [keep.started_at, other.started_at].filter(Boolean).sort();
+  const finishes = [keep.finished_at, other.finished_at].filter(Boolean).sort();
+  if (starts.length && starts[0] !== keep.started_at) {
+    patch.started_at = starts[0];
+  }
+  if (finishes.length && finishes[finishes.length - 1] !== keep.finished_at) {
+    patch.finished_at = finishes[finishes.length - 1];
+  }
+  if (!keep.poster_url && other.poster_url) {
+    patch.poster_url = other.poster_url;
+  }
+  if (!keep.episode_duration_minutes && other.episode_duration_minutes) {
+    patch.episode_duration_minutes = other.episode_duration_minutes;
+  }
+  const genres = [...new Set([
+    ...(Array.isArray(keep.genres) ? keep.genres : []),
+    ...(Array.isArray(other.genres) ? other.genres : []),
+  ])].slice(0, 30);
+  if (genres.length
+      && genres.length !== (Array.isArray(keep.genres) ? keep.genres.length : 0)) {
+    patch.genres = genres;
+  }
+  const tags = [];
+  [...keepTags, ...otherTags].forEach((tag) => {
+    const clean = String(tag || "").trim();
+    if (clean && !tags.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+      tags.push(clean);
+    }
+  });
+  return {
+    patch,
+    status,
+    watched,
+    ratingKept,
+    ratingDropped,
+    tags: tags.slice(0, 10),
+    tagsDropped: Math.max(0, tags.length - 10),
+  };
+}
+/* Item 161: medalha em destaque que deixou de ser conquistada
+   (ex.: duplicado inflava os números) libera a vaga. Medalha
+   sem dado (current null) nunca é removida por dúvida. */
+function pruneFeaturedMedals(featuredIds, medalStates) {
+  const byId = new Map((medalStates || []).map((m) => [m.id, m]));
+  const kept = [];
+  const removed = [];
+  (featuredIds || []).forEach((id) => {
+    const state = byId.get(id);
+    if (state && state.current !== null && state.current !== undefined
+        && !state.earned) {
+      removed.push(id);
+    } else {
+      kept.push(id);
+    }
+  });
+  return { kept, removed };
+}
+// DEDUPE_PURE_END
+
+const DUP_DISMISSED_KEY = "animstar.duplicadosIgnorados.v1";
+const DUP_COVER_HASH_KEY = "animstar.capaHash.v1";
+function dupDismissedPairs() {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(DUP_DISMISSED_KEY) || "[]"));
+  } catch { return new Set(); }
+}
+function dismissDuplicatePair(pairKey) {
+  try {
+    const all = dupDismissedPairs();
+    all.add(pairKey);
+    localStorage.setItem(DUP_DISMISSED_KEY,
+      JSON.stringify([...all].slice(-300)));
+  } catch { /* sem localStorage: vale nesta visita */ }
+}
+function dupDescriptorForItem(item) {
+  const variants = titleVariantsFor(item.source, item.external_id);
+  const seasonTotal = Array.isArray(item.season_counts)
+    ? item.season_counts.reduce((sum, n) => sum + (Number(n) || 0), 0)
+    : null;
+  return {
+    key: itemKey(item.media_type, item.source, item.external_id),
+    item,
+    mediaType: item.media_type,
+    source: item.source,
+    titles: [item.title_snapshot, variants?.original, variants?.translated]
+      .filter(Boolean),
+    year: variants?.year || null,
+    totalEpisodes: item.total_episodes || seasonTotal || null,
+    duration: itemDurationMinutes(item),
+    genres: itemGenres(item) || [],
+    poster: item.poster_url || null,
+    coverHash: null,
+  };
+}
+function dupDescriptorForSnapshot(snapshot, mediaType, extraTitle = null) {
+  return {
+    key: itemKey(mediaType.id, mediaType.source, snapshot.externalId),
+    item: null,
+    mediaType: mediaType.id,
+    source: mediaType.source,
+    titles: [snapshot.title, snapshot.titleVariants?.original,
+      snapshot.titleVariants?.translated, extraTitle].filter(Boolean),
+    year: snapshot.releaseDate
+      ? Number(String(snapshot.releaseDate).slice(0, 4)) || null : null,
+    totalEpisodes: snapshot.totalEpisodes
+      || (snapshot.seasonCounts?.length
+        ? snapshot.seasonCounts.reduce((sum, n) => sum + (Number(n) || 0), 0)
+        : null),
+    duration: snapshot.episodeDurationMinutes || null,
+    genres: snapshot.genres || [],
+    poster: snapshot.poster || null,
+    coverHash: null,
+  };
+}
+/* Hash perceptual simples da capa (dHash 9×8 em cinza): a mesma
+   arte em catálogos diferentes gera hashes vizinhos mesmo com
+   recorte/texto levemente diferentes. Cache no aparelho. */
+function loadCoverHashCache() {
+  try {
+    return JSON.parse(localStorage.getItem(DUP_COVER_HASH_KEY) || "{}") || {};
+  } catch { return {}; }
+}
+function coverHashForUrl(url) {
+  if (!url || !/^https:\/\//.test(url)) return Promise.resolve(null);
+  const cache = loadCoverHashCache();
+  if (url in cache) return Promise.resolve(cache[url]);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    const done = (hash) => {
+      try {
+        const all = loadCoverHashCache();
+        all[url] = hash;
+        const entries = Object.entries(all).slice(-400);
+        localStorage.setItem(DUP_COVER_HASH_KEY,
+          JSON.stringify(Object.fromEntries(entries)));
+      } catch { /* cache é enfeite */ }
+      resolve(hash);
+    };
+    img.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = 9;
+        canvas.height = 8;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, 9, 8);
+        const data = ctx.getImageData(0, 0, 9, 8).data;
+        const gray = [];
+        for (let i = 0; i < data.length; i += 4) {
+          gray.push(data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114);
+        }
+        let bits = "";
+        for (let y = 0; y < 8; y += 1) {
+          for (let x = 0; x < 8; x += 1) {
+            bits += gray[y * 9 + x] > gray[y * 9 + x + 1] ? "1" : "0";
+          }
+        }
+        let hex = "";
+        for (let i = 0; i < 64; i += 4) {
+          hex += parseInt(bits.slice(i, i + 4), 2).toString(16);
+        }
+        done(hex);
+      } catch { done(null); }
+    };
+    img.onerror = () => done(null);
+    img.src = url;
+  });
+}
+/* Só busca hash das capas que podem formar par (pré-filtro por
+   título/episódios/duração), com teto p/ não pesar. */
+async function enrichDuplicateCoverHashes(descriptors) {
+  const wanted = new Set();
+  for (let i = 0; i < descriptors.length; i += 1) {
+    for (let j = i + 1; j < descriptors.length; j += 1) {
+      const a = descriptors[i];
+      const b = descriptors[j];
+      if (a.mediaType === b.mediaType && a.source === b.source) continue;
+      const title = dupTitlesMatch(a.titles, b.titles);
+      const epsEqual = a.totalEpisodes && b.totalEpisodes
+        && a.totalEpisodes === b.totalEpisodes;
+      const durationClose = a.duration && b.duration
+        && Math.abs(a.duration - b.duration) <= 2;
+      if (title.exact || title.similar || epsEqual || durationClose) {
+        if (a.poster) wanted.add(a.poster);
+        if (b.poster) wanted.add(b.poster);
+      }
+    }
+  }
+  const urls = [...wanted].slice(0, 160);
+  const hashes = new Map();
+  await Promise.all(urls.map(async (url) => {
+    hashes.set(url, await coverHashForUrl(url));
+  }));
+  descriptors.forEach((d) => {
+    if (d.poster && hashes.has(d.poster)) d.coverHash = hashes.get(d.poster);
+  });
+  return descriptors;
+}
+async function detectDuplicatePairs(items) {
+  const descriptors = items.map(dupDescriptorForItem);
+  await enrichDuplicateCoverHashes(descriptors);
+  return findDuplicatePairs(descriptors, dupDismissedPairs());
+}
+/* Confere um título novo (snapshot) contra a lista: devolve o
+   melhor par { item, confident, reasons } ou null. */
+async function findCrossDuplicateForSnapshot(snapshot, mediaType, extraTitle = null) {
+  if (!myItemsLoaded || !myItems.size) return null;
+  const candidate = dupDescriptorForSnapshot(snapshot, mediaType, extraTitle);
+  const existing = [...myItems.values()]
+    .filter((item) => itemKey(item.media_type, item.source, item.external_id)
+      !== candidate.key)
+    .map(dupDescriptorForItem);
+  const all = [candidate, ...existing];
+  await enrichDuplicateCoverHashes(all);
+  let best = null;
+  existing.forEach((descriptor) => {
+    const signals = duplicateSignals(candidate, descriptor);
+    if (!signals.possible) return;
+    if (!best || (signals.confident && !best.confident)) {
+      best = { item: descriptor.item, ...signals };
+    }
+  });
+  return best;
+}
+
+let duplicatesRenderToken = 0;
+async function renderDuplicatesBox(allItems) {
+  const box = document.getElementById("duplicados-box");
+  if (!box) return;
+  const token = ++duplicatesRenderToken;
+  if (!currentUser() || allItems.length < 2) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const pairs = await detectDuplicatePairs(allItems).catch(() => []);
+  if (token !== duplicatesRenderToken || currentView !== "list") return;
+  box.replaceChildren();
+  if (!pairs.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const title = document.createElement("h3");
+  title.className = "duplicados__title";
+  title.textContent = pairs.length === 1
+    ? "🔎 Possível duplicado na sua lista"
+    : `🔎 ${pairs.length} possíveis duplicados na sua lista`;
+  const note = document.createElement("p");
+  note.className = "duplicados__note";
+  note.textContent = "A mesma obra pode estar duas vezes, vinda de catálogos "
+    + "diferentes. Juntar mantém o melhor dos dois — nada é apagado sem você confirmar.";
+  box.append(title, note);
+  pairs.forEach((pair) => box.appendChild(createDuplicatePairCard(pair)));
+}
+function createDuplicatePairCard(pair) {
+  const [keep, other] = chooseKeptDuplicate(pair.a.item, pair.b.item);
+  const wrap = document.createElement("div");
+  wrap.className = "duplicados__pair";
+  const sides = document.createElement("div");
+  sides.className = "duplicados__sides";
+  [keep, other].forEach((item) => {
+    const side = document.createElement("div");
+    side.className = "duplicados__side";
+    if (item.poster_url) {
+      const img = document.createElement("img");
+      img.className = "duplicados__poster";
+      img.src = item.poster_url;
+      img.alt = "";
+      img.loading = "lazy";
+      side.appendChild(img);
+    }
+    const name = document.createElement("strong");
+    name.textContent = displayTitleForItem(item);
+    const meta = document.createElement("span");
+    const typeLabel = (MEDIA_TYPES[item.media_type]?.singular || item.media_type);
+    meta.textContent = `${typeLabel.charAt(0).toUpperCase()}${typeLabel.slice(1)}`
+      + ` · ${STATUS_LABELS[item.status] || item.status}`
+      + (progressText(item) ? ` · ${progressText(item)}` : "")
+      + (Number(item.rating) > 0 ? ` · ★ ${item.rating}` : "");
+    side.append(name, meta);
+    if (item === keep) {
+      const badge = document.createElement("span");
+      badge.className = "duplicados__keep";
+      badge.textContent = "fica este";
+      side.appendChild(badge);
+    }
+    sides.appendChild(side);
+  });
+  const reasons = document.createElement("p");
+  reasons.className = "duplicados__reasons";
+  reasons.textContent = `Parece a mesma obra: ${pair.reasons.join(", ")}.`;
+  const actions = document.createElement("div");
+  actions.className = "duplicados__actions";
+  const mergeBtn = document.createElement("button");
+  mergeBtn.type = "button";
+  mergeBtn.className = "btn btn--amber btn--small";
+  mergeBtn.textContent = "Juntar os dois";
+  const dismissBtn = document.createElement("button");
+  dismissBtn.type = "button";
+  dismissBtn.className = "btn btn--ghost btn--small";
+  dismissBtn.textContent = "Não é duplicado";
+  dismissBtn.addEventListener("click", () => {
+    dismissDuplicatePair(pair.pairKey);
+    showToast("✓ Não aviso mais desse par.");
+    renderMyList();
+  });
+  const confirmBox = document.createElement("div");
+  confirmBox.className = "duplicados__confirm";
+  confirmBox.hidden = true;
+  mergeBtn.addEventListener("click", () => {
+    const plan = mergeDuplicatePlan(keep, other, {
+      keepWatched: episodesWatched(keep),
+      otherWatched: episodesWatched(other),
+      keepTags: tagsForItem(keep),
+      otherTags: tagsForItem(other),
+    });
+    confirmBox.replaceChildren();
+    const text = document.createElement("p");
+    const parts = [
+      `Fica “${displayTitleForItem(keep)}” (${MEDIA_TYPES[keep.media_type]?.singular || keep.media_type})`,
+      `pasta ${STATUS_LABELS[plan.status] || plan.status}`,
+    ];
+    if (plan.watched) parts.push(`${plan.watched} episódio${plan.watched === 1 ? "" : "s"} assistido${plan.watched === 1 ? "" : "s"}`);
+    if (plan.ratingKept) parts.push(`nota ★ ${plan.ratingKept}`);
+    if (plan.tags.length) parts.push(`etiquetas: ${plan.tags.join(", ")}`);
+    text.textContent = `${parts.join(" · ")}. `
+      + `“${displayTitleForItem(other)}” sai da lista`
+      + (plan.ratingDropped
+        ? ` (a nota ★ ${plan.ratingDropped} dele não entra, fica a do título mantido)`
+        : "")
+      + ". Medalhas, nível e estatísticas recalculam sozinhos.";
+    const row = document.createElement("div");
+    row.className = "duplicados__actions";
+    const confirmBtn = document.createElement("button");
+    confirmBtn.type = "button";
+    confirmBtn.className = "btn btn--amber btn--small";
+    confirmBtn.textContent = "Confirmar junção";
+    confirmBtn.addEventListener("click", async () => {
+      confirmBtn.disabled = true;
+      mergeBtn.disabled = true;
+      dismissBtn.disabled = true;
+      const ok = await mergeDuplicatePair(keep, other, plan);
+      if (!ok) {
+        confirmBtn.disabled = false;
+        mergeBtn.disabled = false;
+        dismissBtn.disabled = false;
+      }
+    });
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn btn--ghost btn--small";
+    cancelBtn.textContent = "Cancelar";
+    cancelBtn.addEventListener("click", () => { confirmBox.hidden = true; });
+    row.append(confirmBtn, cancelBtn);
+    confirmBox.append(text, row);
+    confirmBox.hidden = false;
+  });
+  actions.append(mergeBtn, dismissBtn);
+  wrap.append(sides, reasons, actions, confirmBox);
+  return wrap;
+}
+async function mergeDuplicatePair(keep, other, plan) {
+  try {
+    // 1) Grava o melhor dos dois no item que fica. Sem registrar
+    // atividade nova: juntar não é assistir de novo.
+    if (Object.keys(plan.patch).length) {
+      const patchToSend = { ...plan.patch };
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        try {
+          await restFetch(`/rest/v1/user_list_items?id=eq.${keep.id}`, {
+            method: "PATCH",
+            body: patchToSend,
+            prefer: "return=representation",
+          });
+          break;
+        } catch (error) {
+          if (!isMissingColumnError(error)) throw error;
+          const optional = ["genres", "episode_duration_minutes",
+            "season_counts", "watched_episodes"]
+            .find((field) => field in patchToSend);
+          if (!optional) throw error;
+          delete patchToSend[optional];
+          if (!Object.keys(patchToSend).length) break;
+        }
+      }
+      Object.assign(keep, plan.patch);
+    }
+    // 2) Etiquetas unidas no item que fica.
+    const unionTags = plan.tags;
+    const keepTags = tagsForItem(keep);
+    if (tagsAvailable !== false
+        && unionTags.join("|") !== keepTags.join("|")) {
+      await saveItemTags(keep, unionTags).catch(() => false);
+    }
+    // 3) Favorito: se o que sai era favorito, a vaga passa p/ o
+    // que fica (ou libera, se os dois eram favoritos).
+    try {
+      if (myFavorites === null) {
+        myFavorites = await fetchFavorites(currentUser().id);
+      }
+      const favs = myFavorites || [];
+      const sameTitle = (fav, item) => fav.media_type === item.media_type
+        && fav.source === item.source
+        && String(fav.external_id) === String(item.external_id);
+      const otherFav = favs.find((fav) => sameTitle(fav, other));
+      const keepFav = favs.find((fav) => sameTitle(fav, keep));
+      if (otherFav && !keepFav) {
+        await saveFavorite(Number(otherFav.slot), {
+          mediaTypeId: keep.media_type,
+          snapshot: {
+            externalId: keep.external_id,
+            title: keep.title_snapshot,
+            poster: keep.poster_url,
+          },
+        });
+        myFavorites = null;
+      } else if (otherFav && keepFav) {
+        await restFetch(
+          `/rest/v1/profile_favorites?user_id=eq.${currentUser().id}&slot=eq.${otherFav.slot}`,
+          { method: "DELETE" });
+        myFavorites = null;
+      }
+    } catch { /* favorito é enfeite: junção segue */ }
+    // 4) Só agora apaga o duplicado (atividade/etiquetas dele
+    // saem junto no banco, sem contar duas vezes).
+    await restFetch(`/rest/v1/user_list_items?id=eq.${other.id}`,
+      { method: "DELETE" });
+    myItems.delete(itemKey(other.media_type, other.source, other.external_id));
+    expandedItems.delete(
+      itemKey(other.media_type, other.source, other.external_id));
+    myTagsByItem.delete(String(other.id));
+    if (myActivities) {
+      myActivities = myActivities
+        .filter((row) => row.list_item_id !== other.id);
+    }
+    renderMyList();
+    refreshCardButtons();
+    if (detailState) {
+      renderDetailListArea();
+      renderDetailSeasons();
+    }
+    scheduleAchievementCheck(800);
+    showToast(`✓ Juntado! Ficou “${displayTitleForItem(keep)}”.`);
+    return true;
+  } catch (error) {
+    console.error("ANIMSTAR: falha ao juntar duplicado", error);
+    showToast("Não consegui juntar agora. Nada foi apagado — tente de novo.");
+    return false;
+  }
+}
+
 function renderMyList() {
+  resetExpandedObserver();
   const grid = document.getElementById("minha-lista-grid");
   const state = document.getElementById("minha-lista-state");
   const count = document.getElementById("minha-lista-count");
   const all = [...myItems.values()];
   syncListGenreFilterOptions(all);
   renderListTagFilters();
-  const visible = all.filter((item) =>
+  const seasonLabelCache = loadSeasonLabelCache();
+  const visible = sortListItemsAlphabetical(all.filter((item) =>
     (listTypeFilter === "all" || item.media_type === listTypeFilter) &&
     (listFilter === "all" || item.status === listFilter) &&
     (listRatingFilter === 0
@@ -4584,11 +5374,15 @@ function renderMyList() {
         String(g).toLowerCase() === listGenreFilter.toLowerCase())) &&
     (listTagFilter === "all"
       || tagsForItem(item).some((tag) =>
-        tag.toLowerCase() === listTagFilter.toLowerCase())));
+        tag.toLowerCase() === listTagFilter.toLowerCase()))),
+    // 3.6 item 163: A–Z pelo título exibido, temporadas juntas.
+    (item) => displayTitleForItem(item),
+    (item) => knownSeasonHintForItem(item, seasonLabelCache));
   count.textContent = all.length
     ? `${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação`
     : "";
   renderWantTime(all); // 3.4 item 154
+  renderDuplicatesBox(all); // item 158 (assíncrono, com cache de capa)
   grid.replaceChildren();
   state.replaceChildren();
 
@@ -5206,12 +6000,86 @@ async function refreshListPoster(item, wrapButton) {
   }
 }
 
+/* Item 160: "+ mais informações" aberto fecha sozinho quando o
+   card sai da vista ao rolar. Fechar acima da tela encolhe a
+   página; compensamos a rolagem na mesma medida p/ o conteúdo
+   visível não pular. Não fecha com o foco dentro do card. */
+let expandedObserver = null;
+const expandedSeenVisible = new WeakSet();
+function resetExpandedObserver() {
+  if (expandedObserver) expandedObserver.disconnect();
+  expandedObserver = null;
+}
+function collapseExpandedCard(card) {
+  const key = card.dataset.itemKey;
+  if (!key || !expandedItems.has(key)) return;
+  if (card.contains(document.activeElement)) return;
+  const rectBefore = card.getBoundingClientRect();
+  // Quanto a PÁGINA encolhe ao fechar (na grade, a linha pode
+  // nem encolher): é isso que deslocaria o conteúdo visível.
+  const pageBefore = document.documentElement.scrollHeight;
+  const scrollBefore = window.scrollY;
+  expandedItems.delete(key);
+  card.querySelector(".list-card__controls")?.remove();
+  card.querySelector(".card__detail-link")?.remove();
+  const toggle = card.querySelector(".card__more");
+  if (toggle) {
+    toggle.textContent = "+ mais informações";
+    toggle.setAttribute("aria-expanded", "false");
+  }
+  if (rectBefore.bottom < 0) {
+    const shrink = pageBefore - document.documentElement.scrollHeight;
+    // O navegador pode já ter compensado sozinho (scroll
+    // anchoring): só compensa o que ainda falta.
+    const falta = shrink - (scrollBefore - window.scrollY);
+    if (falta > 0) {
+      window.scrollTo({ top: window.scrollY - falta, behavior: "instant" });
+    }
+    // Ajuste fino no frame seguinte (ancoragem do navegador e
+    // reflow podem deixar um resíduo de alguns pixels).
+    const distAntes = pageBefore - scrollBefore;
+    const ajustar = () => {
+      if (card.getBoundingClientRect().bottom >= 0) return;
+      const diff = (document.documentElement.scrollHeight - window.scrollY)
+        - distAntes;
+      if (diff !== 0) {
+        window.scrollTo({ top: window.scrollY + diff, behavior: "instant" });
+      }
+    };
+    requestAnimationFrame(() => requestAnimationFrame(ajustar));
+  }
+}
+function observeExpandedCard(card) {
+  if (!("IntersectionObserver" in window)) return;
+  if (!expandedObserver) {
+    expandedObserver = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          expandedSeenVisible.add(entry.target);
+        } else if (expandedSeenVisible.has(entry.target)) {
+          collapseExpandedCard(entry.target);
+        }
+      });
+    }, { threshold: 0 });
+  }
+  expandedObserver.observe(card);
+  card.addEventListener("focusout", () => {
+    setTimeout(() => {
+      const rect = card.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight) {
+        collapseExpandedCard(card);
+      }
+    }, 0);
+  });
+}
+
 function createListCard(item) {
   const mediaType = MEDIA_TYPES[item.media_type] || MEDIA_TYPES.anime;
   const snapshot = snapshotFromListItem(item);
   const key = itemKey(item.media_type, item.source, item.external_id);
   const card = document.createElement("li");
   card.className = "card";
+  card.dataset.itemKey = key;
 
   const posterButton = createPosterWrap({
     title: item.title_snapshot,
@@ -5307,6 +6175,7 @@ function createListCard(item) {
     detailButton.textContent = `Ver página d${mediaType.article === "uma" ? "a" : "o"} ${mediaType.singular} →`;
     detailButton.addEventListener("click", () => openDetail(snapshot, mediaType));
     body.appendChild(detailButton);
+    observeExpandedCard(card);
   }
 
   card.appendChild(body);
@@ -7905,6 +8774,7 @@ function entrySnapshot(entry, mediaType) {
     const tmdbVariants = {
       translated: entry.name || entry.title || null,
       original: entry.original_name || entry.original_title || null,
+      year: Number(String(entry.first_air_date || entry.release_date || "").slice(0, 4)) || null,
     };
     rememberTitleVariants(mediaType.source, entry.id, tmdbVariants);
     return {
@@ -7937,6 +8807,7 @@ function entrySnapshot(entry, mediaType) {
   const animeVariants = {
     translated: attrs.titles?.en || attrs.canonicalTitle || null,
     original: attrs.titles?.en_jp || attrs.canonicalTitle || null,
+    year: Number(String(attrs.startDate || "").slice(0, 4)) || null,
   };
   rememberTitleVariants(mediaType.source, entry.id, animeVariants);
   return {
@@ -10456,10 +11327,7 @@ function navigateTo(route, { replace = false } = {}) {
     const name = activeModal;
     activeModal = null;
     document.getElementById(MODAL_IDS[name]).hidden = true;
-    if (name === "drawer") {
-      document.getElementById("drawer-backdrop").hidden = true;
-      document.getElementById("menu-btn").setAttribute("aria-expanded", "false");
-    }
+    if (name === "drawer") syncDrawerScrollLock(false);
     history.replaceState(
       { animstar: true, depth: state.depth || 1, scrollY: 0 }, "", hash
     );
@@ -10556,10 +11424,8 @@ function setupRouter() {
       if (name === "status") pickerTarget = null;
       if (name === "help") returnHelpFocus();
       if (name === "drawer") {
-        document.getElementById("drawer-backdrop").hidden = true;
-        const menuBtn = document.getElementById("menu-btn");
-        menuBtn.setAttribute("aria-expanded", "false");
-        menuBtn.focus();
+        syncDrawerScrollLock(false);
+        document.getElementById("menu-btn").focus();
       }
       return;
     }
@@ -10613,14 +11479,20 @@ const MODAL_IDS = {
 let activeModal = null;
 let suppressNextPop = false;
 
+function syncDrawerScrollLock(open) {
+  // Item 159: com o menu aberto, o fundo não rola (nem com a
+  // rodinha sobre o menu/backdrop, nem arrastando no celular).
+  document.body.classList.toggle("drawer-open", Boolean(open));
+  const backdrop = document.getElementById("drawer-backdrop");
+  if (backdrop) backdrop.hidden = !open;
+  const menuBtn = document.getElementById("menu-btn");
+  if (menuBtn) menuBtn.setAttribute("aria-expanded", String(Boolean(open)));
+}
 function showModalUI(name) {
   Object.entries(MODAL_IDS).forEach(([key, id]) => {
     document.getElementById(id).hidden = key !== name;
   });
-  const backdrop = document.getElementById("drawer-backdrop");
-  if (backdrop) backdrop.hidden = name !== "drawer";
-  const menuBtn = document.getElementById("menu-btn");
-  if (menuBtn) menuBtn.setAttribute("aria-expanded", String(name === "drawer"));
+  syncDrawerScrollLock(name === "drawer");
   if (name === "drawer") updateDrawerActive();
 }
 
@@ -10656,10 +11528,7 @@ function closeModal(name) {
   if (activeModal !== name) return;
   activeModal = null;
   document.getElementById(MODAL_IDS[name]).hidden = true;
-  if (name === "drawer") {
-    document.getElementById("drawer-backdrop").hidden = true;
-    document.getElementById("menu-btn").setAttribute("aria-expanded", "false");
-  }
+  if (name === "drawer") syncDrawerScrollLock(false);
   if (history.state?.modal === name) {
     // Consome o passo do modal sem redesenhar a tela.
     suppressNextPop = true;
@@ -11370,7 +12239,22 @@ function buildAchievementsBox(stats, { own = false } = {}) {
 
   // v29 item 129: as 3 escolhidas em destaque, sempre
   // visíveis no topo das conquistas.
-  const featuredIds = own ? getMyFeaturedMedalIds() : [];
+  // Item 161: se uma em destaque deixou de ser conquistada
+  // (ex.: duplicado juntado), a vaga libera e a escolha nova
+  // é salva — nunca exibe como conquistada o que não é.
+  let featuredIds = own ? getMyFeaturedMedalIds() : [];
+  let featuredPrunedNote = "";
+  if (own && featuredIds.length) {
+    const pruned = pruneFeaturedMedals(featuredIds, result.medals);
+    if (pruned.removed.length) {
+      featuredIds = pruned.kept;
+      const names = pruned.removed
+        .map((id) => medalById(id)?.title || id).join(", ");
+      featuredPrunedNote = `A medalha “${names}” saiu do destaque porque, `
+        + "com a lista corrigida, ela ainda não foi conquistada. A vaga ficou livre. ✦";
+      saveFeaturedMedalIds(featuredIds).catch(() => {});
+    }
+  }
   const featuredTitle = document.createElement("p");
   featuredTitle.className = "achievements__subtitle featured-medals__count";
   featuredTitle.textContent = `⭐ Medalhas em destaque (${featuredIds.length} de 3)`;
@@ -11378,7 +12262,9 @@ function buildAchievementsBox(stats, { own = false } = {}) {
   box.appendChild(buildFeaturedMedalSlots(featuredIds, { own }));
   const featuredNote = document.createElement("p");
   featuredNote.className = "profile-box__note";
-  featuredNote.textContent = featuredMedalsPersisted()
+  featuredNote.textContent = featuredPrunedNote
+    ? featuredPrunedNote
+    : featuredMedalsPersisted()
     ? "São só essas 3 que as outras pessoas veem no seu perfil. Todas as suas medalhas, só você vê."
     : "São só essas 3 que as outras pessoas veem no seu perfil — todas as suas medalhas, só você vê. "
       + "Antes da atualização do banco (SQL v17), a escolha fica guardada só neste aparelho.";
@@ -12397,7 +13283,9 @@ function buildPublicListSection(profile, items, visible) {
     listToggle.setAttribute("aria-expanded", String(!list.hidden));
     listToggle.textContent = `Todos os títulos (${items.length}) ${list.hidden ? "▾" : "▴"}`;
   });
-  items.slice(0, 50).forEach((item) => {
+  // 3.6 item 163: mesma ordem A–Z da Minha lista.
+  sortListItemsAlphabetical(items, (item) => item.title_snapshot)
+    .slice(0, 50).forEach((item) => {
     const mediaType = MEDIA_TYPES[item.media_type] || MEDIA_TYPES.anime;
     const li = document.createElement("li");
     const button = document.createElement("button");
@@ -13050,7 +13938,11 @@ const HELP_CONTENT = {
     title: "Como funciona a Minha lista",
     items: [
       ["Card limpo, edição escondida",
-        "Toque em “+ mais informações” para mudar de pasta, episódio, nota, datas e remover. Toque de novo para recolher."],
+        "Toque em “+ mais informações” para mudar de pasta, episódio, nota, datas e remover. Toque de novo para recolher — ou só continue rolando: quando o card sai da tela, ele fecha sozinho."],
+      ["🔤 Ordem alfabética",
+        "A lista fica em ordem alfabética pelo título que aparece no card (original ou traduzido, conforme sua escolha nas Configurações), em todas as pastas e filtros. As temporadas da mesma obra ficam lado a lado, na ordem: 1ª, 2ª, 3ª…"],
+      ["🔎 Possíveis duplicados",
+        "A mesma obra pode existir como anime e como série/filme, com nomes diferentes (ex.: Tenpai: Item no Chikara e Overgeared). Se o ANIMSTAR desconfiar de um duplicado na sua lista, ele mostra os dois lado a lado no topo da Minha lista. “Juntar os dois” mantém o anime, com a pasta mais avançada, o maior progresso, sua nota, datas e etiquetas dos dois — e só apaga o outro depois que você confirmar. “Não é duplicado” faz o aviso sumir daquele par. Importar lista e adicionar título novo também conferem isso antes, para não duplicar. Medalhas, nível e estatísticas recalculam sozinhos depois da junção."],
       ["Episódio digitável",
         "Você pode escrever o número do episódio direto (ótimo para animes longos, tipo One Piece) e confirmar com Enter. Os botões − e + são atalhos de um em um. Ao lado aparece o total, quando a fonte informa."],
       ["Séries: temporada + episódio",
@@ -14312,7 +15204,9 @@ async function renderStats() {
   folderHint.textContent = "Toque numa pasta para ver os títulos dela.";
   byStatusBox.appendChild(folderHint);
   Object.entries(STATUS_LABELS).forEach(([status, label]) => {
-    const folderItems = all.filter((item) => item.status === status && !(status === "dropped" && item.media_type === "movie"));
+    const folderItems = sortListItemsAlphabetical(
+      all.filter((item) => item.status === status && !(status === "dropped" && item.media_type === "movie")),
+      (item) => displayTitleForItem(item)); // 3.6 item 163: A–Z
     const button = document.createElement("button");
     button.type = "button";
     button.className = "stats-folder-btn";
@@ -20809,7 +21703,12 @@ async function prepareImport34(source, entries) {
   if (!myItemsLoaded) await loadMyItems().catch(() => {});
   let skippedExisting = 0;
   let unmatched = 0;
+  let possibleDuplicates = 0;
   const ready = [];
+  // Item 158: título que já está na lista como série/filme
+  // (outro catálogo) não entra de novo como anime.
+  const existingDescriptors = [...myItems.values()].map(dupDescriptorForItem);
+  const candidates = [];
   entries.forEach((entry) => {
     const snapshot = matched.get(entry.externalId);
     if (!snapshot) { unmatched += 1; return; }
@@ -20817,9 +21716,30 @@ async function prepareImport34(source, entries) {
       skippedExisting += 1;
       return;
     }
+    candidates.push({
+      entry, snapshot,
+      descriptor: dupDescriptorForSnapshot(snapshot, MEDIA_TYPES.anime, entry.title),
+    });
+  });
+  await enrichDuplicateCoverHashes(
+    [...existingDescriptors, ...candidates.map((c) => c.descriptor)])
+    .catch(() => {});
+  candidates.forEach(({ entry, snapshot, descriptor }) => {
+    let best = null;
+    existingDescriptors.forEach((existing) => {
+      const signals = duplicateSignals(descriptor, existing);
+      if (signals.possible && (!best || (signals.confident && !best.confident))) {
+        best = signals;
+      }
+    });
+    if (best?.confident) {
+      skippedExisting += 1;
+      return;
+    }
+    if (best?.possible) possibleDuplicates += 1;
     ready.push({ entry, snapshot });
   });
-  importState34 = { source, ready, skippedExisting, unmatched, total: entries.length };
+  importState34 = { source, ready, skippedExisting, unmatched, possibleDuplicates, total: entries.length };
   importProgress34(null);
   settingsMessage("import-message", "");
   const resumo = document.getElementById("import-resumo");
@@ -20836,6 +21756,9 @@ async function prepareImport34(source, entries) {
       : "",
     unmatched
       ? `${unmatched} não foram encontrados no catálogo e ficam de fora.`
+      : "",
+    possibleDuplicates
+      ? `${possibleDuplicates} ${possibleDuplicates === 1 ? "parece duplicado" : "parecem duplicados"} de título que você já tem — confira depois em Minha lista, em “Possíveis duplicados”.`
       : "",
   ].filter(Boolean);
   resumo.innerHTML = lines.join("<br>");
@@ -21055,7 +21978,8 @@ async function buildProfileCardCanvas() {
     || await fetchFavorites(currentUser().id).catch(() => null)
     || []).slice().sort((a, b) => Number(a.slot) - Number(b.slot));
   const featuredIds = typeof getMyFeaturedMedalIds === "function"
-    ? getMyFeaturedMedalIds() : [];
+    ? pruneFeaturedMedals(getMyFeaturedMedalIds(), result.medals).kept
+    : [];
   const featured = featuredIds.map((id) => medalById(id)).filter(Boolean);
   const medals = (featured.length ? featured : result.earnedMedals).slice(0, 3);
 
@@ -21323,6 +22247,7 @@ function init() {
   setupSearch();
   setupAuth();
   setupStatusPicker();
+  renderFooterVersion();
   setupMyList();
   setupProfile();
   setupDetail();
