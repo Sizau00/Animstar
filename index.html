@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=3.2">
+  <link rel="stylesheet" href="styles.css?v=3.3">
 </head>
 <body data-media-type="anime">
   <a class="skip-link" href="#conteudo" id="skip-link">Pular para o conteúdo</a>
@@ -94,7 +94,7 @@
       <button type="button" class="drawer__item" data-drawer-route="movie"><span aria-hidden="true">🎬</span> Filmes</button>
       <button type="button" class="drawer__item" data-drawer-route="season"><span aria-hidden="true">☾</span> Temporada</button>
       <button type="button" class="drawer__item" data-drawer-route="genres"><span aria-hidden="true">☰</span> Gêneros</button>
-      <button type="button" class="drawer__item" data-drawer-route="crossover"><span aria-hidden="true">🎮</span> Crossover</button>
+      <button type="button" class="drawer__item" data-drawer-route="jogos"><span aria-hidden="true">🎮</span> Jogos</button>
       <button type="button" class="drawer__item" data-drawer-route="hall"><span aria-hidden="true">⭐</span> Calçada da Fama</button>
       <p class="drawer__section">Minha constelação</p>
       <button type="button" class="drawer__item" data-drawer-route="list"><span aria-hidden="true">★</span> Minha lista</button>
@@ -232,6 +232,10 @@
         <label class="season-nav__field"><span>Gênero</span>
           <select id="list-genre-filter" class="list-select"><option value="all">Todos os gêneros</option></select></label>
       </div>
+      <!-- Etiquetas próprias (3.3 item 148): filtro pelas
+           etiquetas que a própria pessoa criou. Escondido
+           até ela ter etiqueta (ou aviso curto sem SQL v18). -->
+      <div class="list-filters tag-filters" id="list-tag-filters" role="group" aria-label="Filtrar por etiqueta" hidden></div>
       <div class="state" id="minha-lista-state"></div>
       <ul class="grid" id="minha-lista-grid"></ul>
       <button type="button" class="btn btn--ghost search__back" id="minha-lista-voltar">← Voltar para a página inicial</button>
@@ -593,6 +597,45 @@
          Partida e chegada são atores; a pessoa escolhe um título
          do ator atual, depois um ator do elenco, até fechar a
          corrente no ator de chegada, no menor caminho. -->
+    <!-- Jogos (3.3 item 143): a antiga aba Crossover virou
+         Jogos, com escolha do jogo. Crossover continua igual
+         (Diário/Infinito, pontos e Calçada da Fama); Palavras
+         Cruzadas é a novidade diária, sem pontos. -->
+    <section class="section" id="jogos" hidden aria-labelledby="jogos-title">
+      <button type="button" class="btn btn--ghost detail__back" id="jogos-voltar">← Voltar</button>
+      <div class="section__head">
+        <h2 class="section__title" id="jogos-title">🎮 Jogos</h2>
+        <p class="section__season">escolha o jogo do dia</p>
+      </div>
+      <div class="games-grid">
+        <button type="button" class="game-card" id="jogos-crossover">
+          <span class="game-card__icon" aria-hidden="true">🎬</span>
+          <span class="game-card__title">Crossover</span>
+          <span class="game-card__text">Ligue dois atores por filmes e séries em comum, na menor corrente que conseguir. Tem par novo todo dia e modo infinito.</span>
+          <span class="game-card__note">⭐ Vale pontos e Calçada da Fama</span>
+          <span class="game-card__status" id="jogos-crossover-status"></span>
+        </button>
+        <button type="button" class="game-card" id="jogos-cruzadinha">
+          <span class="game-card__icon" aria-hidden="true">🧩</span>
+          <span class="game-card__title">Palavras Cruzadas</span>
+          <span class="game-card__text">Uma grade nova todo dia para cada tema: Anime, Série e Filme. Dá para jogar as três no mesmo dia.</span>
+          <span class="game-card__note">✨ Só pela diversão, sem pontos</span>
+          <span class="game-card__status" id="jogos-cruzadinha-status"></span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Palavras Cruzadas (3.3 item 143): grade diária por
+         tema, com "Como jogar" na tela (pedido do Sizau). -->
+    <section class="section" id="cruzadinha" hidden aria-labelledby="cruzadinha-title">
+      <button type="button" class="btn btn--ghost detail__back" id="cruzadinha-voltar">← Voltar</button>
+      <div class="section__head">
+        <h2 class="section__title" id="cruzadinha-title">🧩 Palavras Cruzadas</h2>
+        <p class="section__season" id="cruzadinha-data">grade do dia</p>
+      </div>
+      <div id="cruzadinha-conteudo"></div>
+    </section>
+
     <section class="section" id="crossover" hidden aria-labelledby="crossover-title">
       <button type="button" class="btn btn--ghost detail__back" id="crossover-voltar">← Voltar</button>
       <div class="section__head">
@@ -613,6 +656,18 @@
         <p class="hall-hero__sub">Os recordistas do ANIMSTAR</p>
       </div>
       <div id="calcada-conteudo" aria-live="polite"></div>
+    </section>
+
+    <!-- Continuar assistindo (3.3 item 146): fileira na home
+         com os títulos em Assistindo, onde a pessoa parou e
+         botão rápido de +1 episódio. Só logado e só se tiver
+         algo em Assistindo; some sozinha quando não tem. -->
+    <section class="section" id="continuar" hidden aria-labelledby="continuar-title">
+      <div class="section__head">
+        <h2 class="section__title" id="continuar-title">▶️ Continuar assistindo</h2>
+        <p class="section__season">onde você parou</p>
+      </div>
+      <div class="continue-row" id="continuar-row"></div>
     </section>
 
     <!-- Ranking de tempo assistido (v22, item 57): top 5 de quem
@@ -881,6 +936,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=3.2"></script>
+  <script src="app.js?v=3.3"></script>
 </body>
 </html>

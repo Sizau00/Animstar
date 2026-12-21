@@ -1211,6 +1211,114 @@ function isForYouCandidate(candidate, mediaTypeId, todayKey) {
   return true;
 }
 // FOR_YOU_PURE_END
+
+/* ============================================================
+   3.3 itens 139/142 — ordem das temporadas no "Pra você" e
+   no "Me surpreenda": nunca pular temporada. Um anime só é
+   recomendável/sorteável se for o começo da cadeia (sem
+   temporada principal anterior) ou se a temporada principal
+   imediatamente anterior já estiver CONCLUÍDA na lista da
+   pessoa. Ex.: Code Geass 2ª não aparece ao lado da 1ª para
+   quem ainda não assistiu a 1ª; visitante sem lista só
+   recebe começo de cadeia (1ª temporada). Título que diz
+   "2nd Season" mas cuja anterior não dá para confirmar na
+   fonte fica fora — sem prova, não pula.
+   A temporada anterior de cada título é guardada no aparelho
+   por 30 dias para não consultar a Kitsu toda vez. */
+// SEASON_ORDER_PURE_START
+function seasonOrderEligible({ explicitSeason, previousId, completedIds }) {
+  if (previousId) {
+    return Boolean(completedIds && completedIds.has(String(previousId)));
+  }
+  // Sem anterior na cadeia: só entra se não se declarar
+  // temporada 2+ no próprio título.
+  return !explicitSeason || explicitSeason <= 1;
+}
+// SEASON_ORDER_PURE_END
+const SEASON_PREVIOUS_CACHE_KEY = "animstar.seasonPrevious.v1";
+const seasonPreviousMemory = new Map();
+function loadSeasonPreviousCache() {
+  try {
+    return JSON.parse(localStorage.getItem(SEASON_PREVIOUS_CACHE_KEY) || "{}") || {};
+  } catch { return {}; }
+}
+function saveSeasonPreviousCache(cache) {
+  try {
+    const entries = Object.entries(cache)
+      .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 600);
+    localStorage.setItem(SEASON_PREVIOUS_CACHE_KEY,
+      JSON.stringify(Object.fromEntries(entries)));
+  } catch { /* cache só nesta visita */ }
+}
+/* Id da temporada principal imediatamente anterior (atravessa
+   especial/mini/filme), ou null se é o começo da cadeia.
+   undefined = não deu para confirmar (rede) — quem chama
+   trata como "não mostrar", para nunca pular temporada. */
+async function fetchPreviousMainSeasonId(snapshot) {
+  const id = String(snapshot?.externalId || "");
+  if (!id) return undefined;
+  if (seasonPreviousMemory.has(id)) return seasonPreviousMemory.get(id);
+  const cache = loadSeasonPreviousCache();
+  const cached = cache[id];
+  if (cached && Date.now() - (cached.at || 0) < 30 * 24 * 60 * 60 * 1000) {
+    seasonPreviousMemory.set(id, cached.previousId || null);
+    return cached.previousId || null;
+  }
+  let previousId;
+  try {
+    const entries = await fetchAnimeRelationEntries(id);
+    const previous = await resolveMainSeasonNeighbor(id, "previous", entries);
+    previousId = previous ? String(previous.snapshot.externalId) : null;
+  } catch {
+    return undefined; // sem confirmação: não guarda, não mostra
+  }
+  seasonPreviousMemory.set(id, previousId);
+  cache[id] = { at: Date.now(), previousId };
+  saveSeasonPreviousCache(cache);
+  return previousId;
+}
+function completedAnimeIds() {
+  const ids = new Set();
+  myItems.forEach((item) => {
+    if (item.media_type === "anime" && item.source === "kitsu"
+        && item.status === "completed") {
+      ids.add(String(item.external_id));
+    }
+  });
+  return ids;
+}
+/* Filtra candidatos de anime pela ordem das temporadas, em
+   lotes pequenos para não travar nem inundar a Kitsu. */
+async function filterBySeasonOrder(candidates) {
+  const completedIds = completedAnimeIds();
+  const eligible = [];
+  const queue = [...(candidates || [])];
+  async function worker() {
+    while (queue.length) {
+      const candidate = queue.shift();
+      const snapshot = candidate?.snapshot;
+      if (!snapshot?.externalId) continue;
+      const explicit = explicitSeasonFromTitles(snapshotTitleList(snapshot));
+      if (explicit && explicit.season <= 1) {
+        eligible.push(candidate);
+        continue;
+      }
+      const previousId = await fetchPreviousMainSeasonId(snapshot);
+      if (previousId === undefined) continue; // sem prova, fora
+      if (seasonOrderEligible({
+        explicitSeason: explicit?.season || null,
+        previousId,
+        completedIds,
+      })) {
+        eligible.push(candidate);
+      }
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+  // Mantém a ordem original (relevância/peso) dos candidatos.
+  const order = new Map((candidates || []).map((c, i) => [c, i]));
+  return eligible.sort((a, b) => order.get(a) - order.get(b));
+}
 // V12_PURE_END
 
 /* Gêneros navegáveis. Anime: categorias da Kitsu (filter
@@ -1653,7 +1761,7 @@ function isMissingTableError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST205" || error?.code === "42P01" ||
     error?.code === "PGRST202" ||
-    (error?.status === 404 && /comments|comment_likes|watch_activity|friendships|profile_favorites|set_profile_favorite|move_profile_favorite|watch_time_ranking|follows|crossover_scores|crossover_daily_results|hall_of_fame|my_ranking_position|profile_social_counts|record_crossover_result|my_crossover_record|notifications|user_blocks|comment_reports|delete_my_account|search_people|notify_crossover_challenge|relation|table|schema cache/i.test(message));
+    (error?.status === 404 && /comments|comment_likes|watch_activity|friendships|profile_favorites|set_profile_favorite|move_profile_favorite|watch_time_ranking|follows|crossover_scores|crossover_daily_results|hall_of_fame|my_ranking_position|profile_social_counts|record_crossover_result|my_crossover_record|notifications|user_blocks|comment_reports|delete_my_account|search_people|notify_crossover_challenge|user_list_item_tags|set_list_item_tags|relation|table|schema cache/i.test(message));
 }
 
 /* Garante duração (e, p/ série, episódios por temporada) dos
@@ -2113,6 +2221,7 @@ let listFilter = "all";
 let listTypeFilter = "all"; // all | anime | series | movie
 let listRatingFilter = 0; // 0 qualquer, -1 sem nota, 7/8/9/10 mínima
 let listGenreFilter = "all";
+let listTagFilter = "all"; // 3.3 item 148: etiqueta escolhida ("all" = todas)
 let pendingAdd = null; // { snapshot, mediaType } aguardando login
 let pendingOpenList = false;
 let pendingOpenStats = false;
@@ -3558,6 +3667,7 @@ async function loadMyItems() {
         rows.some((row) => "watched_episodes" in row);
     }
     updateAuthUI();
+    loadMyTags().catch(() => {});
     ensureItemDurations([...myItems.values()])
       .then(() => {
         scheduleAchievementCheck();
@@ -4017,7 +4127,10 @@ function hideAllViews() {
   document.getElementById("amigos").hidden = true;
   document.getElementById("perfil-publico").hidden = true;
   document.getElementById("ranking").hidden = true;
+  document.getElementById("continuar").hidden = true;
   document.getElementById("crossover").hidden = true;
+  document.getElementById("jogos").hidden = true;
+  document.getElementById("cruzadinha").hidden = true;
   document.getElementById("calcada").hidden = true;
   document.getElementById("notificacoes").hidden = true;
   document.getElementById("calendario").hidden = true;
@@ -4039,6 +4152,7 @@ function showHomeView(scroll = true, mediaTypeId = activeMediaType) {
   // SQL v10 ele se esconde sozinho dentro de loadRanking().
   document.getElementById("ranking").hidden = false;
   loadRanking();
+  loadContinueWatching();
   loadForYou(mediaType);
   syncMediaTypeUI();
   loadHomeSections(mediaType);
@@ -4136,12 +4250,263 @@ function syncListGenreFilterOptions(all) {
   listGenreFilter = select.value;
 }
 
+
+/* ============================================================
+   3.3 item 148 — Etiquetas próprias na lista.
+   Cada pessoa cria as etiquetas que quiser nos títulos da
+   PRÓPRIA lista (texto livre, ex.: "pra ver com a Bianca",
+   "maratona de domingo") e filtra a lista por etiqueta.
+   As etiquetas moram numa tabela separada (SQL v18) e são
+   PRIVADAS: só a dona da conta lê as próprias, mesmo se a
+   lista for pública — por isso NÃO são coluna da lista
+   (quem pode ver a lista leria a coluna junto). Salvar é
+   pela função set_list_item_tags, que confere a dona e os
+   limites (até 10 por título, até 40 letras cada).
+   Antes do SQL v18, a lista funciona normal e só aparece um
+   aviso curto de que as etiquetas ligam depois da
+   atualização do banco — nada finge que salvou.
+   ============================================================ */
+let tagsAvailable = null; // null = não sabemos; false = sem SQL v18
+let myTagsByItem = new Map(); // list_item_id → [etiquetas]
+let myTagsLoadedFor = null;
+function tagsForItem(item) {
+  return myTagsByItem.get(String(item?.id || "")) || [];
+}
+function normalizeTagText(raw) {
+  return String(raw || "").replace(/\s+/g, " ").trim().slice(0, 40);
+}
+async function loadMyTags() {
+  const user = currentUser();
+  if (!user) return;
+  if (tagsAvailable === false) return;
+  if (myTagsLoadedFor === user.id && tagsAvailable === true) return;
+  try {
+    const rows = [];
+    for (let offset = 0; offset < 10000; offset += 1000) {
+      const page = await restFetch(
+        `/rest/v1/user_list_item_tags?select=list_item_id,tag`
+        + `&user_id=eq.${user.id}&order=created_at.asc`
+        + `&limit=1000&offset=${offset}`);
+      rows.push(...(page || []));
+      if (!page || page.length < 1000) break;
+    }
+    const map = new Map();
+    rows.forEach((row) => {
+      const id = String(row.list_item_id);
+      if (!map.has(id)) map.set(id, []);
+      map.get(id).push(String(row.tag));
+    });
+    myTagsByItem = map;
+    tagsAvailable = true;
+    myTagsLoadedFor = user.id;
+  } catch (error) {
+    if (isMissingTableError(error)) {
+      tagsAvailable = false;
+      myTagsByItem = new Map();
+    }
+    // Falha de rede: continua "não sabemos" e tenta de novo
+    // na próxima abertura da lista — sem aviso de SQL.
+  }
+  if (currentView === "list") renderMyList();
+  if (detailState) renderDetailListArea();
+}
+async function saveItemTags(item, tags) {
+  const id = String(item.id);
+  const before = tagsForItem(item);
+  const clean = [];
+  (tags || []).forEach((raw) => {
+    const tag = normalizeTagText(raw);
+    if (tag && !clean.some((t) => t.toLowerCase() === tag.toLowerCase())) {
+      clean.push(tag);
+    }
+  });
+  myTagsByItem.set(id, clean);
+  renderMyList();
+  if (detailState) renderDetailListArea();
+  try {
+    const saved = await restFetch("/rest/v1/rpc/set_list_item_tags", {
+      method: "POST",
+      body: { p_list_item_id: item.id, p_tags: clean },
+    });
+    tagsAvailable = true;
+    myTagsByItem.set(id, Array.isArray(saved) ? saved.map(String) : clean);
+    renderMyList();
+    if (detailState) renderDetailListArea();
+    return true;
+  } catch (error) {
+    myTagsByItem.set(id, before);
+    if (isMissingTableError(error)) tagsAvailable = false;
+    renderMyList();
+    if (detailState) renderDetailListArea();
+    showToast(tagsAvailable === false
+      ? "✦ As etiquetas ligam depois da atualização do banco (SQL v18)."
+      : "Não consegui salvar a etiqueta. Verifique sua internet e tente de novo.");
+    return false;
+  }
+}
+function allMyTags() {
+  const counts = new Map();
+  myTagsByItem.forEach((tags) => {
+    tags.forEach((tag) => {
+      const key = tag.toLowerCase();
+      const entry = counts.get(key) || { tag, count: 0 };
+      entry.count += 1;
+      counts.set(key, entry);
+    });
+  });
+  return [...counts.values()]
+    .sort((a, b) => a.tag.localeCompare(b.tag, "pt-BR"));
+}
+function renderListTagFilters() {
+  const box = document.getElementById("list-tag-filters");
+  if (!box) return;
+  if (!currentUser()) { box.hidden = true; return; }
+  if (tagsAvailable === false) {
+    box.hidden = false;
+    box.replaceChildren();
+    const note = document.createElement("p");
+    note.className = "list-tags__note";
+    note.textContent =
+      "✦ As etiquetas ligam depois da atualização do banco (SQL v18).";
+    box.appendChild(note);
+    return;
+  }
+  const tags = allMyTags();
+  if (!tags.length) {
+    box.hidden = true;
+    listTagFilter = "all";
+    return;
+  }
+  if (listTagFilter !== "all"
+      && !tags.some((entry) =>
+        entry.tag.toLowerCase() === listTagFilter.toLowerCase())) {
+    listTagFilter = "all";
+  }
+  box.hidden = false;
+  box.replaceChildren();
+  const makeChip = (value, label, count) => {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "list-filter tag-filter-chip"
+      + (listTagFilter === value ? " is-active" : "");
+    chip.setAttribute("aria-pressed",
+      listTagFilter === value ? "true" : "false");
+    chip.textContent = label;
+    if (count) {
+      const badge = document.createElement("span");
+      badge.className = "tag-filter-count";
+      badge.textContent = ` · ${count}`;
+      chip.appendChild(badge);
+    }
+    chip.addEventListener("click", () => {
+      listTagFilter = value;
+      renderMyList();
+    });
+    return chip;
+  };
+  box.appendChild(makeChip("all", "🏷️ Todas as etiquetas", 0));
+  tags.forEach((entry) => {
+    box.appendChild(makeChip(entry.tag, `🏷️ ${entry.tag}`, entry.count));
+  });
+}
+/* Editor de etiquetas de um título (Minha lista e detalhes):
+   chips com × para tirar + campo livre para criar. A etiqueta
+   é a pessoa que inventa — nada de lista pronta. */
+function createTagEditor(item) {
+  const wrap = document.createElement("div");
+  wrap.className = "list-tags";
+  if (tagsAvailable === false) {
+    const note = document.createElement("p");
+    note.className = "list-tags__note";
+    note.textContent =
+      "✦ As etiquetas ligam depois da atualização do banco (SQL v18).";
+    wrap.appendChild(note);
+    return wrap;
+  }
+  const label = document.createElement("span");
+  label.className = "list-card__label";
+  label.textContent = "🏷️ Minhas etiquetas (só você vê)";
+  wrap.appendChild(label);
+  const chips = document.createElement("div");
+  chips.className = "list-tags__chips";
+  const tags = tagsForItem(item);
+  if (!tags.length) {
+    const none = document.createElement("span");
+    none.className = "list-tags__note";
+    none.textContent = "Nenhuma ainda — invente a primeira aqui embaixo.";
+    chips.appendChild(none);
+  }
+  tags.forEach((tag) => {
+    const chip = document.createElement("span");
+    chip.className = "list-tag-chip";
+    chip.append(document.createTextNode(tag));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label",
+      `Tirar a etiqueta ${tag} de ${item.title_snapshot}`);
+    remove.addEventListener("click", () => {
+      saveItemTags(item, tagsForItem(item)
+        .filter((t) => t.toLowerCase() !== tag.toLowerCase()));
+    });
+    chip.appendChild(remove);
+    chips.appendChild(chip);
+  });
+  wrap.appendChild(chips);
+  const form = document.createElement("form");
+  form.className = "list-tags__form";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.maxLength = 40;
+  input.placeholder = "Nova etiqueta… ex.: pra ver com a Bianca";
+  input.setAttribute("aria-label",
+    `Nova etiqueta para ${item.title_snapshot}`);
+  const add = document.createElement("button");
+  add.type = "submit";
+  add.className = "btn btn--cyan btn--small";
+  add.textContent = "+ Etiqueta";
+  form.append(input, add);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const tag = normalizeTagText(input.value);
+    if (!tag) return;
+    if (tagsForItem(item).some((t) =>
+      t.toLowerCase() === tag.toLowerCase())) {
+      showToast("Essa etiqueta já está nesse título. 🏷️");
+      input.value = "";
+      return;
+    }
+    if (tagsForItem(item).length >= 10) {
+      showToast("São no máximo 10 etiquetas por título. 🏷️");
+      return;
+    }
+    input.value = "";
+    saveItemTags(item, [...tagsForItem(item), tag]);
+  });
+  wrap.appendChild(form);
+  return wrap;
+}
+function createTagChips(item) {
+  const tags = tagsForItem(item);
+  if (!tags.length) return null;
+  const row = document.createElement("div");
+  row.className = "card__tags";
+  tags.forEach((tag) => {
+    const chip = document.createElement("span");
+    chip.className = "card__tag";
+    chip.textContent = `🏷️ ${tag}`;
+    row.appendChild(chip);
+  });
+  return row;
+}
+
 function renderMyList() {
   const grid = document.getElementById("minha-lista-grid");
   const state = document.getElementById("minha-lista-state");
   const count = document.getElementById("minha-lista-count");
   const all = [...myItems.values()];
   syncListGenreFilterOptions(all);
+  renderListTagFilters();
   const visible = all.filter((item) =>
     (listTypeFilter === "all" || item.media_type === listTypeFilter) &&
     (listFilter === "all" || item.status === listFilter) &&
@@ -4151,7 +4516,10 @@ function renderMyList() {
         : Number(item.rating) >= listRatingFilter)) &&
     (listGenreFilter === "all"
       || (itemGenres(item) || []).some((g) =>
-        String(g).toLowerCase() === listGenreFilter.toLowerCase())));
+        String(g).toLowerCase() === listGenreFilter.toLowerCase())) &&
+    (listTagFilter === "all"
+      || tagsForItem(item).some((tag) =>
+        tag.toLowerCase() === listTagFilter.toLowerCase())));
   count.textContent = all.length
     ? `${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação`
     : "";
@@ -4164,7 +4532,7 @@ function renderMyList() {
     const text = document.createElement("p");
     const typeLabel = listTypeFilter === "all" ? "" : `${MEDIA_TYPES[listTypeFilter].label.toLowerCase()} `;
     text.textContent = all.length
-      ? "Nada com esses filtros por enquanto. Tente afrouxar a nota ou o gênero. ✦"
+      ? "Nada com esses filtros por enquanto. Tente afrouxar a nota, o gênero ou a etiqueta. ✦"
       : "Sua lista ainda está vazia — que tal estrear com um anime, série ou filme? ✦";
     box.appendChild(text);
     if (!all.length) {
@@ -4201,6 +4569,7 @@ async function updateListItem(item, patch, { completion = null, forceKind = null
   const watchedAfter = episodesWatched(item);
   myItems.set(key, item);
   renderMyList();
+  renderContinueWatching();
   refreshCardButtons();
   if (detailState) renderDetailListArea();
   if (detailState) renderDetailSeasons();
@@ -4257,6 +4626,7 @@ async function updateListItem(item, patch, { completion = null, forceKind = null
       }
       myItems.set(key, saved);
       renderMyList();
+      renderContinueWatching();
       refreshCardButtons();
       if (detailState) renderDetailListArea();
       if (detailState) renderDetailSeasons();
@@ -4279,6 +4649,7 @@ async function updateListItem(item, patch, { completion = null, forceKind = null
     console.error("ANIMSTAR: falha ao salvar item da lista", error);
     myItems.set(key, before);
     renderMyList();
+    renderContinueWatching();
     refreshCardButtons();
     if (detailState) renderDetailListArea();
     if (detailState) renderDetailSeasons();
@@ -4300,7 +4671,9 @@ async function removeListItem(item) {
       myActivities = myActivities.filter((row) => row.list_item_id !== item.id);
     }
     expandedItems.delete(key);
+    myTagsByItem.delete(String(item.id));
     renderMyList();
+    renderContinueWatching();
     refreshCardButtons();
     if (detailState) {
       renderDetailListArea();
@@ -4592,6 +4965,8 @@ function createListControls(item) {
   remove.textContent = "Remover";
   remove.addEventListener("click", () => removeListItem(item));
   bottomRow.append(ratingLabel, remove);
+  // 3.3 item 148: etiquetas próprias (só a dona vê).
+  controls.appendChild(createTagEditor(item));
   controls.appendChild(bottomRow);
 
   return controls;
@@ -4842,6 +5217,10 @@ function createListCard(item) {
     badgeRow.appendChild(timeEl);
   }
   body.appendChild(badgeRow);
+
+  // 3.3 item 148: etiquetas do título aparecem no card limpo.
+  const tagChips = createTagChips(item);
+  if (tagChips) body.appendChild(tagChips);
 
   // "+ mais informações": esconde/mostra os controles de edição.
   const expanded = expandedItems.has(key);
@@ -7882,7 +8261,24 @@ async function drawSurprise() {
     }
     const pool = await fetchSurprisePool(mediaType, affinity);
     if (token !== surpriseToken || activeModal !== "surprise") return;
-    const available = pool.filter((candidate) => !myItems.has(candidate.key));
+    let available = pool.filter((candidate) => !myItems.has(candidate.key));
+    if (mediaType.id === "anime") {
+      // 3.3 item 142: o sorteio respeita a ordem das
+      // temporadas — 1ª para quem não assistiu, 2ª só com a
+      // 1ª concluída, e assim por diante. Visitante: só
+      // começo de cadeia. Confere os mais relevantes primeiro
+      // para o sorteio não demorar.
+      // Especial/mini/filme de franquia também ficam fora do
+      // sorteio de anime (igual ao Pra você): o sorteio é de
+      // temporada principal, na ordem.
+      available = available.filter((candidate) =>
+        isMainSeasonSnapshot(candidate.snapshot));
+      const ranked = [...available].sort((a, b) =>
+        surpriseCandidateWeight(b, affinity)
+        - surpriseCandidateWeight(a, affinity)).slice(0, 48);
+      available = await filterBySeasonOrder(ranked);
+      if (token !== surpriseToken || activeModal !== "surprise") return;
+    }
     const withoutLast = available.filter((candidate) => candidate.key !== lastSurpriseKey);
     const chosen = pickWeightedSurprise(
       withoutLast.length ? withoutLast : available, affinity);
@@ -8315,7 +8711,8 @@ function updateDrawerActive() {
   const activeByView = {
     list: "list", stats: "stats", profile: "profile", settings: "settings",
     season: "season", genres: "genres", friends: "friends",
-    publicProfile: "friends", crossover: "crossover", hall: "hall",
+    publicProfile: "friends", crossover: "jogos", games: "jogos",
+    crossword: "jogos", hall: "hall",
     notifications: "notifications", calendar: "calendar",
   };
   if (currentView === "catalog") {
@@ -8417,8 +8814,8 @@ function setupDrawer() {
         if (!currentUser()) {
           openAuthModal("login", "Entre ou crie sua conta grátis para ver esta tela.");
         } else navigateTo({ name: route });
-      } else if (route === "crossover") {
-        navigateTo({ name: "crossover" });
+      } else if (route === "jogos") {
+        navigateTo({ name: "games" });
       } else if (route === "hall") {
         navigateTo({ name: "hall" });
       } else if (route === "auth") {
@@ -9390,12 +9787,16 @@ async function showSearchResults(query, { scroll = true, mediaTypeId = activeMed
   }
 }
 
-/* ---------- v29 item 127: histórico de busca ----------
+/* ---------- Histórico de busca (item 127; 3.3 item 140) ----------
    Buscas recentes guardadas SÓ neste aparelho
    (localStorage): tocar num chip repete a busca na aba
-   certa, e dá para limpar tudo. Nada vai para a conta. */
+   certa, e dá para limpar tudo. Nada vai para a conta.
+   3.3: só as 4 mais recentes (não é por prazo): busca nova
+   com o histórico cheio empurra a mais antiga para fora,
+   repetir uma busca traz ela para o começo sem duplicar, e
+   histórico antigo com mais de 4 é cortado ao carregar. */
 const SEARCH_HISTORY_KEY = "animstar.searchHistory.v1";
-const SEARCH_HISTORY_MAX = 8;
+const SEARCH_HISTORY_MAX = 4; // 3.3 item 140: só as 4 mais recentes
 // SEARCH_HISTORY_PURE_START
 function normalizeSearchHistory(rows) {
   const seen = new Set();
@@ -9580,6 +9981,21 @@ function parseRoute(hash) {
   if (head === "perfil") return { name: "profile" };
   if (head === "configuracoes") return { name: "settings" };
   if (head === "estatisticas") return { name: "stats" };
+  if (head === "jogos" && arg === "cruzadinha") {
+    const tema = query.get("tema");
+    return {
+      name: "crossword",
+      theme: ["anime", "serie", "filme"].includes(tema) ? tema : "anime",
+    };
+  }
+  if (head === "jogos") return { name: "games" };
+  if (head === "cruzadinha") {
+    const tema = query.get("tema");
+    return {
+      name: "crossword",
+      theme: ["anime", "serie", "filme"].includes(tema) ? tema : "anime",
+    };
+  }
   if (head === "crossover") {
     const de = Number(query.get("de"));
     const para = Number(query.get("para"));
@@ -9694,6 +10110,10 @@ function routeHash(route) {
       const qs = params.toString();
       return `#/crossover${qs ? `?${qs}` : ""}`;
     }
+    case "games":
+      return "#/jogos";
+    case "crossword":
+      return `#/jogos/cruzadinha?tema=${route.theme || "anime"}`;
     case "hall":
       return "#/calcada-da-fama";
     case "person":
@@ -9841,6 +10261,12 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
     case "stats":
       showStatsView({ scroll });
       break;
+    case "games":
+      showGamesView({ scroll });
+      break;
+    case "crossword":
+      showCrosswordView(route.theme || "anime", { scroll });
+      break;
     case "crossover":
       showCrossoverView(route, { scroll });
       break;
@@ -9905,7 +10331,8 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
     // jogar a pessoa de volta para a home sem explicação.
     console.error("ANIMSTAR: falha ao abrir a tela", route.name, error);
     const sectionId = { list: "minha-lista", profile: "perfil", settings: "configuracoes", stats: "estatisticas",
-      friends: "amigos", crossover: "crossover", hall: "calcada" }[route.name];
+      friends: "amigos", crossover: "crossover", hall: "calcada",
+      games: "jogos", crossword: "cruzadinha" }[route.name];
     if (sectionId) {
       hideAllViews();
       currentView = route.name;
@@ -12062,6 +12489,11 @@ async function showPublicProfileView(username, { scroll = true } = {}) {
   if (!stillHere()) return;
   card.appendChild(await buildMutualFriendsBox(profile));
   if (!stillHere()) return;
+  // 3.3 item 147: compatibilidade de gosto (só com lista
+  // visível para quem está olhando — privacidade igual à
+  // comparação de estatísticas).
+  const compatBox = await buildCompatibilityBox(profile, items || [], visible);
+  if (compatBox) card.appendChild(compatBox);
   card.appendChild(buildCompareBox(profile, items || [], visible));
   if (isAdmin() && profile.id !== currentUser()?.id) {
     card.appendChild(buildAdminModerationBox(profile));
@@ -12136,6 +12568,195 @@ function compareStatsRows(mine, theirs) {
     ["Episódios vistos", mine.reduce((a,i)=>a+episodesWatched(i),0), theirs.reduce((a,i)=>a+episodesWatched(i),0)],
     ["Nota média", avg(mine), avg(theirs)],
   ];
+}
+
+/* ============================================================
+   3.3 item 147 — Compatibilidade de gosto no perfil do
+   amigo: porcentagem de gosto parecido + títulos que os dois
+   amam, ao lado da comparação de estatísticas que já existe.
+   Conta só com o que já está visível para quem olha (a lista
+   da pessoa só chega aqui quando a privacidade dela permite)
+   e com a própria lista de quem olha. Lista privada, sem
+   login, próprio perfil ou pouco título em comum: a caixinha
+   simplesmente não aparece (sem número inventado).
+   ============================================================ */
+// COMPAT_PURE_START
+function tasteCompatibility(mine, theirs) {
+  const keyOf = (item) =>
+    `${item.media_type}:${item.source}:${item.external_id}`;
+  const myMap = new Map((mine || []).map((item) => [keyOf(item), item]));
+  const theirMap = new Map((theirs || []).map((item) => [keyOf(item), item]));
+  const common = [...theirMap.keys()].filter((key) => myMap.has(key));
+  const rated = (item) => {
+    const value = Number(item?.rating);
+    return Number.isFinite(value) && value >= 1 && value <= 10 ? value : null;
+  };
+  // 1) Notas nos títulos em comum: quanto mais perto, melhor.
+  let ratingScore = null;
+  const bothRated = common.filter((key) =>
+    rated(myMap.get(key)) !== null && rated(theirMap.get(key)) !== null);
+  if (bothRated.length >= 2) {
+    const closeness = bothRated.reduce((sum, key) =>
+      sum + (1 - Math.abs(rated(myMap.get(key))
+        - rated(theirMap.get(key))) / 9), 0) / bothRated.length;
+    ratingScore = closeness;
+  }
+  // 2) Gêneros que cada um mais assiste/ama (mesma afinidade
+  //    do "Me surpreenda"), comparados por semelhança.
+  const genreScore = (() => {
+    const normalize = (items) => (items || []).map((item) => ({
+      mediaType: item.media_type,
+      status: item.status,
+      rating: item.rating,
+      watched: item.watched ?? 0,
+      genres: item.genres || [],
+    }));
+    const a = genreAffinity(normalize(mine), "anime");
+    const b = genreAffinity(normalize(theirs), "anime");
+    if (!a.size || !b.size) return null;
+    let dot = 0; let normA = 0; let normB = 0;
+    new Set([...a.keys(), ...b.keys()]).forEach((genre) => {
+      const va = a.get(genre) || 0;
+      const vb = b.get(genre) || 0;
+      dot += va * vb; normA += va * va; normB += vb * vb;
+    });
+    if (!normA || !normB) return null;
+    return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  })();
+  // 3) Títulos em comum: quantos da lista menor os dois têm.
+  const smaller = Math.min(myMap.size, theirMap.size);
+  const overlapScore = smaller >= 3
+    ? Math.min(1, common.length / smaller) : null;
+  const parts = [
+    [ratingScore, 0.5], [genreScore, 0.3], [overlapScore, 0.2],
+  ].filter(([score]) => score !== null);
+  if (!parts.length) return null;
+  // Sem nenhum título em comum e sem gênero comparável, não
+  // há base honesta para número nenhum.
+  if (!common.length && genreScore === null) return null;
+  const totalWeight = parts.reduce((sum, [, w]) => sum + w, 0);
+  const score = parts.reduce((sum, [value, w]) => sum + value * w, 0)
+    / totalWeight;
+  const loved = common
+    .map((key) => ({ mine: myMap.get(key), theirs: theirMap.get(key) }))
+    .filter(({ mine: a, theirs: b }) =>
+      rated(a) !== null && rated(b) !== null
+      && Math.min(rated(a), rated(b)) >= 8)
+    .sort((x, y) => Math.min(rated(y.mine), rated(y.theirs))
+      - Math.min(rated(x.mine), rated(x.theirs)))
+    .slice(0, 3);
+  const lovedFallback = loved.length ? loved : common
+    .map((key) => ({ mine: myMap.get(key), theirs: theirMap.get(key) }))
+    .filter(({ mine: a, theirs: b }) =>
+      rated(a) !== null && rated(b) !== null
+      && Math.min(rated(a), rated(b)) >= 7)
+    .sort((x, y) => Math.min(rated(y.mine), rated(y.theirs))
+      - Math.min(rated(x.mine), rated(x.theirs)))
+    .slice(0, 3);
+  const sharedGenres = (() => {
+    const countGenres = (items) => {
+      const counts = new Map();
+      (items || []).forEach((item) => {
+        [...new Set(item.genres || [])].forEach((genre) =>
+          counts.set(genre, (counts.get(genre) || 0) + 1));
+      });
+      return counts;
+    };
+    const a = countGenres(mine);
+    const b = countGenres(theirs);
+    return [...a.keys()]
+      .filter((genre) => b.has(genre))
+      .sort((x, y) =>
+        Math.min(b.get(y), a.get(y)) - Math.min(b.get(x), a.get(x)))
+      .slice(0, 3);
+  })();
+  return {
+    percent: Math.max(1, Math.min(99, Math.round(score * 100))),
+    commonCount: common.length,
+    loved: lovedFallback,
+    sharedGenres,
+  };
+}
+// COMPAT_PURE_END
+async function buildCompatibilityBox(profile, theirItems, visible) {
+  if (!currentUser() || profile.id === currentUser().id || !visible) {
+    return null;
+  }
+  try {
+    if (!myItemsLoaded) await loadMyItems();
+  } catch { return null; }
+  const mine = normalizedItemsOf([...myItems.values()])
+    .map((entry) => ({ ...entry.item, genres: entry.genres,
+      watched: entry.watched }));
+  const theirs = normalizedItemsOf(theirItems || [])
+    .map((entry) => ({ ...entry.item, genres: entry.genres,
+      watched: entry.watched }));
+  const result = tasteCompatibility(mine, theirs);
+  if (!result) return null;
+  const box = document.createElement("div");
+  box.className = "profile-box";
+  box.id = "pp-compat";
+  const title = document.createElement("h3");
+  title.className = "profile-box__title";
+  title.textContent = "💞 Compatibilidade de gosto";
+  box.appendChild(title);
+  const wrap = document.createElement("div");
+  wrap.className = "compat";
+  const ring = document.createElement("div");
+  ring.className = "compat__ring";
+  ring.style.setProperty("--compat-pct", `${result.percent}%`);
+  ring.setAttribute("aria-label",
+    `${result.percent}% de gosto parecido com ${personDisplayName(profile)}`);
+  const ringText = document.createElement("i");
+  ringText.textContent = `${result.percent}%`;
+  ring.appendChild(ringText);
+  const body = document.createElement("div");
+  body.className = "compat__body";
+  const headline = document.createElement("p");
+  headline.className = "compat__title";
+  headline.textContent = result.percent >= 80
+    ? "Gosto quase gêmeo! ✨"
+    : result.percent >= 60 ? "Vocês combinam bastante! ✨"
+    : result.percent >= 40 ? "Um bom tanto em comum ✨"
+    : "Gostos bem diferentes — e tudo bem ✨";
+  const text = document.createElement("p");
+  text.className = "compat__text";
+  const bits = [];
+  if (result.commonCount) {
+    bits.push(`${result.commonCount} ${result.commonCount === 1
+      ? "título em comum" : "títulos em comum"}`);
+  }
+  if (result.sharedGenres.length) {
+    bits.push(`vocês dois curtem ${result.sharedGenres.join(", ")}`);
+  }
+  text.textContent = bits.length
+    ? `Você e ${personDisplayName(profile)}: ${bits.join(" · ")}.`
+    : `Comparando as listas de você e ${personDisplayName(profile)}.`;
+  body.append(headline, text);
+  if (result.loved.length) {
+    const label = document.createElement("p");
+    label.className = "compat__loved-label";
+    label.textContent = "⭐ Vocês dois amam";
+    const lovedRow = document.createElement("div");
+    lovedRow.className = "compat__loved";
+    result.loved.forEach(({ mine: item }) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "compat__loved-btn";
+      btn.textContent = item.title_snapshot;
+      btn.setAttribute("aria-label",
+        `Ver detalhes de ${item.title_snapshot}`);
+      btn.addEventListener("click", () => {
+        const mediaType = MEDIA_TYPES[item.media_type] || MEDIA_TYPES.anime;
+        openDetail(snapshotFromListItem(item), mediaType);
+      });
+      lovedRow.appendChild(btn);
+    });
+    body.append(label, lovedRow);
+  }
+  wrap.append(ring, body);
+  box.appendChild(wrap);
+  return box;
 }
 function buildCompareBox(profile, theirItems, visible) {
   const box = document.createElement("div");
@@ -12280,15 +12901,17 @@ const HELP_CONTENT = {
       ["Mais populares e selo de idade",
         "Tocando em “Mais populares” (ou nas seções de séries e filmes) você cai no catálogo completo já ordenado por popularidade. O selinho no canto de cada capa é a classificação indicativa da fonte — sem dado na fonte, sem selo inventado."],
       ["🕐 Buscas recentes e 📲 instalar o app",
-        "Suas últimas buscas ficam embaixo da caixa de busca, num toque para repetir — guardadas só neste aparelho, com botão para limpar. No celular, o cartão “ANIMSTAR na tela inicial” instala o aplicativo (no iPhone: Compartilhar → Adicionar à Tela de Início); o × esconde o convite por 30 dias."],
+        "Suas 4 buscas mais recentes ficam embaixo da caixa de busca, num toque para repetir — guardadas só neste aparelho, com botão para limpar. Busca nova empurra a mais antiga para fora, e repetir uma busca traz ela de volta para o começo. No celular, o cartão “ANIMSTAR na tela inicial” instala o aplicativo (no iPhone: Compartilhar → Adicionar à Tela de Início); o × esconde o convite por 30 dias."],
       ["🎲 Me surpreenda",
-        "O botão dourado abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. Visitante sorteia por popularidade e nota."],
+        "O botão dourado abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. O sorteio respeita a ordem das temporadas: 1ª temporada para quem ainda não assistiu, 2ª só depois de concluir a 1ª, e assim por diante — nunca pula temporada. Visitante sorteia por popularidade e nota, só começo de história."],
       ["🏆 Ranking ANIMSTAR",
         "Na página inicial fica o top 5 em tempo assistido — mas só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém aparece sem escolher. Se você ligou, embaixo do top 5 aparece a sua colocação, mesmo fora dos cinco primeiros. Toque numa pessoa para abrir o perfil dela."],
-      ["🎮 Crossover e ⭐ Calçada da Fama",
-        "No menu ☰ ficam o joguinho Crossover — feche a corrente de um ator até outro escolhendo títulos e atores do elenco, no menor caminho, no modo Diário (um par por dia) ou no Infinito (toda hora) — e a Calçada da Fama, com os recordistas de séries, filmes, animes e do Crossover (só quem ligou “Aparecer no ranking”)."],
+      ["🎮 Jogos e ⭐ Calçada da Fama",
+        "No menu ☰, a aba Jogos junta os joguinhos: o Crossover — feche a corrente de um ator até outro escolhendo títulos e atores do elenco, no menor caminho, no modo Diário (um par por dia) ou no Infinito (toda hora), valendo pontos — e as Palavras Cruzadas, uma grade nova todo dia para cada tema (Anime, Série e Filme), só pela diversão, sem pontos. Do lado fica a Calçada da Fama, com os recordistas de séries, filmes, animes e do Crossover (só quem ligou “Aparecer no ranking”)."],
+      ["▶️ Continuar assistindo",
+        "Logado, a página inicial mostra os títulos em Assistindo, onde você parou (ex.: Ep. 7 de 12) e um botão “+1 episódio” para marcar o próximo sem abrir a lista — salva de verdade, e no último episódio o título conclui. Filme em Assistindo ganha o botão “✓ Assisti”. Sem nada em Assistindo, a fileira some."],
       ["✨ Pra você e 📅 Calendário da semana",
-        "Logado, a home mostra “Pra você”: só temporadas de fato já lançadas dos gêneros que você mais assiste e avalia bem — mini-temporada, especial e temporada que ainda nem lançou ficam fora; se você terminou a 1ª temporada, a 2ª pode aparecer como continuação. Sem repetir o que já está na sua lista. No menu ☰, o Calendário da semana mostra, de segunda a domingo, os episódios novos dos títulos em Assistindo, Quero ver e Dropado — anime com dia/horário do MyAnimeList em horário de Brasília, série pela TMDB. Quem só volta depois fica em “Voltam depois”. Sem data na fonte, sem data inventada. A nota dos animes é a do MyAnimeList; a de séries e filmes, a da TMDB — a fonte aparece do lado da nota."],
+        "Logado, a home mostra “Pra você”: só temporadas de fato já lançadas dos gêneros que você mais assiste e avalia bem — mini-temporada, especial e temporada que ainda nem lançou ficam fora; se você terminou a 1ª temporada, a 2ª pode aparecer como continuação — e a 2ª nunca aparece ao lado da 1ª para quem ainda não assistiu a 1ª: continuação só depois de assistir a anterior. Sem repetir o que já está na sua lista. No menu ☰, o Calendário da semana mostra, de segunda a domingo, os episódios novos dos títulos em Assistindo, Quero ver e Dropado — anime com dia/horário do MyAnimeList em horário de Brasília, série pela TMDB. Quem só volta depois fica em “Voltam depois”. Sem data na fonte, sem data inventada. A nota dos animes é a do MyAnimeList; a de séries e filmes, a da TMDB — a fonte aparece do lado da nota."],
       ["🔔 Notificações",
         "O sininho no topo avisa dentro do app: novo seguidor, amizade formada, resposta e curtida nos seus comentários, desafio de Crossover, episódio novo de título da sua lista, indicação de amigo (você decide se coloca no Quero ver), subida de nível e medalha nova. Toque numa notificação para ir direto ao lugar."],
       ["🎲 Roleta do Quero ver",
@@ -12333,8 +12956,10 @@ const HELP_CONTENT = {
         "Na série, você marca a temporada e o episódio dentro dela (ex.: T2, episódio 5 de 13). O + atravessa para a próxima temporada sozinho quando a atual acaba."],
       ["Filmes: quero ver ou já assisti",
         "Filme não tem episódio: é “Quero ver” ou “Já assisti”, com sua nota. Marcou como assistido, o tempo do filme entra nas Estatísticas."],
+      ["🏷️ Minhas etiquetas",
+        "Em “+ mais informações” de cada título, você cria as etiquetas que quiser — texto livre, inventado por você, tipo “pra ver com a Bianca” ou “maratona de domingo” (até 10 por título). Elas aparecem no card e, no topo da lista, viram filtro: toque numa etiqueta para ver só os títulos dela. Etiqueta é assunto só seu: ninguém mais vê, nem se a sua lista for pública — nem amigo, nem o moderador."],
       ["Pastas e filtros",
-        "Assistindo, Quero ver, Já assisti e Dropado. Os botões no topo filtram por tipo (Tudo, Animes, Séries, Filmes) e por pasta; embaixo dá para filtrar também por nota mínima (ou sem nota) e por gênero. Ao concluir um título, o ANIMSTAR pergunta se você assistiu agora (conta no Hoje das Estatísticas) ou faz tempo (não conta hoje; dá para informar as datas)."],
+        "Assistindo, Quero ver, Já assisti e Dropado. Os botões no topo filtram por tipo (Tudo, Animes, Séries, Filmes) e por pasta; embaixo dá para filtrar também por nota mínima (ou sem nota), por gênero e pelas suas etiquetas. Ao concluir um título, o ANIMSTAR pergunta se você assistiu agora (conta no Hoje das Estatísticas) ou faz tempo (não conta hoje; dá para informar as datas)."],
       ["Datas de início e fim",
         "Em “+ mais informações” dá para informar quando você começou e terminou cada título. Isso ajuda as Estatísticas a colocarem o tempo nos períodos certos, principalmente quando você marca muitos episódios de uma vez."],
       ["🎲 Roleta do Quero ver",
@@ -12408,7 +13033,7 @@ const HELP_CONTENT = {
       ["🎭 Atores e atrizes",
         "Digite o nome de um ator ou atriz (ex.: Denzel Washington): enquanto escreve, uma prévia mostra nomes parecidos, e nos resultados aparece a seção “Atores e atrizes”. Toque numa pessoa para ver a página dela, com detalhes e os filmes e séries de que participou. Apertar Enter continua buscando o título na aba aberta."],
       ["Buscas recentes",
-        "Embaixo da caixa de busca ficam as suas buscas recentes, num toque para repetir na aba certa. Elas ficam guardadas só neste aparelho — toque em “Limpar” para apagar tudo."],
+        "Embaixo da caixa de busca ficam as suas 4 buscas mais recentes, num toque para repetir na aba certa. Busca nova empurra a mais antiga para fora; repetir uma busca traz ela para o começo, sem duplicar. Elas ficam guardadas só neste aparelho — toque em “Limpar” para apagar tudo. E os atores/atrizes da prévia e dos resultados aparecem de 3 em 3, rolando dentro da própria caixinha, para a página não esticar."],
       ["Filtro rápido",
         "Nos resultados, filtre por ano, nota mínima e “Só minha lista” sem buscar de novo. A nota do filtro é a da fonte do card."],
       ["Anime × animação ocidental",
@@ -12441,6 +13066,8 @@ const HELP_CONTENT = {
         "Cada pessoa escolhe quem vê a própria lista: pública, só amigos (padrão — quem se segue dos dois lados) ou só ela mesma. Nem o admin do site vê lista privada, e-mail ou notificações de ninguém."],
       ["Conquistas",
         "O nível sobe com o tempo assistido estimado. Das medalhas, você só vê as 3 que a pessoa escolheu exibir em destaque — todas as medalhas dela, só ela vê. Lista escondida continua escondida."],
+      ["💞 Compatibilidade de gosto",
+        "Logado e com a lista da pessoa visível para você, o perfil mostra a porcentagem de gosto parecido entre vocês — notas nos títulos em comum, gêneros que os dois curtem e quantos títulos vocês dividem — e os títulos que os dois amam (nota alta dos dois lados). Lista privada não entra na conta: sem visibilidade, sem porcentagem."],
     ],
   },
   season: {
@@ -12493,10 +13120,32 @@ const HELP_CONTENT = {
         "“Pedir dica” mostra um título que continua um caminho curto até a chegada. “Desfazer” volta um passo. “Desistir” revela um caminho possível — mas aí a partida não vale pontos e, no Diário, o dia fica registrado com 0."],
       ["🎭 Página do ator (só depois de terminar)",
         "Quando a partida termina, tocar na foto do ator de partida ou de chegada abre a página dele, com os filmes e séries de que participou. Durante o jogo as fotos não são clicáveis, para a filmografia não entregar a resposta. Dia do Diário já terminado mostra o selo “Concluído”; rejogar é treino, sem pontos novos."],
+      ["🛤️ Menores caminhos e compartilhar (só depois de vencer)",
+        "Venceu? O botão “Ver menores caminhos” revela até 3 caminhos mais curtos possíveis entre os dois atores, conferidos no elenco de verdade — toque num título do caminho para abrir a página dele aqui no ANIMSTAR, e voltar retorna ao jogo terminado. Durante o jogo esse botão não existe, e olhar os caminhos não muda ponto nenhum. “Compartilhar resultado” copia um textinho estilo Termo, sem spoiler (sem nome dos atores), para colar no WhatsApp."],
       ["Entre amigos",
         "“Desafiar um amigo” pode enviar o desafio pelo @: a pessoa recebe no sininho de notificações. Ou copie o link com o mesmo par (no Diário, o mesmo dia) e mande por fora — cada um joga no seu tempo."],
       ["Pontos acumulados e Calçada da Fama",
         "Logado, seus pontos acumulados ficam guardados na conta e podem entrar na Calçada da Fama, se você ligou “Aparecer no ranking” no perfil — inclusive o ranking “Crossover da semana”, com os pontos ganhos de segunda a domingo. Visitante guarda só neste aparelho. Os elencos vêm da TMDB: título sem elenco cadastrado lá não entra na corrente."],
+    ],
+  },
+  games: {
+    title: "Como funciona a aba Jogos",
+    items: [
+      ["Dois jogos, um de cada jeito",
+        "O Crossover é a corrente de atores: Diário (um par por dia) e Infinito (toda hora), valendo pontos que somam nos seus pontos acumulados e podem entrar na Calçada da Fama. As Palavras Cruzadas são uma grade nova todo dia para cada tema — Anime, Série e Filme, as três jogáveis no mesmo dia — só pela diversão: sem pontos e fora da Calçada."],
+      ["Resultado sem spoiler",
+        "Nos dois jogos, ao terminar dá para compartilhar o resultado num textinho estilo Termo, sem entregar resposta nenhuma, para colar no WhatsApp e chamar a galera."],
+    ],
+  },
+  crossword: {
+    title: "Como funcionam as Palavras Cruzadas",
+    items: [
+      ["Uma grade por tema, todo dia",
+        "Anime, Série e Filme têm grade própria, nova todo dia à meia-noite de Brasília — a mesma grade para todo mundo naquele dia, e dá para jogar as três. Só conteúdo conhecido da galera, dificuldade leve. Sem pontos e fora da Calçada da Fama: é só pela diversão."],
+      ["Letra escrita não muda",
+        "Toque numa casinha (ou numa dica) e digite. As palavras se cruzam: quando uma palavra passa por uma letra que você já escreveu, aquela letra fica — o cursor pula as casinhas preenchidas e o apagar, digitando, nunca apaga a letra do cruzamento. Para corrigir de propósito, toque na casinha e apague. Tocar de novo numa casinha de cruzamento troca entre horizontal e vertical."],
+      ["Conferir e progresso salvo",
+        "“Conferir” pinta de verde o que está certo e de vermelho o que é para repensar. Seu progresso fica salvo neste aparelho, por dia e tema: pode sair e voltar que a grade continua como você deixou. Completou? Compartilhe o resultado sem spoiler pelo botão — e amanhã tem grade nova."],
     ],
   },
   person: {
@@ -15040,6 +15689,1126 @@ function setupHall() {
     .addEventListener("click", () => goBackOrHome());
 }
 
+
+/* ============================================================
+   3.3 item 143 — Aba Jogos + Palavras Cruzadas diárias.
+   A antiga aba Crossover virou Jogos: a tela de escolha leva
+   ao Crossover de sempre (Diário/Infinito, pontos e Calçada
+   da Fama, sem mudar nada) ou às Palavras Cruzadas, uma
+   grade nova por dia para cada tema (Anime, Série, Filme —
+   as três jogáveis no mesmo dia). Cruzadinha NÃO vale pontos
+   nem entra na Calçada: é só pela diversão (decisão dele).
+   A grade do dia é a mesma para todo mundo (semente = data +
+   tema, gerada no aparelho, sem banco). O progresso fica
+   salvo neste aparelho, por dia e tema.
+   Regra que ele pediu testando a prévia: letra já escrita NÃO
+   muda quando a palavra que cruza passa por ela — o cursor
+   pula as casinhas preenchidas e o apagar, digitando, nunca
+   apaga a letra do cruzamento. Para corrigir de propósito:
+   tocar na casinha e apagar.
+   ============================================================ */
+
+/* Versão do banco/algoritmo. Entra na semente: se um dia o banco
+   mudar, trocar a versão muda as grades de propósito (fazer isso
+   só numa virada de versão do site, nunca no meio de um dia). */
+const CW_VERSION = "cw1";
+const CW_THEMES = { anime: "Anime", serie: "Série", filme: "Filme" };
+const CW_TARGET_WORDS = 6;      // palavras por grade (prévia tinha 5; 6 rende mais jogo)
+const CW_MAX_DIM = 9;           // teto absoluto da grade (celular)
+const CW_PREFERRED_DIM = 8;     // tenta caber em 8x8 antes de aceitar 9
+const CW_MAX_RESTARTS = 240;    // teto de tentativas (nunca trava a página)
+
+/* Banco curado: [resposta, dica]. Resposta: 3–8 letras, maiúsculas,
+   sem acento/espaço/hífen. Dica em PT-BR, direta e justa, só com
+   conteúdo que a galera jovem conhece (popular/recente ou clássico
+   que todo mundo viu). 72 entradas por tema. */
+const CW_BANKS = {
+  anime: [
+    // 3 letras
+    ["ASH", "Treinador de Pokémon da cidade de Pallet"],
+    ["GON", "Menino que vira caçador em Hunter x Hunter"],
+    ["YOR", "Assassina e mãe de mentira em Spy x Family"],
+    ["REM", "Empregada de cabelo azul em Re:Zero"],
+    ["MOB", "Psíquico tímido que trabalha com o Reigen"],
+    ["REI", "Piloto de cabelo azul em Evangelion"],
+    // 4 letras
+    ["EREN", "Ele vira titã em Attack on Titan"],
+    ["GOKU", "Saiyajin de Dragon Ball"],
+    ["ZORO", "Espadachim de três espadas dos Chapéus de Palha"],
+    ["NAMI", "Navegadora dos Chapéus de Palha"],
+    ["LEVI", "Capitão mais forte da Tropa de Exploração"],
+    ["DEKU", "Apelido do Midoriya, de My Hero Academia"],
+    ["YUJI", "Garoto que engoliu o dedo do Sukuna"],
+    ["GOJO", "Professor de olhos vendados de Jujutsu Kaisen"],
+    ["ANYA", "Menininha que lê mentes em Spy x Family"],
+    ["FERN", "Maga aprendiz da Frieren"],
+    ["HAKU", "Garoto-dragão de A Viagem de Chihiro"],
+    ["KIKI", "Bruxinha entregadora do Studio Ghibli"],
+    ["RYUK", "Shinigami viciado em maçã, de Death Note"],
+    ["ASTA", "Garoto sem magia de Black Clover"],
+    // 5 letras
+    ["LUFFY", "Capitão dos Chapéus de Palha"],
+    ["SANJI", "Cozinheiro dos Chapéus de Palha"],
+    ["GOHAN", "Filho mais velho do Goku"],
+    ["BULMA", "Inventora amiga do Goku desde criança"],
+    ["RUKIA", "Shinigami que dá poderes ao Ichigo"],
+    ["MUZAN", "Rei dos demônios em Demon Slayer"],
+    ["DENJI", "Garoto-motosserra de Chainsaw Man"],
+    ["POWER", "Demônia do sangue em Chainsaw Man"],
+    ["ARMIN", "Amigo estrategista do Eren"],
+    ["TENMA", "Médico protagonista de Monster"],
+    ["JOHAN", "Vilão loiro e assustador de Monster"],
+    ["PLUTO", "Robô detetive do anime do autor de Monster"],
+    ["GENOS", "Ciborgue discípulo do Saitama"],
+    ["NATSU", "Mago do fogo de Fairy Tail"],
+    ["ASUNA", "Espadachim de Sword Art Online"],
+    ["SENKU", "Cientista que acorda no mundo de pedra, em Dr. Stone"],
+    // 6 letras
+    ["NARUTO", "Ninja de Konoha que quer ser Hokage"],
+    ["SASUKE", "Rival de olhos vermelhos do Naruto"],
+    ["SAKURA", "Ninja médica do Time 7"],
+    ["ITACHI", "Irmão mais velho do Sasuke"],
+    ["VEGETA", "Príncipe dos saiyajins"],
+    ["KILLUA", "Amigo assassino de cabelo branco do Gon"],
+    ["JINWOO", "Caçador que sobe de nível em Solo Leveling"],
+    ["ICHIGO", "Protagonista de cabelo laranja de Bleach"],
+    ["BAKUGO", "Rival explosivo do Deku"],
+    ["NEZUKO", "Irmã demônia do Tanjiro"],
+    ["MAKIMA", "Chefe misteriosa do Denji"],
+    ["MIKASA", "Ela usa um cachecol vermelho em Attack on Titan"],
+    ["TOTORO", "Espírito grandão e fofo da floresta, do Ghibli"],
+    ["MEWTWO", "Pokémon lendário criado em laboratório"],
+    ["REIGEN", "Chefe trambiqueiro do Mob"],
+    ["SHINJI", "Garoto que pilota o Eva roxo"],
+    ["MAOMAO", "Provadora de venenos dos Diários de uma Apotecária"],
+    ["SUBARU", "Ele volta no tempo ao morrer, em Re:Zero"],
+    // 7 letras
+    ["MONSTER", "Anime sombrio do Dr. Tenma"],
+    ["KAKASHI", "Professor mascarado do Time 7"],
+    ["PICCOLO", "Namekuseijin verde de Dragon Ball"],
+    ["CHOPPER", "Reninha médica dos Chapéus de Palha"],
+    ["TANJIRO", "Caçador de demônios de brinco hanafuda"],
+    ["ZENITSU", "Caçador medroso que luta dormindo"],
+    ["INOSUKE", "Caçador com cabeça de javali"],
+    ["POCHITA", "Cachorrinho-motosserra do Denji"],
+    ["FRIEREN", "Maga elfa que vive por mil anos"],
+    ["PIKACHU", "Pokémon amarelo de bochechas vermelhas"],
+    ["SAITAMA", "Herói careca que vence com um soco só"],
+    ["CHIHIRO", "Menina que trabalha na casa de banhos dos espíritos"],
+    // 8 letras
+    ["TODOROKI", "Herói metade gelo, metade fogo"],
+    ["ALPHONSE", "Irmão de armadura em Fullmetal Alchemist"],
+    ["YORUICHI", "Shinigami rapidíssima de Bleach"],
+    ["INUYASHA", "Meio-demônio de orelhas de cachorro"],
+    ["DANDADAN", "Anime da Momo e do Okarun contra aliens e espíritos"],
+    ["SAKAMOTO", "Ex-assassino lendário que virou dono de lojinha"],
+  ],
+  serie: [
+    // 3 letras
+    ["MAX", "Garota skatista de Stranger Things"],
+    ["GUS", "Dono do Los Pollos Hermanos"],
+    ["TED", "Conta pros filhos como conheceu a mãe deles"],
+    ["PAM", "Recepcionista de The Office"],
+    ["RUE", "Protagonista de Euphoria"],
+    ["JOE", "Livreiro stalker da série Você"],
+    // 4 letras
+    ["ARYA", "Stark de Game of Thrones que tem uma lista"],
+    ["JOEL", "Ele atravessa o país com a Ellie, em The Last of Us"],
+    ["ELLIE", "Garota imune de The Last of Us"],
+    ["SAUL", "Advogado trambiqueiro de Breaking Bad"],
+    ["CIRI", "Princesa de cabelo branco de The Witcher"],
+    ["LOKI", "Deus da trapaça da Marvel"],
+    ["ROSS", "Paleontólogo de Friends"],
+    ["JAKE", "Detetive engraçadão de Brooklyn Nine-Nine"],
+    ["OTIS", "Protagonista de Sex Education"],
+    ["IVAR", "Filho sem ossos do Ragnar, em Vikings"],
+    ["RICK", "Xerife de The Walking Dead"],
+    ["DEAN", "Caçador de monstros de Supernatural"],
+    ["JINX", "Garota de cabelo azul de Arcane"],
+    ["ENID", "Amiga lobisomem da Wandinha"],
+    // 5 letras
+    ["STEVE", "O de Stranger Things, com o taco de pregos"],
+    ["VECNA", "Vilão do Mundo Invertido"],
+    ["SANSA", "Stark que vira rainha do Norte"],
+    ["JESSE", "Parceiro do Walter em Breaking Bad"],
+    ["ROBIN", "Amiga do Steve em Stranger Things"],
+    ["EDDIE", "Metaleiro do Clube Hellfire"],
+    ["EMILY", "Ela se muda pra Paris a trabalho"],
+    ["SIMON", "Duque de Bridgerton"],
+    ["MAEVE", "Garota esperta de Sex Education"],
+    ["JULES", "Amiga da Rue em Euphoria"],
+    ["SARAH", "Garota rica de Outer Banks"],
+    ["DARYL", "Caçador de besta de The Walking Dead"],
+    ["NEGAN", "Vilão do taco enrolado em arame farpado"],
+    ["GIHUN", "Jogador 456 de Round 6 (sem hífen)"],
+    ["TERRY", "Sargento fortão e paizão de Brooklyn Nine-Nine"],
+    ["WANDA", "Feiticeira Escarlate da Marvel"],
+    // 6 letras
+    ["ELEVEN", "Garota de poderes de Stranger Things"],
+    ["WALTER", "O professor de Breaking Bad"],
+    ["TYRION", "Lannister baixinho e espertíssimo"],
+    ["GERALT", "Bruxo caçador de monstros de The Witcher"],
+    ["SYLVIE", "Variante do Loki"],
+    ["KAMALA", "Ms. Marvel, fã da Capitã Marvel"],
+    ["SHELBY", "Sobrenome da família de Peaky Blinders"],
+    ["RACHEL", "Ela trabalha com moda em Friends"],
+    ["MONICA", "Chef perfeccionista de Friends"],
+    ["BARNEY", "Ele ama ternos em How I Met Your Mother"],
+    ["DWIGHT", "Vendedor de papel esquisitão de The Office"],
+    ["JONAS", "Garoto que viaja no tempo em Dark"],
+    ["DEXTER", "Analista forense com um segredo sombrio"],
+    ["TOQUIO", "Narradora de La Casa de Papel"],
+    ["BERLIM", "Irmão do Professor em La Casa de Papel"],
+    ["MIGUEL", "Lutador de Cobra Kai"],
+    ["SYDNEY", "Chef parceira do Carmy em O Urso"],
+    ["AHSOKA", "Ex-padawan do Anakin, de Star Wars"],
+    // 7 letras
+    ["ALICENT", "Rainha verde de A Casa do Dragão"],
+    ["JASKIER", "Bardo que canta sobre o Geralt"],
+    ["BUTCHER", "Caçador de supers de The Boys"],
+    ["NAIROBI", "Assaltante que cuida da casa da moeda"],
+    ["MICHAEL", "Chefe sem noção de The Office"],
+    ["GABRIEL", "Chef vizinho da Emily em Paris"],
+    ["CAMILLE", "Amiga francesa da Emily"],
+    ["ANTHONY", "Irmão mais velho dos Bridgerton"],
+    ["CASTIEL", "Anjo de sobretudo em Supernatural"],
+    ["CAITLYN", "Policial de Piltover em Arcane"],
+    ["ALLISON", "Ela rumorou todo mundo em The Umbrella Academy"],
+    ["JUGHEAD", "Garoto de gorro de Riverdale"],
+    // 8 letras
+    ["WANDINHA", "Garota sombria da Família Addams"],
+    ["MAOZINHA", "Mão amiga da Wandinha"],
+    ["DAENERYS", "Mãe dos dragões de Game of Thrones"],
+    ["RHAENYRA", "Princesa herdeira de A Casa do Dragão"],
+    ["YENNEFER", "Feiticeira de olhos violeta de The Witcher"],
+    ["SHERLOCK", "Detetive consultor de Londres"],
+  ],
+  filme: [
+    // 3 letras
+    ["GRU", "Vilão que adota três menininhas"],
+    ["KEN", "Namorado da Barbie"],
+    ["NEO", "O Escolhido de Matrix"],
+    ["HAN", "Piloto da Millennium Falcon"],
+    ["REY", "Catadora que vira Jedi"],
+    ["BOO", "Menininha de Monstros S.A."],
+    // 4 letras
+    ["ELSA", "Rainha do gelo de Frozen"],
+    ["ANNA", "Irmã da Elsa em Frozen"],
+    ["OLAF", "Boneco de neve que ama abraços quentinhos"],
+    ["NALA", "Leoa amiga do Simba"],
+    ["BELA", "Ela lê livros e ama a Fera"],
+    ["BUZZ", "Patrulheiro espacial de Toy Story"],
+    ["NEMO", "Peixinho-palhaço perdido no oceano"],
+    ["DORY", "Peixe azul sem memória de curto prazo"],
+    ["MEDO", "Emoção roxinha de Divertida Mente"],
+    ["THOR", "Deus do trovão da Marvel"],
+    ["HULK", "Gigante verde dos Vingadores"],
+    ["TONY", "Nome do Homem de Ferro"],
+    ["LUKE", "Jedi filho do Darth Vader"],
+    ["LEIA", "Princesa rebelde de Star Wars"],
+    // 5 letras
+    ["MOANA", "Navegadora do oceano da Disney"],
+    ["SIMBA", "Filhote de leão que vira rei"],
+    ["ARIEL", "Sereia que quer pernas"],
+    ["MULAN", "Ela se disfarça de soldado pra salvar o pai"],
+    ["WOODY", "Cowboy de brinquedo de Toy Story"],
+    ["SULLY", "Monstro azul e peludo de Monstros S.A."],
+    ["SONIC", "Ouriço azul rapidíssimo"],
+    ["MARIO", "Encanador de boné vermelho"],
+    ["LUIGI", "Irmão medroso do Mario"],
+    ["BRUNO", "Não falamos dele em Encanto"],
+    ["PETER", "Nome do Homem-Aranha"],
+    ["MILES", "Homem-Aranha do Aranhaverso"],
+    ["HARRY", "Bruxo de cicatriz na testa"],
+    ["DOBBY", "Elfo doméstico livre"],
+    ["VADER", "Vilão de capacete preto de Star Wars"],
+    ["SHREK", "Ogro verde que mora no pântano"],
+    // 6 letras
+    ["MUFASA", "Pai do Simba"],
+    ["URSULA", "Bruxa do mar de A Pequena Sereia"],
+    ["MERIDA", "Princesa arqueira de Valente"],
+    ["HECTOR", "Músico esqueleto de Viva: A Vida é uma Festa"],
+    ["MARLIN", "Pai do Nemo"],
+    ["SOLUCO", "Garoto viking que faz amizade com um dragão"],
+    ["MINIONS", "Ajudantes amarelos do Gru"],
+    ["BOWSER", "Rei Koopa que sequestra a princesa"],
+    ["ARANHA", "Homem-___ , o herói de Nova York"],
+    ["ROCKET", "Guaxinim falante dos Guardiões da Galáxia"],
+    ["NEBULA", "Irmã robótica da Gamora"],
+    ["MAGNETO", "Mutante que controla metal"],
+    ["BATMAN", "Cavaleiro das Trevas de Gotham"],
+    ["CORINGA", "Palhaço vilão de Gotham"],
+    ["AQUAMAN", "Rei de Atlântida"],
+    ["HAGRID", "Guarda-caça grandão de Hogwarts"],
+    ["ANAKIN", "Jedi que vira o Darth Vader"],
+    ["BARBIE", "Boneca loira que vai pro mundo real"],
+    // 7 letras
+    ["ALADDIN", "Ele achou a lâmpada mágica"],
+    ["JASMINE", "Princesa de Agrabah"],
+    ["MIRABEL", "Garota sem dom da família Madrigal"],
+    ["ALEGRIA", "Emoção amarelinha de Divertida Mente"],
+    ["NOJINHO", "Emoção verde de Divertida Mente"],
+    ["MCQUEEN", "Relâmpago ___ , o carro de corrida"],
+    ["TIGRESA", "Mestre de kung fu do Vale da Paz"],
+    ["PANTERA", "___ Negra, rei de Wakanda"],
+    ["KATNISS", "Garota em chamas de Jogos Vorazes"],
+    ["GANDALF", "Mago cinzento de O Senhor dos Anéis"],
+    ["NATASHA", "Viúva Negra dos Vingadores"],
+    ["SPARROW", "Capitão Jack ___ , de Piratas do Caribe"],
+    // 8 letras
+    ["RAPUNZEL", "Princesa de cabelo gigante e mágico"],
+    ["TRISTEZA", "Emoção azul de Divertida Mente"],
+    ["BANGUELA", "Dragão preto de Como Treinar o Seu Dragão"],
+    ["DEADPOOL", "Mercenário tagarela de roupa vermelha"],
+    ["SUPERMAN", "Herói de capa vermelha de Krypton"],
+    ["HERMIONE", "Bruxa mais esperta de Hogwarts"],
+  ],
+};
+
+/* Grades de emergência (as da prévia aprovada). Só entram se o
+   gerador falhar em todas as tentativas — na validação de
+   10 anos x 3 temas isso nunca aconteceu. Garantem que a tela
+   nunca fica vazia nem travada. */
+const CW_FALLBACK = {
+  anime: [
+    ["MONSTER", "Anime sombrio do Dr. Tenma", 1, 0, "h"],
+    ["LUFFY", "Capitão dos Chapéus de Palha", 4, 1, "h"],
+    ["GOKU", "Saiyajin de Dragon Ball", 6, 1, "h"],
+    ["EREN", "Ele vira titã em Attack on Titan", 0, 6, "v"],
+    ["NARUTO", "Ninja de Konoha que quer ser Hokage", 1, 2, "v"],
+  ],
+  serie: [
+    ["HOWIMET", "“How I Met Your Mother”, sem espaços", 1, 0, "h"],
+    ["STEVE", "O de Stranger Things, com o taco de pregos", 4, 1, "h"],
+    ["ARYA", "Stark de Game of Thrones que tem uma lista", 6, 1, "h"],
+    ["OTIS", "Protagonista de Sex Education", 0, 6, "v"],
+    ["WALTER", "O professor de Breaking Bad", 1, 2, "v"],
+  ],
+  filme: [
+    ["ALADDIN", "Ele achou a lâmpada mágica", 1, 0, "h"],
+    ["MOANA", "Navegadora do oceano da Disney", 4, 1, "h"],
+    ["MAUI", "Semideus amigo da Moana", 6, 1, "h"],
+    ["ANNA", "Irmã da Elsa em Frozen", 0, 6, "v"],
+    ["AURORA", "A Bela Adormecida", 1, 2, "v"],
+  ],
+};
+
+/* ---------- data do dia (Brasília, igual ao Crossover) ---------- */
+function cwTodayKey(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(now);
+  const get = (type) => parts.find((part) => part.type === type)?.value;
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+/* Dias desde 2026-01-01 (pode ser negativo; só serve pra girar a âncora). */
+function cwDayNumber(dateKey) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey || "");
+  if (!m) return 0;
+  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  return Math.round((ms - Date.UTC(2026, 0, 1)) / 86400000);
+}
+
+/* ---------- aleatório determinístico (semente = data + tema) ---------- */
+function cwHashSeed(str) {
+  let h = 2166136261 >>> 0; // FNV-1a
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function cwRng(seed) {
+  let a = seed >>> 0; // mulberry32
+  return function () {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+/* Letras que quase nunca cruzam (raras nos nomes) + letra dobrada. */
+function cwRareLetters(word) {
+  let n = 0;
+  for (let i = 0; i < word.length; i++) {
+    if ("FJKWXYZQ".includes(word[i])) n++;
+    if (i && word[i] === word[i - 1]) n++;
+  }
+  return n;
+}
+
+/* ---------- montador de grade ----------
+   Coloca uma palavra-âncora na horizontal e vai encaixando as
+   outras cruzando pelo menos uma letra já colocada. Uma palavra
+   nova NUNCA encosta de lado em outra (só cruza): é isso que
+   impede palavra "colada" — todo trecho de 2+ casinhas é uma
+   palavra da lista. Se uma tentativa não fecha 6 palavras,
+   embaralha de novo (a sequência do rng é determinística). */
+function cwTryBuild(bank, anchorIdx, rng, maxDim) {
+  const placed = []; // {word, clue, row, col, dir}
+  const cells = new Map(); // "r,c" -> {letter, dirs:Set}
+  const key = (r, c) => r + "," + c;
+  let minR = 0, maxR = 0, minC = 0, maxC = 0;
+
+  function put(entry, row, col, dir) {
+    const [word, clue] = entry;
+    placed.push({ word, clue, row, col, dir });
+    for (let i = 0; i < word.length; i++) {
+      const r = row + (dir === "v" ? i : 0);
+      const c = col + (dir === "h" ? i : 0);
+      const k = key(r, c);
+      if (!cells.has(k)) cells.set(k, { letter: word[i], dirs: new Set() });
+      cells.get(k).dirs.add(dir);
+      if (r < minR) minR = r; if (r > maxR) maxR = r;
+      if (c < minC) minC = c; if (c > maxC) maxC = c;
+    }
+  }
+
+  /* Uma posição serve? Cruza >=1 letra igual, não sobrepõe palavra
+     do mesmo sentido, pontas livres e nenhum encosto de lado. */
+  function check(word, row, col, dir) {
+    const dr = dir === "v" ? 1 : 0, dc = dir === "h" ? 1 : 0;
+    if (cells.has(key(row - dr, col - dc))) return -1; // ponta encostada
+    const endR = row + dr * word.length, endC = col + dc * word.length;
+    if (cells.has(key(endR, endC))) return -1;
+    let crosses = 0;
+    for (let i = 0; i < word.length; i++) {
+      const r = row + dr * i, c = col + dc * i;
+      const cell = cells.get(key(r, c));
+      if (cell) {
+        if (cell.letter !== word[i]) return -1;      // letra não bate
+        if (cell.dirs.has(dir)) return -1;           // sobreposição no mesmo sentido
+        crosses++;
+      } else {
+        // casinha nova: os vizinhos perpendiculares têm que estar vazios,
+        // senão nasce um trecho colado que não é palavra da lista
+        if (cells.has(key(r + dc, c + dr)) || cells.has(key(r - dc, c - dr))) return -1;
+      }
+    }
+    if (!crosses) return -1;
+    const nMinR = Math.min(minR, row), nMaxR = Math.max(maxR, row + dr * (word.length - 1));
+    const nMinC = Math.min(minC, col), nMaxC = Math.max(maxC, col + dc * (word.length - 1));
+    if (nMaxR - nMinR + 1 > maxDim || nMaxC - nMinC + 1 > maxDim) return -1;
+    // nota: cruzar 2+ vale muito; grade compacta e cruzamento no meio valem um pouco
+    const area = (nMaxR - nMinR + 1) * (nMaxC - nMinC + 1);
+    return crosses * 100 - area + rng() * 18;
+  }
+
+  function placementsFor(word) {
+    const out = [];
+    for (const [k, cell] of cells) {
+      if (cell.dirs.size > 1) continue; // já é cruzamento: não cruza de novo
+      const dir = cell.dirs.has("h") ? "v" : "h";
+      const [r, c] = k.split(",").map(Number);
+      for (let i = 0; i < word.length; i++) {
+        if (word[i] !== cell.letter) continue;
+        const row = dir === "v" ? r - i : r;
+        const col = dir === "h" ? c - i : c;
+        const score = check(word, row, col, dir);
+        if (score >= 0) out.push({ row, col, dir, score: score + (i > 0 && i < word.length - 1 ? 4 : 0) });
+      }
+    }
+    return out;
+  }
+
+  put(bank[anchorIdx], 0, 0, "h");
+  /* Ordem de tentativa ponderada: palavra curta e de letras comuns
+     encaixa fácil, então sem peso ela apareceria ~3x mais que uma
+     longa ou com letra rara (LUFFY, BUZZ, TOQUIO). O peso abaixo
+     achata a frequência ao longo do ano (medido na validação). */
+  const rest = bank
+    .filter((_, i) => i !== anchorIdx)
+    .map((entry) => ({
+      entry,
+      key: -Math.log(1 - rng()) /
+        (Math.pow(entry[0].length / 5, 1.4) * (1 + 0.3 * cwRareLetters(entry[0]))),
+    }))
+    .sort((a, b) => a.key - b.key)
+    .map(({ entry }) => entry);
+  const used = new Set([bank[anchorIdx][0]]);
+  let progress = true;
+  while (placed.length < CW_TARGET_WORDS && progress) {
+    progress = false;
+    for (const entry of rest) {
+      if (placed.length >= CW_TARGET_WORDS) break;
+      if (used.has(entry[0])) continue;
+      const options = placementsFor(entry[0]);
+      if (!options.length) continue;
+      options.sort((a, b) => b.score - a.score);
+      const pick = options[0];
+      put(entry, pick.row, pick.col, pick.dir);
+      used.add(entry[0]);
+      progress = true;
+    }
+  }
+  if (placed.length < CW_TARGET_WORDS) return null;
+
+  // normaliza pra origem (0,0) e numera as dicas como na prévia
+  const words = placed.map((w) => ({ ...w, row: w.row - minR, col: w.col - minC }));
+  return cwFinish(words, maxR - minR + 1, maxC - minC + 1);
+}
+
+function cwFinish(words, rows, cols) {
+  const starts = [...new Set(words.map((w) => w.row + "," + w.col))]
+    .sort((a, b) => {
+      const [r1, c1] = a.split(",").map(Number);
+      const [r2, c2] = b.split(",").map(Number);
+      return r1 - r2 || c1 - c2;
+    });
+  const numOf = {};
+  starts.forEach((k, i) => { numOf[k] = i + 1; });
+  words.forEach((w) => { w.num = numOf[w.row + "," + w.col]; });
+  const grid = Array.from({ length: rows }, () => Array(cols).fill("."));
+  for (const w of words) {
+    for (let i = 0; i < w.word.length; i++) {
+      grid[w.row + (w.dir === "v" ? i : 0)][w.col + (w.dir === "h" ? i : 0)] = w.word[i];
+    }
+  }
+  return { rows, cols, words, grid: grid.map((r) => r.join("")) };
+}
+
+/* Grade do dia: âncora gira pelo banco inteiro antes de repetir
+   (passo 29, coprimo com 72), o resto vem da semente data+tema. */
+function cwGenerate(dateKey, theme) {
+  const bank = CW_BANKS[theme];
+  if (!bank) throw new Error("tema desconhecido: " + theme);
+  const offsets = { anime: 0, serie: 23, filme: 47 };
+  const day = cwDayNumber(dateKey);
+  const anchorIdx = (((offsets[theme] + day * 29) % bank.length) + bank.length) % bank.length;
+  const rng = cwRng(cwHashSeed(`${CW_VERSION}|animstar-cruzadinha|${dateKey}|${theme}`));
+
+  let puzzle = null;
+  for (let attempt = 0; attempt < CW_MAX_RESTARTS && !puzzle; attempt++) {
+    // primeiro tenta caber em 8x8; depois aceita até 9x9
+    const maxDim = attempt < 160 ? CW_PREFERRED_DIM : CW_MAX_DIM;
+    puzzle = cwTryBuild(bank, anchorIdx, rng, maxDim);
+  }
+  if (!puzzle || !cwAudit(puzzle).ok) {
+    const fb = CW_FALLBACK[theme].map(([word, clue, row, col, dir]) => ({ word, clue, row, col, dir }));
+    puzzle = cwFinish(fb, 7, 7);
+    puzzle.fallback = true;
+  }
+  puzzle.date = dateKey;
+  puzzle.theme = theme;
+  puzzle.label = CW_THEMES[theme];
+  return puzzle;
+}
+
+/* ---------- auditoria (usada na validação e como trava final) ---------- */
+function cwAudit(puzzle) {
+  const errors = [];
+  const { rows, cols, words } = puzzle;
+  if (rows > CW_MAX_DIM || cols > CW_MAX_DIM) errors.push(`grade ${rows}x${cols} maior que ${CW_MAX_DIM}`);
+  const cells = new Map();
+  const seen = new Set();
+  for (const w of words) {
+    if (seen.has(w.word)) errors.push("palavra repetida: " + w.word);
+    seen.add(w.word);
+    if (!/^[A-Z]{3,8}$/.test(w.word) && !puzzle.fallback) errors.push("resposta fora do padrão: " + w.word);
+    for (let i = 0; i < w.word.length; i++) {
+      const r = w.row + (w.dir === "v" ? i : 0);
+      const c = w.col + (w.dir === "h" ? i : 0);
+      if (r < 0 || c < 0 || r >= rows || c >= cols) { errors.push(w.word + " fora da grade"); continue; }
+      const k = r + "," + c;
+      if (cells.has(k) && cells.get(k).letter !== w.word[i]) errors.push("cruzamento não bate em " + k);
+      if (!cells.has(k)) cells.set(k, { letter: w.word[i], words: [] });
+      cells.get(k).words.push(w);
+    }
+  }
+  // todo trecho maximal de 2+ casinhas tem que ser uma palavra da lista
+  const slotSet = new Set(words.map((w) => `${w.dir}:${w.row},${w.col}:${w.word}`));
+  const runSet = new Set();
+  for (let r = 0; r < rows; r++) {
+    let c = 0;
+    while (c < cols) {
+      if (!cells.has(r + "," + c)) { c++; continue; }
+      let end = c, text = "";
+      while (end < cols && cells.has(r + "," + end)) { text += cells.get(r + "," + end).letter; end++; }
+      if (text.length >= 2) runSet.add(`h:${r},${c}:${text}`);
+      c = end;
+    }
+  }
+  for (let c = 0; c < cols; c++) {
+    let r = 0;
+    while (r < rows) {
+      if (!cells.has(r + "," + c)) { r++; continue; }
+      let end = r, text = "";
+      while (end < rows && cells.has(end + "," + c)) { text += cells.get(end + "," + c).letter; end++; }
+      if (text.length >= 2) runSet.add(`v:${r},${c}:${text}`);
+      r = end;
+    }
+  }
+  for (const run of runSet) if (!slotSet.has(run)) errors.push("trecho colado sem dica: " + run);
+  for (const slot of slotSet) if (!runSet.has(slot)) errors.push("palavra não aparece como trecho: " + slot);
+  // rede conectada: toda palavra cruza pelo menos uma outra
+  const adj = new Map(words.map((w) => [w, new Set()]));
+  for (const cell of cells.values()) {
+    for (const a of cell.words) for (const b of cell.words) if (a !== b) adj.get(a).add(b);
+  }
+  const visited = new Set();
+  const stack = words.length ? [words[0]] : [];
+  while (stack.length) {
+    const w = stack.pop();
+    if (visited.has(w)) continue;
+    visited.add(w);
+    for (const n of adj.get(w)) stack.push(n);
+  }
+  if (visited.size !== words.length) errors.push("grade desconectada");
+  for (const w of words) if (words.length > 1 && adj.get(w).size === 0) errors.push(w.word + " não cruza ninguém");
+  return { ok: errors.length === 0, errors };
+}
+
+/* Texto de compartilhar, sem spoiler (mesmo estilo da prévia). */
+function cwShareText(puzzle, done) {
+  const [, m, d] = (puzzle.date || "").split("-");
+  const when = d && m ? ` (${d}/${m})` : "";
+  return `✦ ANIMSTAR — Palavras Cruzadas de ${puzzle.label}${when}\n` +
+    (done ? "✅ Completei a grade de hoje! 🟩🟩🟩" : "🧩 Tô jogando a grade de hoje!") +
+    `\nSem spoiler 😄 Jogue também no ANIMSTAR`;
+}
+
+
+const CW_PROGRESS_KEY = "animstar.cruzadinha.v1";
+function cwLoadProgress() {
+  try {
+    return JSON.parse(localStorage.getItem(CW_PROGRESS_KEY) || "{}") || {};
+  } catch { return {}; }
+}
+function cwSaveProgressEntry(dateKey, theme, entry) {
+  try {
+    const all = cwLoadProgress();
+    all[`${dateKey}|${theme}`] = entry;
+    // Guarda só os últimos 14 dias para não crescer sem fim.
+    const cutoff = new Date(`${dateKey}T12:00:00`);
+    cutoff.setDate(cutoff.getDate() - 14);
+    Object.keys(all).forEach((key) => {
+      const day = key.split("|")[0];
+      if (new Date(`${day}T12:00:00`) < cutoff) delete all[key];
+    });
+    localStorage.setItem(CW_PROGRESS_KEY, JSON.stringify(all));
+  } catch { /* sem espaço no aparelho: joga sem salvar */ }
+}
+function cwProgressFor(dateKey, theme) {
+  return cwLoadProgress()[`${dateKey}|${theme}`] || null;
+}
+function cwFormatDate(dateKey) {
+  const [year, month, day] = String(dateKey).split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day, 12));
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    weekday: "long", day: "numeric", month: "long",
+  }).format(date);
+}
+
+function showGamesView({ scroll = true } = {}) {
+  hideAllViews();
+  currentView = "games";
+  detailState = null;
+  const section = document.getElementById("jogos");
+  section.hidden = false;
+  updateHelpButton();
+  updateDrawerActive();
+  // Estado do dia em cada cartão (sem spoiler nenhum).
+  const today = cwTodayKey();
+  const cwStatus = document.getElementById("jogos-cruzadinha-status");
+  const doneThemes = ["anime", "serie", "filme"]
+    .filter((theme) => cwProgressFor(today, theme)?.done).length;
+  cwStatus.textContent = doneThemes === 3
+    ? "✅ As 3 grades de hoje completas. Mandou bem!"
+    : doneThemes
+      ? `🧩 ${doneThemes} de 3 grades de hoje completas`
+      : "🧩 Grades de hoje esperando você";
+  const crossoverStatus = document.getElementById("jogos-crossover-status");
+  crossoverStatus.textContent = "🎬 Par novo todo dia + modo infinito";
+  const dailyState = crossoverStates.daily;
+  if (dailyState?.dateKey === today && dailyState.finished) {
+    crossoverStatus.textContent = dailyState.won
+      ? "✅ Par de hoje fechado. Mandou bem!"
+      : "Par de hoje encerrado — amanhã tem outro";
+  }
+  if (scroll) section.scrollIntoView({ behavior: "smooth" });
+}
+
+let crosswordState = null;
+function showCrosswordView(theme = "anime", { scroll = true } = {}) {
+  hideAllViews();
+  currentView = "crossword";
+  detailState = null;
+  const section = document.getElementById("cruzadinha");
+  section.hidden = false;
+  updateHelpButton();
+  updateDrawerActive();
+  renderCrossword(theme);
+  if (scroll) section.scrollIntoView({ behavior: "smooth" });
+}
+
+function renderCrossword(theme) {
+  const today = cwTodayKey();
+  const puzzle = cwGenerate(today, theme);
+  const saved = cwProgressFor(today, theme);
+  document.getElementById("cruzadinha-data").textContent =
+    `grade de ${puzzle.label} · ${cwFormatDate(today)}`;
+  const content = document.getElementById("cruzadinha-conteudo");
+  content.replaceChildren();
+
+  // Como jogar: explicação na tela, como ele pediu.
+  const howto = document.createElement("div");
+  howto.className = "cw-howto";
+  howto.innerHTML = "<b>Como jogar:</b> toque numa casinha (ou numa "
+    + "dica) e digite a palavra. As palavras se cruzam: a letra que "
+    + "você já escreveu <b>não muda</b> quando outra palavra passa "
+    + "por ela. Para corrigir uma letra, toque na casinha e apague. "
+    + "Quando preencher tudo, aperte <b>Conferir</b>. "
+    + "Tem grade nova todo dia nos 3 temas — e é só pela diversão, "
+    + "sem pontos. ✨";
+  content.appendChild(howto);
+
+  const themes = document.createElement("div");
+  themes.className = "cw-themes";
+  themes.setAttribute("role", "group");
+  themes.setAttribute("aria-label", "Tema da cruzadinha");
+  [["anime", "🎌 Anime"], ["serie", "📺 Série"], ["filme", "🎬 Filme"]]
+    .forEach(([value, label]) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cw-theme-btn";
+      btn.setAttribute("aria-pressed", value === theme ? "true" : "false");
+      btn.textContent = label;
+      if (cwProgressFor(today, value)?.done) {
+        const done = document.createElement("span");
+        done.className = "cw-done";
+        done.textContent = " ✓";
+        btn.appendChild(done);
+      }
+      btn.addEventListener("click", () => {
+        if (value !== theme) {
+          navigateTo({ name: "crossword", theme: value });
+        }
+      });
+      themes.appendChild(btn);
+    });
+  content.appendChild(themes);
+
+  // Estado do jogo: letras, quem escreveu cada casinha
+  // (filledBy: a palavra dona da letra — é o que protege o
+  // cruzamento) e a palavra selecionada.
+  const state = {
+    puzzle,
+    theme,
+    date: today,
+    letters: {},   // "r,c" → letra digitada
+    filledBy: {},  // "r,c" → índice da palavra que escreveu
+    current: 0,
+    checked: Boolean(saved?.done),
+    done: Boolean(saved?.done),
+  };
+  crosswordState = state;
+  if (saved?.letters) {
+    Object.entries(saved.letters).forEach(([key, letter]) => {
+      if (/^[A-Z]$/.test(letter)) state.letters[key] = letter;
+    });
+    Object.entries(saved.filledBy || {}).forEach(([key, owner]) => {
+      if (Number.isInteger(owner) && puzzle.words[owner]) {
+        state.filledBy[key] = owner;
+      }
+    });
+  }
+
+  const wrap = document.createElement("div");
+  wrap.className = "cw-wrap";
+  const grid = document.createElement("div");
+  grid.className = "cw-grid";
+  grid.style.gridTemplateColumns = `repeat(${puzzle.cols}, auto)`;
+  grid.setAttribute("role", "grid");
+  grid.setAttribute("aria-label",
+    `Grade da cruzadinha de ${puzzle.label} de hoje`);
+  const inputs = new Map(); // "r,c" → input
+  const cellEls = new Map();
+  const startNums = new Map();
+  puzzle.words.forEach((word) => {
+    startNums.set(`${word.row},${word.col}`, word.num);
+  });
+  for (let r = 0; r < puzzle.rows; r += 1) {
+    for (let c = 0; c < puzzle.cols; c += 1) {
+      const key = `${r},${c}`;
+      const cell = document.createElement("div");
+      if (puzzle.grid[r][c] === ".") {
+        cell.className = "cw-cell cw-cell--empty";
+        cell.setAttribute("aria-hidden", "true");
+        grid.appendChild(cell);
+        continue;
+      }
+      cell.className = "cw-cell";
+      if (startNums.has(key)) {
+        const num = document.createElement("span");
+        num.className = "cw-cell__num";
+        num.textContent = String(startNums.get(key));
+        cell.appendChild(num);
+      }
+      const input = document.createElement("input");
+      input.type = "text";
+      input.maxLength = 1;
+      input.autocomplete = "off";
+      input.autocapitalize = "characters";
+      input.spellcheck = false;
+      input.setAttribute("aria-label",
+        `Casinha linha ${r + 1}, coluna ${c + 1}`);
+      input.value = state.letters[key] || "";
+      cell.appendChild(input);
+      grid.appendChild(cell);
+      inputs.set(key, input);
+      cellEls.set(key, cell);
+    }
+  }
+  wrap.appendChild(grid);
+
+  const cluesBox = document.createElement("div");
+  cluesBox.className = "cw-clues";
+  const clueItems = new Map(); // índice da palavra → li
+  [["h", "Horizontais →"], ["v", "Verticais ↓"]].forEach(([dir, label]) => {
+    const words = puzzle.words
+      .map((word, index) => ({ word, index }))
+      .filter(({ word }) => word.dir === dir)
+      .sort((a, b) => a.word.num - b.word.num);
+    if (!words.length) return;
+    const heading = document.createElement("h3");
+    heading.textContent = label;
+    const list = document.createElement("ol");
+    words.forEach(({ word, index }) => {
+      const li = document.createElement("li");
+      li.value = word.num;
+      const bold = document.createElement("b");
+      bold.textContent = `${word.num}. `;
+      li.append(bold, document.createTextNode(
+        `${word.clue} (${word.word.length} letras)`));
+      li.setAttribute("aria-label",
+        `Dica ${word.num}: ${word.clue}`);
+      li.addEventListener("click", () => selectWord(index, true));
+      list.appendChild(li);
+      clueItems.set(index, li);
+    });
+    cluesBox.append(heading, list);
+  });
+  wrap.appendChild(cluesBox);
+  content.appendChild(wrap);
+
+  const actions = document.createElement("div");
+  actions.className = "cw-actions";
+  const checkBtn = document.createElement("button");
+  checkBtn.type = "button";
+  checkBtn.className = "btn btn--cyan";
+  checkBtn.textContent = "✓ Conferir";
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.className = "btn btn--ghost";
+  clearBtn.textContent = "Limpar grade";
+  const shareBtn = document.createElement("button");
+  shareBtn.type = "button";
+  shareBtn.className = "btn btn--ghost";
+  shareBtn.textContent = "📤 Compartilhar resultado";
+  shareBtn.hidden = !state.done;
+  actions.append(checkBtn, clearBtn, shareBtn);
+  content.appendChild(actions);
+  const celebrate = document.createElement("p");
+  celebrate.className = "cw-celebrate";
+  celebrate.setAttribute("aria-live", "polite");
+  content.appendChild(celebrate);
+
+  function wordCells(index) {
+    const word = puzzle.words[index];
+    return [...word.word].map((_, i) => {
+      const r = word.row + (word.dir === "v" ? i : 0);
+      const c = word.col + (word.dir === "h" ? i : 0);
+      return `${r},${c}`;
+    });
+  }
+  function persist() {
+    cwSaveProgressEntry(state.date, state.theme, {
+      letters: state.letters,
+      filledBy: state.filledBy,
+      done: state.done,
+    });
+  }
+  function paint() {
+    const currentCells = new Set(wordCells(state.current));
+    cellEls.forEach((cell, key) => {
+      cell.classList.toggle("is-hl", currentCells.has(key));
+      const owner = state.filledBy[key];
+      cell.classList.toggle("is-kept",
+        Boolean(state.letters[key]) && owner !== undefined
+        && owner !== state.current);
+      if (state.checked) {
+        const [r, c] = key.split(",").map(Number);
+        const right = state.letters[key] === puzzle.grid[r][c];
+        cell.classList.toggle("is-ok", Boolean(state.letters[key]) && right);
+        cell.classList.toggle("is-bad", Boolean(state.letters[key]) && !right);
+      } else {
+        cell.classList.remove("is-ok", "is-bad");
+      }
+    });
+    clueItems.forEach((li, index) => {
+      li.classList.toggle("is-current", index === state.current);
+    });
+  }
+  function focusCell(key) {
+    const input = inputs.get(key);
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    try { input.setSelectionRange(1, 1); } catch { /* teclado do aparelho */ }
+  }
+  function selectWord(index, focus) {
+    state.current = index;
+    paint();
+    if (focus) {
+      const cells = wordCells(index);
+      const firstEmpty = cells.find((key) => !state.letters[key])
+        || cells[0];
+      focusCell(firstEmpty);
+    }
+  }
+  function wordsAt(key) {
+    return puzzle.words
+      .map((word, index) => ({ word, index }))
+      .filter(({ index }) => wordCells(index).includes(key))
+      .map(({ index }) => index);
+  }
+  function advanceFrom(key) {
+    // Pula as casinhas já preenchidas (letra escrita não muda)
+    // e vai para a próxima vazia da palavra atual.
+    const cells = wordCells(state.current);
+    const at = cells.indexOf(key);
+    for (let i = at + 1; i < cells.length; i += 1) {
+      if (!state.letters[cells[i]]) { focusCell(cells[i]); return; }
+    }
+    // Palavra completa: fica na última casinha dela.
+    focusCell(cells[cells.length - 1]);
+  }
+  function typeLetter(key, letter) {
+    const owner = state.filledBy[key];
+    if (state.letters[key] && owner !== undefined
+        && owner !== state.current) {
+      // Cruzamento: a letra que já estava fica. Só avança.
+      advanceFrom(key);
+      return;
+    }
+    state.letters[key] = letter;
+    state.filledBy[key] = state.current;
+    state.checked = false;
+    if (state.done) { state.done = false; shareBtn.hidden = true; }
+    celebrate.textContent = "";
+    inputs.get(key).value = letter;
+    persist();
+    paint();
+    advanceFrom(key);
+  }
+  function eraseCell(key, { deliberate = false } = {}) {
+    const owner = state.filledBy[key];
+    if (!state.letters[key]) return false;
+    if (!deliberate && owner !== undefined && owner !== state.current) {
+      return false; // apagar digitando nunca apaga o cruzamento
+    }
+    delete state.letters[key];
+    delete state.filledBy[key];
+    state.checked = false;
+    if (state.done) { state.done = false; shareBtn.hidden = true; }
+    celebrate.textContent = "";
+    inputs.get(key).value = "";
+    persist();
+    paint();
+    return true;
+  }
+  function backspaceFrom(key) {
+    if (eraseCell(key)) return; // apaga a própria letra e fica
+    // Casinha vazia ou do cruzamento: volta para a anterior da
+    // palavra atual sem apagar letra de outra palavra.
+    const cells = wordCells(state.current);
+    const at = cells.indexOf(key);
+    for (let i = at - 1; i >= 0; i -= 1) {
+      const owner = state.filledBy[cells[i]];
+      if (state.letters[cells[i]] && owner !== undefined
+          && owner !== state.current) {
+        continue; // pula a letra do cruzamento, sem apagar
+      }
+      focusCell(cells[i]);
+      if (state.letters[cells[i]]) eraseCell(cells[i]);
+      return;
+    }
+  }
+
+  inputs.forEach((input, key) => {
+    input.addEventListener("focus", () => {
+      const here = wordsAt(key);
+      if (here.length && !here.includes(state.current)) {
+        state.current = here[0];
+      }
+      paint();
+      try { input.setSelectionRange(input.value.length, input.value.length); }
+      catch { /* teclado do aparelho */ }
+    });
+    input.addEventListener("click", () => {
+      // Tocar de novo numa casinha de cruzamento troca o sentido.
+      const here = wordsAt(key);
+      if (here.length > 1 && document.activeElement === input
+          && input.dataset.tapped === "1") {
+        const next = here.find((index) => index !== state.current);
+        if (next !== undefined) selectWord(next, false);
+        focusCell(key);
+      }
+      input.dataset.tapped = "1";
+      setTimeout(() => { delete input.dataset.tapped; }, 600);
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Backspace") {
+        event.preventDefault();
+        // Apagar com a casinha selecionada de propósito (toque
+        // nela) corrige qualquer letra; digitando a palavra,
+        // o cruzamento fica protegido.
+        const deliberate = input.dataset.deliberate === "1";
+        if (deliberate && state.letters[key]) {
+          eraseCell(key, { deliberate: true });
+        } else {
+          backspaceFrom(key);
+        }
+        return;
+      }
+      if (/^[a-zA-ZÀ-ÿ]$/.test(event.key)) {
+        event.preventDefault();
+        const letter = event.key.normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "").toUpperCase();
+        if (/^[A-Z]$/.test(letter)) typeLetter(key, letter);
+        return;
+      }
+      const arrows = {
+        ArrowRight: [0, 1], ArrowLeft: [0, -1],
+        ArrowDown: [1, 0], ArrowUp: [-1, 0],
+      };
+      if (arrows[event.key]) {
+        event.preventDefault();
+        const [r, c] = key.split(",").map(Number);
+        const [dr, dc] = arrows[event.key];
+        let nr = r + dr; let nc = c + dc;
+        while (nr >= 0 && nc >= 0 && nr < puzzle.rows && nc < puzzle.cols) {
+          if (inputs.has(`${nr},${nc}`)) { focusCell(`${nr},${nc}`); break; }
+          nr += dr; nc += dc;
+        }
+      }
+    });
+    // Teclado do celular: nem todo aparelho manda keydown de
+    // letra; o beforeinput/input garante o mesmo comportamento.
+    input.addEventListener("beforeinput", (event) => {
+      if (event.inputType === "deleteContentBackward") {
+        event.preventDefault();
+        const deliberate = input.dataset.deliberate === "1";
+        if (deliberate && state.letters[key]) {
+          eraseCell(key, { deliberate: true });
+        } else {
+          backspaceFrom(key);
+        }
+      }
+    });
+    input.addEventListener("input", () => {
+      const raw = input.value || "";
+      const letter = raw.normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "").toUpperCase()
+        .replace(/[^A-Z]/g, "").slice(-1);
+      input.value = state.letters[key] || "";
+      if (letter) typeLetter(key, letter);
+    });
+    input.addEventListener("pointerdown", () => {
+      // Toque direto na casinha = correção de propósito pode
+      // apagar até letra de cruzamento. Digitar a palavra (o
+      // cursor chegando sozinho) não marca isso.
+      inputs.forEach((other) => { delete other.dataset.deliberate; });
+      input.dataset.deliberate = "1";
+    });
+  });
+
+  checkBtn.addEventListener("click", () => {
+    state.checked = true;
+    const total = inputs.size;
+    let filled = 0; let right = 0;
+    inputs.forEach((input, key) => {
+      const [r, c] = key.split(",").map(Number);
+      if (state.letters[key]) {
+        filled += 1;
+        if (state.letters[key] === puzzle.grid[r][c]) right += 1;
+      }
+    });
+    if (right === total) {
+      state.done = true;
+      shareBtn.hidden = false;
+      celebrate.textContent =
+        `🎉 Grade de ${puzzle.label} completa! Mandou bem! `
+        + "Amanhã tem grade nova. ✨";
+      showToast(`🧩 Cruzadinha de ${puzzle.label} completa!`);
+    } else if (filled < total) {
+      celebrate.textContent =
+        `Faltam ${total - filled} casinhas — as verdes já estão certas. 💪`;
+    } else {
+      celebrate.textContent =
+        `${right} de ${total} certas. As vermelhas são para repensar. 💪`;
+    }
+    persist();
+    paint();
+    // Atualiza o ✓ do tema sem sair da tela.
+    renderCrosswordThemeMarks(today, theme);
+  });
+  clearBtn.addEventListener("click", () => {
+    if (!window.confirm("Limpar a grade de hoje e começar de novo?")) return;
+    state.letters = {};
+    state.filledBy = {};
+    state.checked = false;
+    state.done = false;
+    shareBtn.hidden = true;
+    celebrate.textContent = "";
+    inputs.forEach((input) => { input.value = ""; });
+    persist();
+    paint();
+    renderCrosswordThemeMarks(today, theme);
+    selectWord(0, true);
+  });
+  shareBtn.addEventListener("click", () => {
+    shareGameResult(cwShareText(puzzle, state.done));
+  });
+
+  selectWord(0, false);
+  if (state.done) {
+    celebrate.textContent =
+      `✅ Você já completou a grade de ${puzzle.label} de hoje. `
+      + "Amanhã tem outra! ✨";
+    paint();
+  }
+}
+function renderCrosswordThemeMarks(today, theme) {
+  document.querySelectorAll(".cw-theme-btn").forEach((btn, index) => {
+    const value = ["anime", "serie", "filme"][index];
+    const hasMark = Boolean(btn.querySelector(".cw-done"));
+    const shouldMark = Boolean(cwProgressFor(today, value)?.done);
+    if (shouldMark && !hasMark) {
+      const done = document.createElement("span");
+      done.className = "cw-done";
+      done.textContent = " ✓";
+      btn.appendChild(done);
+    } else if (!shouldMark && hasMark) {
+      btn.querySelector(".cw-done").remove();
+    }
+  });
+}
+function setupGames() {
+  document.getElementById("jogos-voltar")
+    .addEventListener("click", () => goBackOrHome());
+  document.getElementById("jogos-crossover")
+    .addEventListener("click", () => navigateTo({ name: "crossover" }));
+  document.getElementById("jogos-cruzadinha")
+    .addEventListener("click", () =>
+      navigateTo({ name: "crossword", theme: "anime" }));
+  document.getElementById("cruzadinha-voltar")
+    .addEventListener("click", () => goBackOrHome());
+}
+
+
 /* ---------- 62. Crossover: a corrente de atores ----------
    Partida e chegada são atores da TMDB. A pessoa escolhe um
    título (filme/série) do ator atual, depois um ator do
@@ -16697,6 +18466,200 @@ async function chooseCrossoverActor(person) {
   renderCrossover();
 }
 
+
+/* ============================================================
+   3.3 item 144 — Menores caminhos depois de vencer.
+   Botão opcional na tela de vitória (Diário e Infinito) que
+   revela até 3 caminhos mais curtos possíveis entre os dois
+   atores, como corrente completa. Só depois de terminar —
+   durante o jogo nunca aparece — e não muda ponto nenhum.
+   Cada caminho é conferido no elenco real da TMDB (a mesma
+   validação do jogo; lição da dica errada da Bianca): título
+   só entra se o elenco tiver os atores dos dois lados.
+   Se só existir 1 ou 2 caminhos conferidos, mostra só eles.
+   Título do caminho é clicável e abre a página dele no
+   ANIMSTAR; voltar retorna ao jogo terminado, caminhos
+   abertos (o estado fica guardado na partida).
+   ============================================================ */
+async function findCrossoverShortestPaths(state, limit = 3) {
+  const fromPerson = state.start;
+  const toPerson = state.target;
+  const shortest = state.shortest || 2;
+  const paths = [];
+  const seen = new Set();
+  const addPath = (path) => {
+    if (!path || paths.length >= limit) return;
+    const key = path.map((step) =>
+      step.mediaType ? crossoverTitleKey(step) : `p${step.id}`).join(">");
+    if (seen.has(key)) return;
+    seen.add(key);
+    paths.push(path);
+  };
+  // O caminho já conferido na montagem do par entra primeiro.
+  if (state.knownPath?.length) addPath(state.knownPath);
+  if (paths.length >= limit) return paths;
+
+  const fromTitles = (await fetchCrossoverTitles(fromPerson.id))
+    .filter((title) => title.voteCount >= 20)
+    .slice(0, 30);
+  const casts = (await crossoverInBatches(fromTitles, 6, async (title) => ({
+    title,
+    cast: await fetchCrossoverCast(title).catch(() => []),
+  }))).filter(({ cast }) =>
+    cast.some((person) => person.id === fromPerson.id));
+
+  if (shortest === 1) {
+    for (const { title, cast } of casts) {
+      const hit = cast.find((person) => person.id === toPerson.id);
+      if (hit) addPath([fromPerson, title, hit]);
+      if (paths.length >= limit) break;
+    }
+    return paths;
+  }
+
+  const targetTitleKeys = new Set(
+    (await fetchCrossoverTitles(toPerson.id)).map(crossoverTitleKey));
+  const candidates = new Map();
+  casts.forEach(({ title, cast }) => {
+    cast.slice(0, 25).forEach((person) => {
+      if (person.id === fromPerson.id || person.id === toPerson.id) return;
+      const current = candidates.get(person.id);
+      if (!current || person.popularity > current.person.popularity) {
+        candidates.set(person.id, { person, viaTitle: title });
+      }
+    });
+  });
+  const ordered = [...candidates.values()]
+    .sort((a, b) => b.person.popularity - a.person.popularity)
+    .slice(0, 60);
+  // Em lotes: para assim que juntar 3 caminhos diferentes,
+  // para a tela de vitória nunca ficar esperando à toa.
+  for (let i = 0; i < ordered.length && paths.length < limit; i += 6) {
+    const batch = ordered.slice(i, i + 6);
+    const checked = await crossoverInBatches(batch, 6, async (candidate) => {
+      const titles = await fetchCrossoverTitles(candidate.person.id)
+        .catch(() => []);
+      const sharedCandidates = titles.filter((title) =>
+        targetTitleKeys.has(crossoverTitleKey(title))
+        && crossoverTitleKey(title) !== crossoverTitleKey(candidate.viaTitle))
+        .slice(0, 4);
+      for (const shared of sharedCandidates) {
+        const cast = await fetchCrossoverCast(shared).catch(() => []);
+        if (cast.some((person) => person.id === candidate.person.id)
+            && cast.some((person) => person.id === toPerson.id)) {
+          return [fromPerson, candidate.viaTitle, candidate.person,
+            shared, toPerson];
+        }
+      }
+      return null;
+    });
+    checked.forEach(addPath);
+  }
+  return paths;
+}
+function crossoverPathTitleSnapshot(title) {
+  return {
+    externalId: String(title.id),
+    title: title.name,
+    poster: title.posterPath
+      ? `${TMDB_CONFIG.image}/w500${title.posterPath}` : null,
+    posterCandidates: title.posterPath
+      ? [`${TMDB_CONFIG.image}/w500${title.posterPath}`] : [],
+    year: title.year || null,
+    totalEpisodes: null,
+    totalSeasons: null,
+    seasonCounts: null,
+    episodeDurationMinutes: null,
+    metaLoaded: false,
+  };
+}
+function buildCrossoverPathsBox(state) {
+  const wrap = document.createElement("div");
+  const paths = state.shortestPaths || [];
+  if (!paths.length) {
+    const note = document.createElement("p");
+    note.className = "crossover-paths__note";
+    note.textContent =
+      "Não consegui confirmar outro caminho curto agora — "
+      + "mas o seu já fechou a corrente! 🎉";
+    wrap.appendChild(note);
+    return wrap;
+  }
+  const list = document.createElement("div");
+  list.className = "crossover-paths";
+  paths.forEach((path, index) => {
+    const card = document.createElement("div");
+    card.className = "crossover-path";
+    const label = document.createElement("span");
+    label.className = "crossover-path__label";
+    label.textContent = paths.length === 1
+      ? "Menor caminho possível"
+      : `Menor caminho ${index + 1} de ${paths.length}`;
+    card.appendChild(label);
+    path.forEach((step, stepIndex) => {
+      if (stepIndex > 0) {
+        const arrow = document.createElement("span");
+        arrow.className = "crossover-path__arrow";
+        arrow.textContent = "→";
+        arrow.setAttribute("aria-hidden", "true");
+        card.appendChild(arrow);
+      }
+      if (step.mediaType) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "crossover-path__title";
+        btn.textContent = `🎬 ${step.name}${step.year ? ` (${step.year})` : ""}`;
+        btn.setAttribute("aria-label",
+          `Ver a página de ${step.name} no ANIMSTAR`);
+        btn.addEventListener("click", () => {
+          openDetail(crossoverPathTitleSnapshot(step),
+            step.mediaType === "tv" ? MEDIA_TYPES.series : MEDIA_TYPES.movie);
+        });
+        card.appendChild(btn);
+      } else {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "crossover-path__actor";
+        btn.textContent = step.name;
+        btn.setAttribute("aria-label",
+          `Ver a página de ${step.name} no ANIMSTAR`);
+        btn.addEventListener("click", () => openPerson(step.id));
+        card.appendChild(btn);
+      }
+    });
+    list.appendChild(card);
+  });
+  const note = document.createElement("p");
+  note.className = "crossover-paths__note";
+  note.textContent = paths.length < 3
+    ? "Esses são os caminhos mais curtos que deu para confirmar no elenco de verdade. Toque num título para ver a página dele."
+    : "Toque num título para ver a página dele aqui no ANIMSTAR.";
+  list.appendChild(note);
+  wrap.appendChild(list);
+  return wrap;
+}
+/* 3.3 item 145: resultado do Crossover para compartilhar,
+   sem spoiler — nada de nomes dos atores do par do dia. */
+function crossoverShareText(state) {
+  const score = crossoverFinalScore(state);
+  const titlesUsed = crossoverChainTitles(state.chain);
+  const squares = "🟩".repeat(Math.max(1, Math.min(6, titlesUsed)));
+  if (state.mode === "daily") {
+    const [, month, day] = String(state.dateKey || "").split("-");
+    const when = day && month ? ` (${day}/${month})` : "";
+    return `🎮 Crossover ANIMSTAR — par do dia${when}\n`
+      + `✅ Fechei em ${titlesUsed} ${titlesUsed === 1 ? "título" : "títulos"}`
+      + ` · ${score.toLocaleString("pt-BR")} pontos\n`
+      + `${squares} Sem spoiler 😄\n`
+      + "Jogue também no ANIMSTAR";
+  }
+  return "🎮 Crossover ANIMSTAR — modo infinito\n"
+    + `✅ Liguei os atores em ${titlesUsed} ${titlesUsed === 1 ? "título" : "títulos"}`
+    + ` · ${score.toLocaleString("pt-BR")} pontos\n`
+    + `${squares} Sem spoiler 😄\n`
+    + "Jogue também no ANIMSTAR";
+}
+
 function buildCrossoverWin(state) {
   const box = document.createElement("div");
   box.className = "crossover-win";
@@ -16725,6 +18688,44 @@ function buildCrossoverWin(state) {
       ? " Os pontos já somaram nos seus pontos acumulados."
       : " Este dia já tinha sido terminado antes, então não soma pontos novos.");
   box.append(title, scoreEl, detail);
+  // 3.3 itens 144/145: menores caminhos (opcional, só depois
+  // de vencer) + compartilhar resultado sem spoiler.
+  const winActions = document.createElement("div");
+  winActions.className = "crossover-win__actions";
+  const pathsBtn = document.createElement("button");
+  pathsBtn.type = "button";
+  pathsBtn.className = "btn btn--cyan btn--small";
+  pathsBtn.textContent = state.pathsOpen
+    ? "🙈 Esconder menores caminhos"
+    : "🛤️ Ver menores caminhos";
+  pathsBtn.addEventListener("click", async () => {
+    if (state.pathsOpen) {
+      state.pathsOpen = false;
+      renderCrossover();
+      return;
+    }
+    if (!state.shortestPaths) {
+      pathsBtn.disabled = true;
+      pathsBtn.textContent = "Procurando caminhos… ✨";
+      try {
+        state.shortestPaths =
+          await findCrossoverShortestPaths(state, 3);
+      } catch {
+        state.shortestPaths = state.knownPath ? [state.knownPath] : [];
+      }
+    }
+    state.pathsOpen = true;
+    renderCrossover();
+  });
+  const shareBtn = document.createElement("button");
+  shareBtn.type = "button";
+  shareBtn.className = "btn btn--ghost btn--small";
+  shareBtn.textContent = "📤 Compartilhar resultado";
+  shareBtn.addEventListener("click", () =>
+    shareGameResult(crossoverShareText(state)));
+  winActions.append(pathsBtn, shareBtn);
+  box.appendChild(winActions);
+  if (state.pathsOpen) box.appendChild(buildCrossoverPathsBox(state));
   if (state.challengeScore !== null && state.challengeScore !== undefined) {
     const compare = document.createElement("p");
     compare.className = "crossover-message";
@@ -17660,6 +19661,7 @@ function downloadTextFile(filename, text, type) {
 async function exportBackup(kind) {
   if (!currentUser()) return;
   if (!myItemsLoaded) await loadMyItems().catch(() => {});
+  await loadMyTags().catch(() => {});
   const items = [...myItems.values()];
   const stamp = new Date().toISOString().slice(0, 10);
   if (kind === "csv") {
@@ -17667,6 +19669,7 @@ async function exportBackup(kind) {
     const lines = [[
       "tipo", "titulo", "pasta", "episodio_atual", "temporada_atual",
       "total_episodios", "nota", "generos", "comecou_em", "terminou_em",
+      "etiquetas",
     ].join(";")];
     items.forEach((item) => lines.push([
       item.media_type, item.title_snapshot, STATUS_LABELS[item.status] || item.status,
@@ -17674,6 +19677,7 @@ async function exportBackup(kind) {
       item.total_episodes ?? "", item.rating ?? "",
       (itemGenres(item) || []).join(", "),
       item.started_on || "", item.finished_on || "",
+      tagsForItem(item).join(", "),
     ].map(escape).join(";")));
     downloadTextFile(`animstar-minha-lista-${stamp}.csv`,
       "﻿" + lines.join("\n"), "text/csv;charset=utf-8");
@@ -17691,7 +19695,10 @@ async function exportBackup(kind) {
         membro_desde: myProfile.created_at || null,
       } : null,
       favoritos: favorites || [],
-      lista: items,
+      lista: items.map((item) => ({
+        ...item,
+        etiquetas: tagsForItem(item),
+      })),
     };
     downloadTextFile(`animstar-backup-${stamp}.json`,
       JSON.stringify(data, null, 2), "application/json");
@@ -17757,6 +19764,205 @@ async function deleteMyAccount() {
   navigateTo({ name: "home" }, { replace: true });
 }
 
+
+/* ============================================================
+   3.3 item 146 — Continuar assistindo na página inicial.
+   Fileira com os títulos em Assistindo (mais recentes
+   primeiro), onde a pessoa parou e botão rápido de
+   +1 episódio que salva de verdade na lista (mesmo caminho
+   da Minha lista: updateListItem, com atividade/estatística).
+   Chegou no último episódio: conclui o título. Filme em
+   Assistindo ganha "✓ Assisti" (abre a escolha de sempre:
+   assisti agora × faz tempo). Sem login ou sem nada em
+   Assistindo, a seção some — home limpa, sem texto sobrando.
+   ============================================================ */
+function continueWatchingItems() {
+  return [...myItems.values()]
+    .filter((item) => item.status === "watching")
+    .sort((a, b) => String(b.updated_at || "")
+      .localeCompare(String(a.updated_at || "")))
+    .slice(0, 12);
+}
+function continueProgress(item) {
+  if (item.media_type === "movie") {
+    return { label: "Filme", fraction: 0 };
+  }
+  if (item.media_type === "series") {
+    const counts = itemSeasonCounts(item);
+    const season = item.current_season || 1;
+    const episode = item.current_episode || 0;
+    const cap = counts?.[season - 1] || null;
+    const watched = episodesWatched(item);
+    const total = item.total_episodes
+      || (counts?.length ? counts.reduce((sum, n) => sum + (Number(n) || 0), 0) : null);
+    return {
+      label: cap ? `T${season} · Ep. ${episode} de ${cap}` : `T${season} · Ep. ${episode}`,
+      fraction: total ? Math.min(1, watched / total) : 0,
+    };
+  }
+  const episode = item.current_episode || 0;
+  const total = item.total_episodes || null;
+  return {
+    label: total ? `Ep. ${episode} de ${total}` : `Ep. ${episode}`,
+    fraction: total ? Math.min(1, episode / total) : 0,
+  };
+}
+async function advanceOneEpisode(item) {
+  if (item.media_type === "movie") {
+    openStatusPicker(snapshotFromListItem(item),
+      MEDIA_TYPES[item.media_type], { existingItem: item });
+    return;
+  }
+  if (item.media_type === "series") {
+    const counts = itemSeasonCounts(item);
+    const totalSeasons = item.total_seasons || counts?.length || null;
+    const next = stepSeriesProgress(
+      item.current_season || 1, item.current_episode || 0, 1,
+      counts, totalSeasons);
+    const patch = {
+      current_season: next.season,
+      current_episode: next.episode,
+    };
+    if (counts?.length && !item.season_counts) patch.season_counts = counts;
+    if (watchedEpisodesColumnAvailable !== false && counts?.length) {
+      patch.watched_episodes = linearMapUpTo(
+        itemWatchedMap(item), next.season, next.episode, counts);
+    }
+    const cap = counts?.[next.season - 1] || null;
+    const finished = Boolean(totalSeasons && cap
+      && next.season >= totalSeasons && next.episode >= cap);
+    if (finished) patch.status = "completed";
+    const ok = await updateListItem(item, patch,
+      finished ? { completion: { when: "now" } } : {});
+    if (ok) {
+      showToast(finished
+        ? `🎉 ${item.title_snapshot} concluído!`
+        : `✓ ${item.title_snapshot} — T${next.season} Ep. ${next.episode} marcado`);
+    }
+    return;
+  }
+  const next = (item.current_episode || 0) + 1;
+  const capped = item.total_episodes
+    ? Math.min(next, item.total_episodes) : next;
+  const finished = Boolean(item.total_episodes
+    && capped >= item.total_episodes);
+  const patch = { current_episode: capped };
+  if (finished) patch.status = "completed";
+  const ok = await updateListItem(item, patch,
+    finished ? { completion: { when: "now" } } : {});
+  if (ok) {
+    showToast(finished
+      ? `🎉 ${item.title_snapshot} concluído!`
+      : `✓ ${item.title_snapshot} — episódio ${capped} marcado`);
+  }
+}
+function renderContinueWatching() {
+  const section = document.getElementById("continuar");
+  const row = document.getElementById("continuar-row");
+  if (!section || !row) return;
+  if (currentView !== "home" || !currentUser()) {
+    section.hidden = true;
+    return;
+  }
+  const items = continueWatchingItems();
+  if (!items.length) {
+    section.hidden = true;
+    row.replaceChildren();
+    return;
+  }
+  row.replaceChildren();
+  items.forEach((item) => {
+    const mediaType = MEDIA_TYPES[item.media_type] || MEDIA_TYPES.anime;
+    const snapshot = snapshotFromListItem(item);
+    const progress = continueProgress(item);
+    const card = document.createElement("article");
+    card.className = "continue-card";
+    card.appendChild(createPosterWrap({
+      title: item.title_snapshot,
+      candidates: snapshot.posterCandidates,
+      ageRating: snapshot.ageRating,
+      refreshCandidates: posterRefreshFor(snapshot, mediaType),
+      onOpen: () => openDetail(snapshot, mediaType),
+    }));
+    const body = document.createElement("div");
+    body.className = "continue-card__body";
+    const title = document.createElement("h3");
+    title.className = "continue-card__title";
+    const titleBtn = document.createElement("button");
+    titleBtn.type = "button";
+    titleBtn.className = "card__title-btn";
+    titleBtn.textContent = item.title_snapshot;
+    titleBtn.setAttribute("aria-label",
+      `Ver detalhes de ${item.title_snapshot}`);
+    titleBtn.addEventListener("click", () => openDetail(snapshot, mediaType));
+    title.appendChild(titleBtn);
+    const meta = document.createElement("p");
+    meta.className = "continue-card__meta";
+    meta.textContent = progress.label;
+    const bar = document.createElement("div");
+    bar.className = "continue-card__bar";
+    bar.setAttribute("aria-hidden", "true");
+    const fill = document.createElement("i");
+    fill.style.width = `${Math.round(progress.fraction * 100)}%`;
+    bar.appendChild(fill);
+    const plus = document.createElement("button");
+    plus.type = "button";
+    plus.className = "btn btn--cyan btn--small continue-card__plus";
+    plus.textContent = item.media_type === "movie"
+      ? "✓ Assisti" : "+1 episódio";
+    plus.setAttribute("aria-label", item.media_type === "movie"
+      ? `Marcar ${item.title_snapshot} como assistido`
+      : `Marcar mais um episódio de ${item.title_snapshot}`);
+    plus.addEventListener("click", async () => {
+      plus.disabled = true;
+      try { await advanceOneEpisode(item); }
+      finally { plus.disabled = false; }
+    });
+    body.append(title, meta, bar, plus);
+    card.appendChild(body);
+    row.appendChild(card);
+  });
+  section.hidden = false;
+}
+async function loadContinueWatching() {
+  if (!currentUser()) {
+    const section = document.getElementById("continuar");
+    if (section) section.hidden = true;
+    return;
+  }
+  if (!myItemsLoaded) await loadMyItems().catch(() => {});
+  renderContinueWatching();
+}
+
+/* ============================================================
+   3.3 item 145 — Compartilhar resultado dos jogos, estilo
+   Termo: textinho bonito, SEM spoiler (nada de resposta,
+   atores ou palavras), para colar no WhatsApp e trazer
+   gente nova. Compartilhar nativo do aparelho quando existe;
+   senão copia e avisa. Quem cancela o compartilhamento não
+   recebe erro nem cópia forçada.
+   ============================================================ */
+async function shareGameResult(text) {
+  const url = `${location.origin}${location.pathname}`;
+  try {
+    if (navigator.share) {
+      await navigator.share({ title: "ANIMSTAR", text, url });
+      return true;
+    }
+    throw new Error("sem compartilhamento nativo");
+  } catch (error) {
+    if (error?.name === "AbortError") return false;
+    try {
+      await navigator.clipboard.writeText(`${text}\n${url}`);
+      showToast("📋 Resultado copiado! É só colar no WhatsApp.");
+      return true;
+    } catch {
+      window.prompt("Copie o resultado:", `${text}\n${url}`);
+      return true;
+    }
+  }
+}
+
 /* ---------- Pra você (item 79; 3.2 item 135) ----------
    Só temporadas de fato já lançadas: mini-temporada/especial
    fora, temporada ainda não lançada fora (ex.: 3ª de
@@ -17818,12 +20024,23 @@ async function loadForYou(mediaType) {
     if (token !== forYouToken || currentView !== "home"
         || activeMediaType !== mediaType.id) return;
     const continuationKeys = new Set(continuations.map((c) => c.key));
-    const rest = pool
+    let rest = pool
       .filter((candidate) => !myItems.has(candidate.key)
         && !continuationKeys.has(candidate.key)
         && isForYouCandidate(candidate, mediaType.id, todayKey))
       .sort((a, b) => surpriseCandidateWeight(b, affinity)
         - surpriseCandidateWeight(a, affinity));
+    if (mediaType.id === "anime") {
+      // 3.3 item 139: continuação só depois de assistir a
+      // anterior — a 2ª temporada nunca aparece ao lado da 1ª
+      // para quem ainda não viu a 1ª (ex.: Code Geass). As
+      // continuações de verdade já vêm de
+      // fetchForYouContinuations; aqui o resto do catálogo
+      // passa pelo mesmo filtro de ordem.
+      rest = await filterBySeasonOrder(rest.slice(0, 36));
+      if (token !== forYouToken || currentView !== "home"
+          || activeMediaType !== mediaType.id) return;
+    }
     // Continuação entra na frente: é o próximo passo natural
     // de quem terminou a temporada anterior.
     const picks = [...continuations, ...rest].slice(0, 12);
@@ -18242,6 +20459,7 @@ function init() {
   setupRatings();
   setupFriends();
   setupFavorites();
+  setupGames();
   setupCrossover();
   setupHall();
   setupNotifications();
