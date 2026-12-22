@@ -61,7 +61,7 @@ const MAL_CONFIG = {
 /* Versão do site: fonte única p/ o rodapé discreto.
    Ao subir versão nova, trocar aqui + ?v= no index.html +
    CACHE_NAME no sw.js (tudo com o nome que o Sizau der). */
-const ANIMSTAR_VERSION = "3.7";
+const ANIMSTAR_VERSION = "3.8";
 function renderFooterVersion() {
   const el = document.getElementById("footer-version");
   if (el) el.textContent = `ANIMSTAR ${ANIMSTAR_VERSION}`;
@@ -2797,6 +2797,7 @@ function createAvatar(sizeClass = "") {
 function updateAuthUI() {
   const user = currentUser();
   document.body.classList.toggle("is-logged-in", Boolean(user));
+  if (typeof syncOwnerOnlineButton === "function") syncOwnerOnlineButton();
   const greeting = document.getElementById("home-greeting");
   const greetingSub = document.getElementById("home-greeting-sub");
   if (greeting) {
@@ -4204,7 +4205,7 @@ async function requestAddToList(snapshot, mediaType) {
   if (!confirmJapaneseAnimation(snapshot, mediaType)) return;
   const saved = myItems.get(itemKey(mediaType.id, mediaType.source, snapshot.externalId));
   if (saved) {
-    openMyList();
+    openMyList(saved);
     return;
   }
   if (!currentUser()) {
@@ -4216,15 +4217,16 @@ async function requestAddToList(snapshot, mediaType) {
   // outro catálogo (ex.: anime na lista, adicionando a série).
   const crossDup = await findCrossDuplicateForSnapshot(snapshot, mediaType)
     .catch(() => null);
-  if (crossDup?.confident) {
+  if (crossDup?.possible) {
     const typeLabel = MEDIA_TYPES[crossDup.item.media_type]?.singular
       || crossDup.item.media_type;
     const seeList = window.confirm(
-      `Você já tem essa obra na lista: “${displayTitleForItem(crossDup.item)}” `
-      + `(${typeLabel}). Adicionar de novo duplicaria.\n\n`
-      + "OK = ver na Minha lista · Cancelar = adicionar mesmo assim");
+      (crossDup.confident
+        ? `Você já tem essa obra na lista: “${displayTitleForItem(crossDup.item)}” (${typeLabel}). Adicionar de novo duplicaria.`
+        : `Parece que você já tem isso na lista: “${displayTitleForItem(crossDup.item)}” (${typeLabel}) — ${crossDup.reasons.join(", ")}.`)
+      + "\n\nOK = ver na Minha lista · Cancelar = adicionar mesmo assim");
     if (seeList) {
-      openMyList();
+      openMyList(crossDup.item);
       return;
     }
   }
@@ -4536,13 +4538,38 @@ function showSearchView() {
   updateHelpButton();
 }
 
-function openMyList() {
+let pendingListHighlightKey = null;
+function openMyList(item = null) {
   if (!currentUser()) {
     pendingOpenList = true;
     openAuthModal("login", "Entre ou crie sua conta grátis para ver e montar sua lista.");
     return;
   }
+  // 183: cai direto no título, destacado.
+  pendingListHighlightKey = item
+    ? itemKey(item.media_type, item.source, item.external_id) : null;
+  if (pendingListHighlightKey) {
+    // Limpa filtros que esconderiam o título.
+    listTypeFilter = "all"; listFilter = "all"; listRatingFilter = 0;
+    listGenreFilter = "all"; listTagFilter = "all"; listSearchQuery = "";
+    const input = document.getElementById("list-search-input");
+    if (input) input.value = "";
+    const rating = document.getElementById("list-rating-filter");
+    if (rating) rating.value = "0";
+    const genre = document.getElementById("list-genre-filter");
+    if (genre) genre.value = "all";
+    document.querySelectorAll("[data-type-filter]").forEach((b) => {
+      const on = b.dataset.typeFilter === "all";
+      b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on));
+    });
+    document.querySelectorAll("[data-status-filter]").forEach((b) => {
+      const on = b.dataset.statusFilter === "all";
+      b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on));
+    });
+    syncDroppedFilterVisibility();
+  }
   navigateTo({ name: "list" });
+  if (currentView === "list") renderMyList();
 }
 
 async function showMyListView({ scroll = true } = {}) {
@@ -4884,7 +4911,7 @@ function normalizeDupTitle(raw) {
     .toLowerCase()
     .replace(/\b(temporada|season|parte|part)\s*\d+\b/g, " ")
     .replace(/\b\d+(st|nd|rd|th)\s+season\b/g, " ")
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim().replace(/\s+/g, " ");
 }
 function dupTitleTokens(raw) {
@@ -4944,8 +4971,20 @@ function duplicateSignals(a, b) {
   const durB = Number(b.duration) || null;
   const durationClose = Boolean(durA && durB && Math.abs(durA - durB) <= 2);
   if (durationClose) reasons.push("mesma duração");
-  const genresA = new Set((a.genres || []).map((g) => String(g).toLowerCase()));
-  const genresB = new Set((b.genres || []).map((g) => String(g).toLowerCase()));
+  // 187: Kitsu traz gênero em inglês, TMDB em português.
+  const GENRE_SYNONYMS = { animation: "animação", fantasy: "fantasia",
+    action: "ação", adventure: "aventura", comedy: "comédia",
+    crime: "crime", drama: "drama", horror: "terror",
+    mystery: "mistério", romance: "romance", "sci-fi": "ficção",
+    "science fiction": "ficção", thriller: "suspense", war: "guerra",
+    western: "faroeste", family: "família", music: "música",
+    history: "história", documentary: "documentário" };
+  const normGenre = (g) => {
+    const key = String(g).trim().toLowerCase();
+    return GENRE_SYNONYMS[key] || key;
+  };
+  const genresA = new Set((a.genres || []).map(normGenre));
+  const genresB = new Set((b.genres || []).map(normGenre));
   const commonGenres = [...genresA].filter((g) => genresB.has(g)).length;
   const genreJaccard = genresA.size && genresB.size
     ? commonGenres / new Set([...genresA, ...genresB]).size : 0;
@@ -4959,13 +4998,26 @@ function duplicateSignals(a, b) {
   if (coverClose && !posterSame) reasons.push("capa igual ou quase igual");
   if (a.year && b.year && a.year === b.year) reasons.push(`mesmo ano (${a.year})`);
 
+  // 187: filme-anime x filme (ex.: The Legend of He x
+  // 罗小黑战记, 1h41 nos dois): obra única longa, mesma
+  // duração, mesmo ano e gêneros fortes já avisam, mesmo
+  // com nomes em línguas diferentes e capas distintas.
+  const yearEqual = Boolean(a.year && b.year && a.year === b.year);
+  const featureClose = durationClose && Math.min(durA, durB) >= 40
+    && (!epsA || epsA === 1) && (!epsB || epsB === 1);
+  if (featureClose && yearEqual) reasons.push("mesma duração de filme");
   const confident = posterSame
     || (title.exact && (epsEqual || durationClose))
     || (coverClose && (epsEqual || durationClose))
-    || (coverVeryClose && (title.similar || genresStrong));
+    || (coverVeryClose && (title.similar || genresStrong))
+    || (featureClose && yearEqual && genresStrong && coverClose);
   const possible = confident
     || title.exact
     || coverClose
+    || (featureClose && yearEqual && genresStrong)
+    || (featureClose && durA === durB && yearEqual && commonGenres >= 1)
+    || (featureClose && durA === durB && genresStrong
+      && (!a.year || !b.year))
     || (title.similar && (epsEqual || (durationClose && genresStrong)));
   return { confident, possible, reasons, hashDist };
 }
@@ -5145,7 +5197,8 @@ function dismissDuplicatePair(pairKey) {
 }
 function dupDescriptorForItem(item) {
   const variants = titleVariantsFor(item.source, item.external_id);
-  const seasonTotal = Array.isArray(item.season_counts)
+  const seasonTotal = item.media_type !== "movie"
+    && Array.isArray(item.season_counts)
     ? item.season_counts.reduce((sum, n) => sum + (Number(n) || 0), 0)
     : null;
   return {
@@ -5155,7 +5208,9 @@ function dupDescriptorForItem(item) {
     source: item.source,
     titles: [item.title_snapshot, variants?.original, variants?.translated]
       .filter(Boolean),
-    year: variants?.year || null,
+    year: variants?.year
+      || Number(String(loadReleaseDateCache()[`${item.source}:${item.external_id}`]?.date || "").slice(0, 4))
+      || null,
     totalEpisodes: item.total_episodes || seasonTotal || null,
     duration: itemDurationMinutes(item),
     genres: itemGenres(item) || [],
@@ -5177,7 +5232,7 @@ function dupDescriptorForSnapshot(snapshot, mediaType, extraTitle = null) {
       || (snapshot.seasonCounts?.length
         ? snapshot.seasonCounts.reduce((sum, n) => sum + (Number(n) || 0), 0)
         : null),
-    duration: snapshot.episodeDurationMinutes || null,
+    duration: snapshot.episodeDurationMinutes || snapshot.durationMinutes || null,
     genres: snapshot.genres || [],
     poster: snapshot.poster || null,
     coverHash: null,
@@ -5322,6 +5377,19 @@ async function detectDuplicatePairs(items) {
    melhor par { item, confident, reasons } ou null. */
 async function findCrossDuplicateForSnapshot(snapshot, mediaType, extraTitle = null) {
   if (!myItemsLoaded || !myItems.size) return null;
+  // 187: duração do filme/série (card de busca não traz) é
+  // sinal-chave do filme-anime duplicado.
+  if (!snapshot.durationMinutes && mediaType.source === "tmdb") {
+    try {
+      const detail = await tmdbFetch(
+        `${mediaType.id === "movie" ? "movie" : "tv"}/${snapshot.externalId}`);
+      snapshot.durationMinutes = detail.runtime
+        || detail.episode_run_time?.[0] || null;
+      if (detail.genres?.length) {
+        snapshot.genres = detail.genres.map((g) => g.name).filter(Boolean);
+      }
+    } catch { /* segue sem duração */ }
+  }
   const candidate = dupDescriptorForSnapshot(snapshot, mediaType, extraTitle);
   const existing = [...myItems.values()]
     .filter((item) => itemKey(item.media_type, item.source, item.external_id)
@@ -5706,6 +5774,11 @@ function renderMyList() {
   // 173: primeiro lote no DOM; "Mostrar mais" só ACRESCENTA o
   // próximo lote, sem recriar os cards já mostrados.
   let shown = Math.min(Math.max(listShownCount, LIST_BATCH_SIZE), visible.length);
+  if (pendingListHighlightKey) {
+    const idx = visible.findIndex((item) =>
+      itemKey(item.media_type, item.source, item.external_id) === pendingListHighlightKey);
+    if (idx >= shown) shown = Math.min(idx + 1, visible.length);
+  }
   listShownCount = shown;
   const appendBatch = (from, to) => {
     const fragment = document.createDocumentFragment();
@@ -5745,6 +5818,17 @@ function renderMyList() {
     }
   };
   setupMore();
+  if (pendingListHighlightKey) {
+    const key = pendingListHighlightKey;
+    pendingListHighlightKey = null;
+    requestAnimationFrame(() => {
+      const card = grid.querySelector(`[data-item-key="${CSS.escape(key)}"]`);
+      if (!card) return;
+      card.classList.add("is-highlighted");
+      card.scrollIntoView({ behavior: "smooth", block: "center" });
+      setTimeout(() => card.classList.remove("is-highlighted"), 4000);
+    });
+  }
 }
 function clearListFilters() {
   listTypeFilter = "all";
@@ -6462,6 +6546,8 @@ function createListCard(item) {
   titleButton.type = "button";
   titleButton.className = "card__title-btn";
   titleButton.textContent = snapshot.title;
+  titleButton.title = snapshot.title;
+  heading.title = snapshot.title;
   titleButton.setAttribute("aria-label", `Ver detalhes de ${item.title_snapshot}`);
   titleButton.addEventListener("click", () => openDetail(snapshot, mediaType));
   heading.appendChild(titleButton);
@@ -6572,10 +6658,21 @@ function setupMyList() {
   });
   const filtersToggle = document.getElementById("list-filters-toggle");
   const filtersSheet = document.getElementById("list-filters-sheet");
+  // 181: expandido por padrão; minimiza só se a pessoa quiser
+  // (e o site lembra da escolha neste aparelho).
+  let filtersOpen = true;
+  try {
+    filtersOpen = localStorage.getItem("animstar.listFiltersOpen.v1") !== "0";
+  } catch { /* padrão expandido */ }
+  if (filtersSheet) filtersSheet.hidden = !filtersOpen;
+  filtersToggle?.setAttribute("aria-expanded", String(filtersOpen));
   filtersToggle?.addEventListener("click", () => {
     const open = filtersSheet.hidden;
     filtersSheet.hidden = !open;
     filtersToggle.setAttribute("aria-expanded", String(open));
+    try {
+      localStorage.setItem("animstar.listFiltersOpen.v1", open ? "1" : "0");
+    } catch { /* preferência só nesta visita */ }
   });
   document.getElementById("list-filters-clear")
     ?.addEventListener("click", clearListFilters);
@@ -8433,7 +8530,7 @@ function renderDetail(detail, failed = false) {
   const attrs = detail?.attrs || {};
   const animeDetailVariants = {
     translated: attrs.titles?.en || attrs.canonicalTitle || null,
-    original: attrs.titles?.en_jp || attrs.canonicalTitle || null,
+    original: attrs.titles?.ja_jp || attrs.titles?.zh_cn || attrs.titles?.en_jp || attrs.canonicalTitle || null,
   };
   const title = (detail
     ? pickDisplayTitle(animeDetailVariants, titleMode()) : null)
@@ -9196,7 +9293,7 @@ function entrySnapshot(entry, mediaType) {
   const candidates = posterCandidatesFromAttrs(attrs);
   const animeVariants = {
     translated: attrs.titles?.en || attrs.canonicalTitle || null,
-    original: attrs.titles?.en_jp || attrs.canonicalTitle || null,
+    original: attrs.titles?.ja_jp || attrs.titles?.zh_cn || attrs.titles?.en_jp || attrs.canonicalTitle || null,
     year: Number(String(attrs.startDate || "").slice(0, 4)) || null,
   };
   rememberTitleVariants(mediaType.source, entry.id, animeVariants);
@@ -9235,6 +9332,7 @@ function createCard(entry, mediaType = activeMedia(), { showFormat = false } = {
 
   const item = document.createElement("li");
   item.className = "card";
+  item.dataset.cardKey = `${mediaType.source}:${snapshot.externalId}`;
 
   const posterButton = createPosterWrap({
     title,
@@ -9257,6 +9355,8 @@ function createCard(entry, mediaType = activeMedia(), { showFormat = false } = {
   titleButton.type = "button";
   titleButton.className = "card__title-btn";
   titleButton.textContent = title;
+  titleButton.title = title;
+  heading.title = title;
   titleButton.setAttribute("aria-label", `Ver detalhes de ${title}`);
   titleButton.addEventListener("click", () => openDetail(snapshot, mediaType));
   heading.appendChild(titleButton);
@@ -9393,9 +9493,11 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
       return;
     }
     const fragment = document.createDocumentFragment();
-    items.forEach((item) => fragment.appendChild(createCard(item, mediaType)));
+    dedupeCatalogEntries(items, mediaType)
+      .forEach((item) => fragment.appendChild(createCard(item, mediaType)));
     grid.appendChild(fragment);
     applyPendingScroll();
+    if (typeof refreshRowArrows === "function") refreshRowArrows(grid);
   } catch (error) {
     console.error(`ANIMSTAR: falha ao carregar ${mediaType.label.toLowerCase()}`, error);
     setError(state, () => loadSection({ gridId, stateId, params, emptyMessage, mediaType }), mediaType);
@@ -9901,11 +10003,14 @@ async function loadSeasonArchivePage() {
       setEmpty(state,
         `Nenhum anime cadastrado em ${seasonLabel(seasonArchive.season).toLowerCase()} com esses filtros na Kitsu.`);
     }
+    const shownKeys = new Set([...grid.children]
+      .map((card) => card.dataset.cardKey).filter(Boolean));
+    const fresh = dedupeCatalogEntries(entries, MEDIA_TYPES.anime, shownKeys);
     const fragment = document.createDocumentFragment();
-    entries.forEach((entry) =>
+    fresh.forEach((entry) =>
       fragment.appendChild(createCard(entry, MEDIA_TYPES.anime, { showFormat: true })));
     grid.appendChild(fragment);
-    seasonArchive.shown += entries.length;
+    seasonArchive.shown += fresh.length;
     refreshCardButtons();
     applyPendingScroll();
   } catch (error) {
@@ -10287,8 +10392,17 @@ function kitsuSortBy(sort) {
   }[sort] || "-userCount";
 }
 
+// 185: nunca repetir card já mostrado (fonte+id).
+function dedupeCatalogEntries(entries, mediaType, seenKeys = new Set()) {
+  return (entries || []).filter((entry) => {
+    const key = `${mediaType.source}:${entry?.id}`;
+    if (!entry?.id || seenKeys.has(key)) return false;
+    seenKeys.add(key);
+    return true;
+  });
+}
 function renderCatalogEntries(grid, entries, mediaType, sort) {
-  const normalized = entries.map((entry) => {
+  const normalized = dedupeCatalogEntries(entries, mediaType).map((entry) => {
     const snapshot = entrySnapshot(entry, mediaType);
     return { entry, title: snapshot.title, popularity: snapshot.popularity,
       vote: snapshot.vote, releaseDate: snapshot.releaseDate };
@@ -10382,7 +10496,9 @@ async function loadCatalogPage() {
       catalogState.page += 1;
     }
     if (token !== catalogState.token || currentView !== "catalog") return;
-    catalogState.entries.push(...entries);
+    catalogState.entries.push(...dedupeCatalogEntries(entries,
+      catalogState.mediaType,
+      new Set(catalogState.entries.map((e) => `${catalogState.mediaType.source}:${e.id}`))));
     catalogState.total = total;
     state.replaceChildren();
     if (!catalogState.entries.length) {
@@ -10581,7 +10697,9 @@ async function loadReleasesBlock(block) {
     const page = await fetchReleasesPage(block);
     if (token !== releasesState.token || currentView !== "season"
         || seasonViewType !== releasesState.mediaType.id) return;
-    data.entries.push(...page.entries);
+    data.entries.push(...dedupeCatalogEntries(page.entries,
+      releasesState.mediaType,
+      new Set(data.entries.map((e) => `${releasesState.mediaType.source}:${e.id}`))));
     data.total = page.total;
     data.page += 1;
     stateEl.replaceChildren();
@@ -11217,7 +11335,7 @@ function renderSearchResults() {
       grid.appendChild(section);
       return;
     }
-    const entries = group.entries || [];
+    const entries = dedupeCatalogEntries(group.entries || [], mediaType);
     total += entries.length;
     const filtered = filterSearchEntries(entries, mediaType, filters);
     filteredTotal += filtered.length;
@@ -11737,7 +11855,14 @@ const AUTH_VIEWS = ["list", "profile", "settings", "stats", "notifications", "ca
 
 /* Desenha a tela de uma rota (sem mexer no histórico). */
 function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
-  lastRouteHash = routeHash(route);
+  const newHash = routeHash(route);
+  // 182: trocou de tela, "+ mais informações" aberto fecha.
+  if (newHash !== lastRouteHash && typeof expandedItems !== "undefined") {
+    expandedItems.clear();
+  }
+  lastRouteHash = newHash;
+  // 186: voltar pra tela atualiza dados vencidos em silêncio.
+  if (typeof maybeAutoRefresh === "function") maybeAutoRefresh(route.name);
   pendingScrollRestore = restoreScrollY;
   setNavActive(route.name);
 
@@ -14553,6 +14678,8 @@ const HELP_CONTENT = {
         "Na página ela aparece enxuta, ex.: “13+ (PG)” ou “17+ (R)”. Nos animes, a classificação vem da Kitsu: G = livre para todas as idades; PG = orientação dos pais recomendada (quando a Kitsu indica adolescentes, mostramos 13+; sem idade informada, fica só PG); R = restrito, 17+; R18 = somente adultos, 18+. Não é a classificação brasileira, porque a Kitsu não publica a do Brasil para animes. Em séries e filmes, usamos a classificação brasileira da TMDB quando ela tem (L, 10, 12, 14, 16, 18); se as fontes divergem, mostramos as duas, ex.: “16 / 18 (Brasil)”, e o selo da capa usa a maior. Sem brasileira, mostramos a dos EUA avisando, ex.: “PG-13 (EUA)”."],
       ["⚑ Denúncia e bloqueio",
         "Comentário ofensivo? Use “Denunciar” para a moderação olhar, ou “Bloquear autor”: vocês deixam de se seguir e o conteúdo da pessoa some para você."],
+      ["Importar do Letterboxd",
+        "Em Configurações → Importar minha lista → Letterboxd, escolha o zip exportado do Letterboxd (Settings → Data → Export your data, pelo computador) ou os CSVs. Assistidos viram Já assisti, watchlist vira Quero ver, nota de 5 estrelas vira nota de 10 e a data assistida vem junto. Você confere o resumo antes, e nada que já está na sua lista é apagado ou trocado."],
       ["Na minha lista",
         "Aqui você adiciona o título e muda pasta, progresso (episódio do anime; temporada + episódio da série; já assisti do filme), nota e datas de início/fim — tudo sincronizado com a Minha lista. Ao marcar como assistido, escolha “Assisti agora” (conta no Hoje) ou “Já assisti faz tempo” (não conta hoje; datas opcionais)."],
       ["Temporada anterior e próxima",
@@ -14884,6 +15011,9 @@ function updateOnlineUI() {
   }
   // v15: amigos online na tela Amigos / perfil público.
   if (typeof refreshOnlineIndicators === "function") refreshOnlineIndicators();
+  // 184: botão/contador do dono acompanham a presença.
+  if (typeof syncOwnerOnlineButton === "function") syncOwnerOnlineButton();
+  if (typeof ownerOnlineOpen !== "undefined" && ownerOnlineOpen) renderOwnerOnline();
 }
 
 function presenceSend(socket, message) {
@@ -19809,6 +19939,9 @@ function buildCrossoverTitleStep(state) {
   input.type = "search";
   input.placeholder = "Busque um filme ou série…";
   input.autocomplete = "off";
+  input.name = "animstar-busca-crossover";
+  input.dataset.lpignore = "true";
+  input.dataset.formType = "other";
   input.enterKeyHint = "search";
   const submit = document.createElement("button");
   submit.type = "submit";
@@ -19955,6 +20088,9 @@ function buildCrossoverCastStep(state) {
   input.type = "search";
   input.placeholder = "Filtrar elenco pelo nome…";
   input.autocomplete = "off";
+  input.name = "animstar-busca-elenco";
+  input.dataset.lpignore = "true";
+  input.dataset.formType = "other";
   form.append(label, input);
   step.appendChild(form);
 
@@ -21473,8 +21609,10 @@ async function loadForYou(mediaType) {
     const grid = document.getElementById("pra-voce-grid");
     grid.replaceChildren();
     const fragment = document.createDocumentFragment();
-    picks.forEach((candidate) =>
-      fragment.appendChild(createCard(candidate.entry, mediaType)));
+    const seenPick = new Set();
+    picks.filter((c) => !seenPick.has(c.key) && seenPick.add(c.key))
+      .forEach((candidate) =>
+        fragment.appendChild(createCard(candidate.entry, mediaType)));
     grid.appendChild(fragment);
     document.getElementById("pra-voce-state").replaceChildren();
     section.hidden = false;
@@ -22291,6 +22429,243 @@ async function matchImportToKitsu(entries, site, onProgress) {
   }
   return matched;
 }
+
+/* ---------- 188: importar do Letterboxd (arquivo) ----------
+   Zip exportado (watched/ratings/watchlist/diary.csv) ou os
+   CSVs soltos, lidos só no aparelho. Casa na TMDB por
+   título+ano; resumo antes; nunca sobrescreve o ANIMSTAR. */
+// LETTERBOXD_PURE_START
+function parseCsvRows(text) {
+  const rows = [];
+  let row = []; let field = ""; let quoted = false;
+  const src = String(text || "").replace(/^\uFEFF/, "");
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') { field += '"'; i += 1; }
+        else quoted = false;
+      } else field += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ",") { row.push(field); field = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && src[i + 1] === "\n") i += 1;
+      row.push(field); field = "";
+      if (row.some((c) => String(c).trim())) rows.push(row);
+      row = [];
+    } else field += ch;
+  }
+  row.push(field);
+  if (row.some((c) => String(c).trim())) rows.push(row);
+  if (!rows.length) return [];
+  const head = rows[0].map((h) => String(h).trim().toLowerCase());
+  return rows.slice(1).map((cells) => {
+    const obj = {};
+    head.forEach((h, i) => { obj[h] = String(cells[i] ?? "").trim(); });
+    return obj;
+  });
+}
+function letterboxdEntriesFromFiles(files) {
+  // files: { nomeArquivo: textoCsv }
+  const byKey = new Map();
+  const get = (name, year) => {
+    const title = String(name || "").trim();
+    if (!title) return null;
+    const y = Number(year) || null;
+    const key = `${title.toLowerCase()}|${y || ""}`;
+    if (!byKey.has(key)) {
+      byKey.set(key, { title, year: y, status: null, rating: null, watchedDate: null });
+    }
+    return byKey.get(key);
+  };
+  const rating10 = (raw) => {
+    const n = Number(String(raw || "").replace(",", "."));
+    return n > 0 && n <= 5 ? Math.round(n * 2) : null;
+  };
+  Object.entries(files || {}).forEach(([fileName, text]) => {
+    const base = String(fileName).split("/").pop().toLowerCase();
+    const rows = parseCsvRows(text);
+    rows.forEach((row) => {
+      const entry = get(row.name || row.title, row.year);
+      if (!entry) return;
+      if (base === "watched.csv") entry.status = "completed";
+      if (base === "watchlist.csv" && entry.status !== "completed") {
+        entry.status = "want";
+      }
+      if (base === "ratings.csv" || base === "diary.csv" || base === "reviews.csv") {
+        const r = rating10(row.rating);
+        if (r) entry.rating = r;
+      }
+      if (base === "diary.csv") {
+        entry.status = "completed";
+        const date = row["watched date"] || row.date || "";
+        if (/^\d{4}-\d{2}-\d{2}$/.test(date)
+            && (!entry.watchedDate || date > entry.watchedDate)) {
+          entry.watchedDate = date;
+        }
+      }
+    });
+  });
+  return [...byKey.values()].filter((e) => e.status);
+}
+// LETTERBOXD_PURE_END
+async function unzipCsvTexts(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer);
+  const view = new DataView(arrayBuffer);
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 66000); i -= 1) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("zip-invalido");
+  const count = view.getUint16(eocd + 10, true);
+  let offset = view.getUint32(eocd + 16, true);
+  const files = {};
+  for (let n = 0; n < count; n += 1) {
+    if (view.getUint32(offset, true) !== 0x02014b50) break;
+    const method = view.getUint16(offset + 10, true);
+    const compSize = view.getUint32(offset + 20, true);
+    const nameLen = view.getUint16(offset + 28, true);
+    const extraLen = view.getUint16(offset + 30, true);
+    const commentLen = view.getUint16(offset + 32, true);
+    const localOffset = view.getUint32(offset + 42, true);
+    const name = new TextDecoder().decode(
+      bytes.subarray(offset + 46, offset + 46 + nameLen));
+    offset += 46 + nameLen + extraLen + commentLen;
+    if (!/\.csv$/i.test(name)) continue;
+    const localNameLen = view.getUint16(localOffset + 26, true);
+    const localExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const comp = bytes.subarray(dataStart, dataStart + compSize);
+    let text;
+    if (method === 0) {
+      text = new TextDecoder().decode(comp);
+    } else if (method === 8 && "DecompressionStream" in window) {
+      const stream = new Blob([comp]).stream()
+        .pipeThrough(new DecompressionStream("deflate-raw"));
+      text = await new Response(stream).text();
+    } else continue;
+    files[name] = text;
+  }
+  return files;
+}
+async function readLetterboxdFiles(fileList) {
+  const files = {};
+  for (const file of [...(fileList || [])]) {
+    if (/\.zip$/i.test(file.name)) {
+      Object.assign(files, await unzipCsvTexts(await file.arrayBuffer()));
+    } else if (/\.csv$/i.test(file.name)) {
+      files[file.name] = await file.text();
+    }
+  }
+  return files;
+}
+function pickLetterboxdMatch(results, entry) {
+  const norm = (t) => normalizeDupTitle(t);
+  const wanted = norm(entry.title);
+  const yearOf = (r) => Number(String(r.release_date || "").slice(0, 4)) || null;
+  const exact = (results || []).filter((r) =>
+    (norm(r.title) === wanted || norm(r.original_title) === wanted)
+    && (!entry.year || yearOf(r) === entry.year));
+  if (exact.length) return exact[0];
+  const yearExact = (results || []).filter((r) =>
+    entry.year && yearOf(r) === entry.year
+    && (norm(r.title).includes(wanted) || wanted.includes(norm(r.title))));
+  return yearExact[0] || null;
+}
+async function prepareLetterboxdImport(entries) {
+  if (!entries.length) {
+    return importFail34("Não achei filmes nesse arquivo. Confira se é o zip exportado do Letterboxd.");
+  }
+  importProgress34(0.05, `Achei ${entries.length} filmes. Casando com o catálogo…`);
+  if (!myItemsLoaded) await loadMyItems().catch(() => {});
+  const matched = new Array(entries.length).fill(null);
+  let cursor = 0; let done = 0;
+  async function worker() {
+    while (cursor < entries.length) {
+      const i = cursor; cursor += 1;
+      const entry = entries[i];
+      try {
+        const data = await tmdbFetch("search/movie", {
+          query: entry.title,
+          ...(entry.year ? { primary_release_year: String(entry.year) } : {}),
+          include_adult: "false",
+        });
+        const hit = pickLetterboxdMatch(data.results, entry);
+        if (hit) {
+          matched[i] = entrySnapshot(hit, MEDIA_TYPES.movie);
+          try {
+            const detail = await tmdbFetch(`movie/${hit.id}`);
+            matched[i].durationMinutes = detail.runtime || null;
+            if (detail.genres?.length) {
+              matched[i].genres = detail.genres.map((g) => g.name).filter(Boolean);
+            }
+          } catch { /* duração fica p/ enriquecimento depois */ }
+        }
+      } catch { /* conta como não encontrado */ }
+      done += 1;
+      importProgress34(0.05 + 0.85 * (done / entries.length),
+        `Casando com o catálogo… ${done} de ${entries.length}`);
+    }
+  }
+  await Promise.all(Array.from(
+    { length: Math.min(4, entries.length) }, worker));
+  let skippedExisting = 0; let unmatched = 0; let possibleDuplicates = 0;
+  const ready = [];
+  const existingDescriptors = [...myItems.values()].map(dupDescriptorForItem);
+  const candidates = [];
+  entries.forEach((entry, i) => {
+    const snapshot = matched[i];
+    if (!snapshot) { unmatched += 1; return; }
+    if (myItems.has(itemKey("movie", "tmdb", snapshot.externalId))) {
+      skippedExisting += 1; return;
+    }
+    candidates.push({ entry, snapshot,
+      descriptor: dupDescriptorForSnapshot(snapshot, MEDIA_TYPES.movie, entry.title) });
+  });
+  await enrichDuplicateCoverHashes(
+    [...existingDescriptors, ...candidates.map((c) => c.descriptor)])
+    .catch(() => {});
+  const seenReady = new Set();
+  candidates.forEach(({ entry, snapshot, descriptor }) => {
+    if (seenReady.has(snapshot.externalId)) { skippedExisting += 1; return; }
+    let best = null;
+    existingDescriptors.forEach((existing) => {
+      const signals = duplicateSignals(descriptor, existing);
+      if (signals.possible && (!best || (signals.confident && !best.confident))) {
+        best = signals;
+      }
+    });
+    // Filme-anime que já está como Anime não entra de novo.
+    if (best?.possible) { possibleDuplicates += 1; return; }
+    seenReady.add(snapshot.externalId);
+    ready.push({ entry: { ...entry, progress: 0 }, snapshot });
+  });
+  importState34 = { source: "letterboxd", ready, skippedExisting,
+    unmatched, possibleDuplicates, total: entries.length };
+  importProgress34(null);
+  settingsMessage("import-message", "");
+  const resumo = document.getElementById("import-resumo");
+  resumo.hidden = false;
+  resumo.className = "import-resumo";
+  const lines = [
+    `Lista lida: <b>${entries.length} filmes</b> do Letterboxd.`,
+    ready.length
+      ? `<b>${ready.length}</b> vão entrar na sua lista (Já assisti/Quero ver, com nota e data).`
+      : "Nenhum filme novo para entrar.",
+    skippedExisting
+      ? `${skippedExisting} já estavam na sua lista e ficam como estão.` : "",
+    possibleDuplicates
+      ? `${possibleDuplicates} ${possibleDuplicates === 1 ? "parece duplicado" : "parecem duplicados"} de título que você já tem (ex.: filme-anime já como Anime) e ${possibleDuplicates === 1 ? "fica" : "ficam"} de fora.`
+      : "",
+    unmatched
+      ? `${unmatched} não foram encontrados no catálogo e ficam de fora.` : "",
+  ].filter(Boolean);
+  resumo.innerHTML = lines.join("<br>");
+  document.getElementById("import-confirmar-btn").hidden = !ready.length;
+  document.getElementById("import-cancelar-btn").hidden = false;
+  document.getElementById("import-buscar-btn").hidden = true;
+}
+
 async function prepareImport34(source, entries) {
   if (!entries.length) {
     return importFail34("Não achei nenhum anime nessa lista. Confira o usuário/arquivo e tente de novo.");
@@ -22379,10 +22754,11 @@ async function confirmImport34() {
     const chunk = ready.slice(start, start + 25);
     const payloads = chunk.map(({ entry, snapshot }) => {
       const total = snapshot.totalEpisodes || null;
+      const isLetterboxd = importState34?.source === "letterboxd";
       const payload = {
         user_id: currentUser().id,
-        media_type: "anime",
-        source: "kitsu",
+        media_type: isLetterboxd ? "movie" : "anime",
+        source: isLetterboxd ? "tmdb" : "kitsu",
         external_id: String(snapshot.externalId),
         title_snapshot: String(snapshot.title || entry.title || "").slice(0, 500),
         poster_url: isStableImageUrl(snapshot.poster)
@@ -22398,6 +22774,10 @@ async function confirmImport34() {
       // Mesmas chaves em todo o lote (o insert em massa do
       // PostgREST usa as chaves do primeiro objeto).
       payload.rating = entry.rating || null;
+      if (isLetterboxd) {
+        payload.started_at = entry.watchedDate || null;
+        payload.finished_at = entry.watchedDate || null;
+      }
       payload.episode_duration_minutes =
         snapshot.episodeDurationMinutes || null;
       payload.genres = snapshot.genres?.length
@@ -22423,6 +22803,8 @@ async function confirmImport34() {
           const lean = { ...payload };
           delete lean.episode_duration_minutes;
           delete lean.genres;
+          delete lean.started_at;
+          delete lean.finished_at;
           const rows = await restFetch("/rest/v1/user_list_items", {
             method: "POST",
             body: lean,
@@ -22481,19 +22863,25 @@ function setupImport34() {
   let source = "mal";
   const malBtn = document.getElementById("import-src-mal");
   const aniBtn = document.getElementById("import-src-anilist");
+  const lbBtn = document.getElementById("import-src-letterboxd");
   if (!malBtn || !aniBtn) return;
   const setSource = (next) => {
     source = next;
     malBtn.classList.toggle("is-active", next === "mal");
     aniBtn.classList.toggle("is-active", next === "anilist");
+    lbBtn?.classList.toggle("is-active", next === "letterboxd");
     malBtn.setAttribute("aria-pressed", String(next === "mal"));
     aniBtn.setAttribute("aria-pressed", String(next === "anilist"));
+    lbBtn?.setAttribute("aria-pressed", String(next === "letterboxd"));
     document.getElementById("import-mal-box").hidden = next !== "mal";
     document.getElementById("import-anilist-box").hidden = next !== "anilist";
+    const lbBox = document.getElementById("import-letterboxd-box");
+    if (lbBox) lbBox.hidden = next !== "letterboxd";
     resetImport34();
   };
   malBtn.addEventListener("click", () => setSource("mal"));
   aniBtn.addEventListener("click", () => setSource("anilist"));
+  lbBtn?.addEventListener("click", () => setSource("letterboxd"));
   const nameOf = (inputId, labelId) => {
     const input = document.getElementById(inputId);
     input?.addEventListener("change", () => {
@@ -22503,6 +22891,11 @@ function setupImport34() {
   };
   nameOf("import-mal-file", "import-mal-file-name");
   nameOf("import-anilist-file", "import-anilist-file-name");
+  document.getElementById("import-letterboxd-file")
+    ?.addEventListener("change", (event) => {
+      document.getElementById("import-letterboxd-file-name").textContent =
+        [...(event.target.files || [])].map((f) => f.name).join(", ");
+    });
   document.getElementById("import-cancelar-btn")
     ?.addEventListener("click", resetImport34);
   document.getElementById("import-confirmar-btn")
@@ -22531,6 +22924,15 @@ function setupImport34() {
             importProgress34(0.1, `Buscando… ${count} títulos até agora`);
           });
           return prepareImport34("mal", entries);
+        }
+        if (source === "letterboxd") {
+          const files = document.getElementById("import-letterboxd-file").files;
+          if (!files?.length) {
+            return importFail34("Escolha o zip exportado do Letterboxd (ou os CSVs).");
+          }
+          importProgress34(0.05, "Lendo o arquivo…");
+          const texts = await readLetterboxdFiles(files);
+          return prepareLetterboxdImport(letterboxdEntriesFromFiles(texts));
         }
         const file = document.getElementById("import-anilist-file").files?.[0];
         if (!file) {
@@ -22886,6 +23288,182 @@ async function openProfileCard() {
   }
 }
 
+
+/* ===== 3.8: setinhas das fileiras (178), atualização ao
+   voltar (186) e Online agora do dono (184) ===== */
+const HOME_ROW_IDS = ["pra-voce-grid", "temporada-grid", "populares-grid",
+  "proxima-grid", "series-alta-grid", "series-populares-grid",
+  "filmes-alta-grid", "filmes-cinema-grid"];
+function refreshRowArrows(grid) {
+  const wrap = grid?.closest?.(".row-wrap");
+  if (!wrap) return;
+  const prev = wrap.querySelector(".row-arrow--prev");
+  const next = wrap.querySelector(".row-arrow--next");
+  const max = grid.scrollWidth - grid.clientWidth;
+  if (prev) prev.disabled = grid.scrollLeft <= 4;
+  if (next) next.disabled = max <= 4 || grid.scrollLeft >= max - 4;
+}
+function setupRowArrows() {
+  HOME_ROW_IDS.forEach((id) => {
+    const grid = document.getElementById(id);
+    if (!grid || grid.closest(".row-wrap")) return;
+    const wrap = document.createElement("div");
+    wrap.className = "row-wrap";
+    wrap.dataset.row = id;
+    grid.parentNode.insertBefore(wrap, grid);
+    wrap.appendChild(grid);
+    [["prev", "‹", "Voltar na fileira"], ["next", "›", "Avançar na fileira"]]
+      .forEach(([dir, label, aria]) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `row-arrow row-arrow--${dir}`;
+        btn.textContent = label;
+        btn.setAttribute("aria-label", aria);
+        btn.addEventListener("click", () => {
+          grid.scrollBy({
+            left: (dir === "next" ? 1 : -1) * Math.max(240, grid.clientWidth * 0.85),
+            behavior: "smooth",
+          });
+        });
+        wrap.appendChild(btn);
+      });
+    grid.addEventListener("scroll", () => refreshRowArrows(grid),
+      { passive: true });
+    new MutationObserver(() => refreshRowArrows(grid))
+      .observe(grid, { childList: true });
+    refreshRowArrows(grid);
+  });
+  window.addEventListener("resize", () => {
+    HOME_ROW_IDS.forEach((id) =>
+      refreshRowArrows(document.getElementById(id)));
+  }, { passive: true });
+}
+
+/* 186: dados vencidos atualizam sozinhos ao voltar pra tela
+   ou pra aba — silencioso, sem piscar nem perder rolagem.
+   TTL curto p/ não virar tempestade de requisições. */
+const AUTO_REFRESH_TTL_MS = 60000;
+const autoRefreshAt = { ranking: 0, home: 0, list: 0, notifications: 0 };
+function maybeAutoRefresh(view) {
+  const now = Date.now();
+  const stale = (key) => {
+    if (!autoRefreshAt[key]) { autoRefreshAt[key] = now; return false; }
+    return now - autoRefreshAt[key] > AUTO_REFRESH_TTL_MS;
+  };
+  if (view === "home" && stale("ranking")) {
+    autoRefreshAt.ranking = now;
+    if (rankingLoaded && !rankingLoading) {
+      rankingLoaded = false;
+      loadRanking();
+    }
+  }
+  if (view === "home" && stale("home")) {
+    autoRefreshAt.home = now;
+    if (homeSectionsLoaded.size) {
+      const mediaType = MEDIA_TYPES[activeMediaType] || MEDIA_TYPES.anime;
+      homeSectionsLoaded.delete(mediaType.id);
+      loadHomeSections(mediaType);
+      loadForYou(mediaType);
+    }
+  }
+  if (view === "list" && currentUser() && myItemsLoaded && stale("list")) {
+    autoRefreshAt.list = now;
+    const before = JSON.stringify([...myItems.values()]
+      .map((i) => [i.id, i.status, i.rating, i.current_episode]));
+    loadMyItems().then(() => {
+      const after = JSON.stringify([...myItems.values()]
+        .map((i) => [i.id, i.status, i.rating, i.current_episode]));
+      if (after !== before && currentView === "list") renderMyList();
+      refreshCardButtons();
+    }).catch(() => {});
+  }
+  if ((view === "notifications" || view === "home")
+      && currentUser() && stale("notifications")) {
+    autoRefreshAt.notifications = now;
+    refreshNotifications().catch(() => {});
+  }
+}
+function setupAutoRefresh() {
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) maybeAutoRefresh(currentView);
+  });
+}
+
+/* 184: Online agora — SÓ o dono (@sizau) vê o botão e a
+   lista. Presença já é broadcast efêmero (id de quem está
+   logado; visitante anônimo). Aqui só foto + @ públicos,
+   nada de e-mail/lista privada. */
+function isSiteOwner() {
+  return String(myProfile?.username || "").toLowerCase() === "sizau";
+}
+function syncOwnerOnlineButton() {
+  const btn = document.getElementById("drawer-online-owner");
+  if (!btn) return;
+  btn.hidden = !isSiteOwner();
+  const badge = document.getElementById("drawer-online-badge");
+  if (badge) {
+    const n = onlineUserIds(presenceState).size;
+    badge.textContent = n ? String(n) : "";
+    badge.hidden = !n || !isSiteOwner();
+  }
+}
+let ownerOnlineOpen = false;
+async function renderOwnerOnline() {
+  if (!isSiteOwner()) return;
+  const content = document.getElementById("people-content");
+  const title = document.getElementById("people-title");
+  if (!content || !title) return;
+  title.textContent = "🟢 Online agora";
+  const ids = [...onlineUserIds(presenceState)];
+  const visitors = Math.max(0,
+    Object.keys(presenceState || {}).filter((k) => k.startsWith("visitor:")).length);
+  content.replaceChildren();
+  const note = document.createElement("p");
+  note.className = "comments__note";
+  note.textContent = ids.length
+    ? `${ids.length} ${ids.length === 1 ? "conta logada" : "contas logadas"} com o site aberto`
+      + (visitors ? ` · +${visitors} visitante${visitors === 1 ? "" : "s"} sem conta` : "")
+    : "Ninguém logado agora além de você.";
+  content.appendChild(note);
+  if (!ids.length) return;
+  await fetchProfilesByIds(ids).catch(() => {});
+  if (!ownerOnlineOpen) return;
+  const grid = document.createElement("div");
+  grid.className = "online-now__grid";
+  ids.map((id) => friendProfiles.get(id)).filter(Boolean)
+    .sort((a, b) => String(a.username).localeCompare(String(b.username)))
+    .forEach((profile) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "online-now__person";
+      btn.appendChild(createAvatarFor(profile, personDisplayName(profile)));
+      const at = document.createElement("span");
+      at.className = "online-now__at";
+      at.textContent = `@${profile.username}`;
+      btn.appendChild(at);
+      btn.setAttribute("aria-label", `Ver perfil de @${profile.username}`);
+      btn.addEventListener("click", () => {
+        ownerOnlineOpen = false;
+        closeModal("people");
+        openPublicProfile(profile.username);
+      });
+      grid.appendChild(btn);
+    });
+  content.appendChild(grid);
+}
+function setupOwnerOnline() {
+  document.getElementById("drawer-online-owner")
+    ?.addEventListener("click", () => {
+      if (!isSiteOwner()) return;
+      ownerOnlineOpen = true;
+      openModal("people");
+      renderOwnerOnline();
+    });
+  document.getElementById("people-close")
+    ?.addEventListener("click", () => { ownerOnlineOpen = false; });
+  syncOwnerOnlineButton();
+}
+
 function init() {
   if (initDone) return; // handlers duplicados quebram a navegação
   initDone = true;
@@ -22914,6 +23492,9 @@ function init() {
   setupNotifications();
   setupCalendar();
   setupPresence();
+  setupRowArrows();
+  setupAutoRefresh();
+  setupOwnerOnline();
   setupSettings34();
   setupPwa();
   setupRouter();

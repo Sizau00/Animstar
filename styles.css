@@ -3059,3 +3059,35 @@ body.is-scrolling .sky *,body.is-scrolling .stars span{animation-play-state:paus
 body.is-logged-in .catalog-type-tabs,.catalog-type-tabs{display:flex!important;margin:.4rem 0 .8rem}
 #catalogo-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:.7rem}
 @media(min-width:820px){#catalogo-grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}}
+
+/* ===== 3.8 (itens 177-188) ===== */
+/* 177: título no máximo 3 linhas, reticências, cards da mesma
+   fileira/grade com a mesma altura (o botão interno também
+   corta — era ele que esticava o card do título gigante). */
+.card{height:100%}
+.grid{align-items:stretch}
+.card__title{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;min-height:calc(1.3em * 2)}
+.card__title-btn{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;text-overflow:ellipsis;overflow-wrap:anywhere;max-width:100%}
+#minha-lista-grid.is-compact .card{height:auto}
+#minha-lista-grid.is-compact .card__title{min-height:0}
+/* 178: setinhas das fileiras; scrollbar escondida, dedo rola */
+.row-wrap{position:relative}
+.row-wrap>ul{scrollbar-width:none !important;-ms-overflow-style:none;scroll-behavior:smooth}
+.row-wrap>ul::-webkit-scrollbar{display:none}
+.row-arrow{position:absolute;top:38%;z-index:5;width:2.4rem;height:2.4rem;border-radius:50%;
+  border:1px solid rgba(167,139,250,.55);background:rgba(10,15,42,.88);color:#fff;
+  font-size:1.35rem;line-height:1;cursor:pointer;display:grid;place-items:center;
+  box-shadow:0 6px 18px rgba(2,4,18,.55);transition:opacity .18s ease,transform .15s ease}
+.row-arrow:hover{transform:scale(1.08)}
+.row-arrow--prev{left:.25rem}.row-arrow--next{right:.25rem}
+.row-arrow[disabled]{opacity:0;pointer-events:none}
+@media(max-width:640px){.row-arrow{width:2.1rem;height:2.1rem;font-size:1.15rem}}
+/* 183: destaque do título vindo do botão "Na minha lista" */
+.card.is-highlighted{outline:3px solid var(--amber);outline-offset:2px;
+  box-shadow:0 0 0 4px rgba(251,191,36,.25),0 18px 40px rgba(2,4,18,.55)}
+/* 184: online agora (só dono) */
+.online-now__grid{display:flex;flex-wrap:wrap;gap:.8rem;margin:.6rem 0}
+.online-now__person{display:flex;flex-direction:column;align-items:center;gap:.3rem;
+  background:none;border:0;color:inherit;font:inherit;cursor:pointer;max-width:5.2rem}
+.online-now__person .avatar{width:3.2rem;height:3.2rem;font-size:1.25rem}
+.online-now__at{font-size:.78rem;color:var(--muted);overflow-wrap:anywhere;text-align:center}

@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=3.7">
+  <link rel="stylesheet" href="styles.css?v=3.8">
 </head>
 <body data-media-type="anime">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -104,10 +104,10 @@
       <span class="drawer__brand">ANIM<em>STAR</em></span>
       <button type="button" class="drawer__close" id="drawer-close" aria-label="Fechar menu">×</button>
     </div>
-    <form class="drawer__search" id="drawer-search-form" role="search">
+    <form class="drawer__search" id="drawer-search-form" role="search" autocomplete="off">
       <label class="visually-hidden" for="drawer-search-input">Busca rápida</label>
       <input id="drawer-search-input" type="search" placeholder="Buscar em tudo…" autocomplete="off" enterkeyhint="search"
-             role="combobox" aria-expanded="false" aria-controls="drawer-search-suggestions" aria-autocomplete="list">
+             role="combobox" aria-expanded="false" aria-controls="drawer-search-suggestions" aria-autocomplete="list" name="animstar-busca-drawer-search-input" data-lpignore="true" data-1p-ignore="true" data-form-type="other" autocapitalize="off" autocorrect="off" spellcheck="false">
       <button type="submit" class="btn btn--cyan btn--small">Buscar</button>
     </form>
     <div class="search-suggestions" id="drawer-search-suggestions" role="listbox"
@@ -115,9 +115,6 @@
     <p class="drawer__search-hint" id="drawer-search-hint">Buscar em tudo: animes, séries, filmes e pessoas</p>
     <nav class="drawer__nav" aria-label="Navegação principal">
       <p class="drawer__section">Descobrir</p>
-      <button type="button" class="drawer__item" data-drawer-route="anime"><span aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg></span> Animes</button>
-      <button type="button" class="drawer__item" data-drawer-route="series"><span aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></span> Séries</button>
-      <button type="button" class="drawer__item" data-drawer-route="movie"><span aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg></span> Filmes</button>
       <button type="button" class="drawer__item" data-drawer-route="season"><span aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></span> Temporada</button>
       <button type="button" class="drawer__item" data-drawer-route="genres"><span aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></span> Gêneros</button>
       <button type="button" class="drawer__item" data-drawer-route="hall"><span aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-trophy"/></svg></span> Calçada da Fama</button>
@@ -127,6 +124,7 @@
       <button type="button" class="drawer__item" data-drawer-route="calendar"><span aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-cal"/></svg></span> Calendário da semana</button>
       <button type="button" class="drawer__item" data-drawer-route="notifications"><span aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg></span> Notificações <span class="drawer__badge" id="drawer-notifications-badge" hidden></span></button>
       <p class="drawer__section">Conta</p>
+      <button type="button" class="drawer__item" id="drawer-online-owner" hidden><span aria-hidden="true">🟢</span> Online agora <span class="drawer__badge" id="drawer-online-badge" hidden></span></button>
       <button type="button" class="drawer__item" data-drawer-route="settings"><span aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg></span> Configurações</button>
       <button type="button" class="drawer__item" data-drawer-route="auth" id="drawer-auth"><span aria-hidden="true">→</span> <span id="drawer-auth-label">Entrar</span></button>
     </nav>
@@ -150,18 +148,17 @@
         <button type="button" class="media-tab" data-media-type="movie" aria-pressed="false">Filmes</button>
       </div>
 
-      <form class="search" id="search-form" role="search">
+      <form class="search" id="search-form" role="search" autocomplete="off">
         <label class="visually-hidden" for="search-input" id="search-label">Buscar anime, série, filme ou pessoa</label>
         <input
           id="search-input"
           type="search"
-          name="q"
           placeholder="Buscar em tudo… ex.: Monster, Dark, Duna"
           autocomplete="off"
           enterkeyhint="search"
           role="combobox" aria-expanded="false"
           aria-controls="search-suggestions" aria-autocomplete="list"
-        >
+         name="animstar-busca-search-input" data-lpignore="true" data-1p-ignore="true" data-form-type="other" autocapitalize="off" autocorrect="off" spellcheck="false">
         <button type="submit" class="btn btn--cyan">Buscar</button>
       </form>
       <!-- 3.2 item 136: prévia de atores/atrizes enquanto digita -->
@@ -236,12 +233,12 @@
         <label class="list-toolbar__search">
           <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
           <span class="visually-hidden">Buscar na minha lista</span>
-          <input id="list-search-input" type="search" placeholder="Buscar na minha lista…" autocomplete="off" enterkeyhint="search">
+          <input id="list-search-input" type="search" placeholder="Buscar na minha lista…" autocomplete="off" enterkeyhint="search" name="animstar-busca-list-search-input" data-lpignore="true" data-1p-ignore="true" data-form-type="other" autocapitalize="off" autocorrect="off" spellcheck="false">
         </label>
-        <button type="button" class="btn btn--ghost btn--small" id="list-filters-toggle" aria-expanded="false" aria-controls="list-filters-sheet">Filtros</button>
+        <button type="button" class="btn btn--ghost btn--small" id="list-filters-toggle" aria-expanded="true" aria-controls="list-filters-sheet">Filtros</button>
         <button type="button" class="btn btn--ghost btn--small" id="list-compact-toggle" aria-pressed="false">Compacto</button>
       </div>
-      <div class="list-filters-sheet" id="list-filters-sheet" hidden>
+      <div class="list-filters-sheet" id="list-filters-sheet">
       <div class="list-filters" id="list-type-filters" role="group" aria-label="Filtrar por tipo">
         <button type="button" class="list-filter is-active" data-type-filter="all" aria-pressed="true">Tudo <span class="list-filter__count" aria-hidden="true"></span></button>
         <button type="button" class="list-filter" data-type-filter="anime" aria-pressed="false">Animes <span class="list-filter__count" aria-hidden="true"></span></button>
@@ -442,10 +439,11 @@
         </div>
         <div class="profile-box" id="config-importar">
           <h3 class="profile-box__title">📥 Importar minha lista</h3>
-          <p class="profile-box__note">Traga sua lista do MyAnimeList ou do AniList. Nada que já está na sua lista é apagado ou trocado — só entra o que falta. Você confere o resumo antes de importar.</p>
+          <p class="profile-box__note">Traga sua lista do MyAnimeList, do AniList ou do Letterboxd. Nada que já está na sua lista é apagado ou trocado — só entra o que falta. Você confere o resumo antes de importar.</p>
           <div class="import-sources" role="group" aria-label="De onde importar">
             <button type="button" class="list-filter is-active" id="import-src-mal" aria-pressed="true">MyAnimeList</button>
             <button type="button" class="list-filter" id="import-src-anilist" aria-pressed="false">AniList</button>
+            <button type="button" class="list-filter" id="import-src-letterboxd" aria-pressed="false">Letterboxd</button>
           </div>
           <div id="import-mal-box">
             <label class="field"><span>Seu usuário no MyAnimeList</span>
@@ -460,6 +458,12 @@
             <label class="btn btn--ghost btn--small profile-photo-btn" for="import-anilist-file">Escolher gdpr_data.json</label>
             <input id="import-anilist-file" type="file" accept=".json,application/json" class="visually-hidden">
             <span class="field__hint" id="import-anilist-file-name"></span>
+          </div>
+          <div id="import-letterboxd-box" hidden>
+            <p class="field__hint">No Letterboxd pelo computador: Settings → Data → Export your data. Escolha o .zip baixado (ou os CSVs watched/ratings/watchlist/diary). Assistidos viram Já assisti, watchlist vira Quero ver e a nota de 5 estrelas vira nota de 10.</p>
+            <label class="btn btn--ghost btn--small profile-photo-btn" for="import-letterboxd-file">Escolher arquivo do Letterboxd</label>
+            <input id="import-letterboxd-file" type="file" accept=".zip,.csv,application/zip,text/csv" multiple class="visually-hidden">
+            <span class="field__hint" id="import-letterboxd-file-name"></span>
           </div>
           <div class="import-progress" id="import-progress" hidden>
             <div class="import-progress__bar"><span id="import-progress-fill"></span></div>
@@ -507,10 +511,10 @@
       </div>
       <div id="amigos-app" hidden>
         <p class="auth-message" id="amigos-aviso" role="status" hidden></p>
-        <form class="search friends-search" id="amigos-busca-form" role="search">
+        <form class="search friends-search" id="amigos-busca-form" role="search" autocomplete="off">
           <label class="visually-hidden" for="amigos-busca-input">Buscar pessoa pelo @ ou nome</label>
           <input id="amigos-busca-input" type="search" placeholder="Buscar pessoa pelo @ ou nome… ex.: @sizau"
-                 autocomplete="off" enterkeyhint="search">
+                 autocomplete="off" enterkeyhint="search" name="animstar-busca-amigos-busca-input" data-lpignore="true" data-1p-ignore="true" data-form-type="other" autocapitalize="off" autocorrect="off" spellcheck="false">
           <button type="submit" class="btn btn--cyan">Buscar</button>
         </form>
         <div id="amigos-resultados"></div>
@@ -676,9 +680,9 @@
         <h2 class="section__title" id="catalogo-title">Catálogo</h2>
         <p class="section__season" id="catalogo-count"></p>
       </div>
-      <form class="search catalog-search" id="catalogo-busca-form" role="search">
+      <form class="search catalog-search" id="catalogo-busca-form" role="search" autocomplete="off">
         <label class="visually-hidden" for="catalogo-busca-input">Buscar anime, série, filme ou pessoa</label>
-        <input id="catalogo-busca-input" type="search" placeholder="Buscar em tudo… ex.: Monster, Dark, Duna" autocomplete="off" enterkeyhint="search">
+        <input id="catalogo-busca-input" type="search" placeholder="Buscar em tudo… ex.: Monster, Dark, Duna" autocomplete="off" enterkeyhint="search" name="animstar-busca-catalogo-busca-input" data-lpignore="true" data-1p-ignore="true" data-form-type="other" autocapitalize="off" autocorrect="off" spellcheck="false">
         <button type="submit" class="btn btn--cyan">Buscar</button>
       </form>
       <div class="media-tabs catalog-type-tabs" role="group" aria-label="Tipo do catálogo">
@@ -897,7 +901,7 @@
     </p>
     <!-- Versão atual (pedido do Sizau): texto preenchido pelo
          app.js a partir de ANIMSTAR_VERSION, p/ nunca dessincronizar. -->
-    <p class="footer__version" id="footer-version">ANIMSTAR 3.7</p>
+    <p class="footer__version" id="footer-version">ANIMSTAR 3.8</p>
   </footer>
 
   <!-- Modal de entrar / criar conta -->
@@ -1020,7 +1024,7 @@
       <div class="favorites-picker__tools">
         <label class="visually-hidden" for="favorites-search">Buscar título para favoritar</label>
         <input id="favorites-search" type="search" placeholder="Buscar na sua lista ou no catálogo…"
-               autocomplete="off" enterkeyhint="search">
+               autocomplete="off" enterkeyhint="search" name="animstar-busca-favorites-search" data-lpignore="true" data-1p-ignore="true" data-form-type="other" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label class="visually-hidden" for="favorites-type">Tipo para buscar no catálogo</label>
         <select id="favorites-type" class="list-select">
           <option value="anime">Animes</option>
@@ -1047,6 +1051,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=3.7"></script>
+  <script src="app.js?v=3.8"></script>
 </body>
 </html>
