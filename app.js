@@ -61,7 +61,7 @@ const MAL_CONFIG = {
 /* Versão do site: fonte única p/ o rodapé discreto.
    Ao subir versão nova, trocar aqui + ?v= no index.html +
    CACHE_NAME no sw.js (tudo com o nome que o Sizau der). */
-const ANIMSTAR_VERSION = "3.9";
+const ANIMSTAR_VERSION = "3.9.1";
 function renderFooterVersion() {
   const el = document.getElementById("footer-version");
   if (el) el.textContent = `ANIMSTAR ${ANIMSTAR_VERSION}`;
@@ -1089,6 +1089,11 @@ function malBroadcastToBrasilia(broadcast) {
   return { weekday: day, time: `${hh}:${mm}`,
     label: `${MAL_WEEKDAYS_PT[day]} às ${hh}:${mm}` };
 }
+function malDurationMinutes(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return Math.max(1, Math.round(value / 60));
+}
 function malMeanLabel(mean) {
   const value = Number(mean);
   if (!Number.isFinite(value) || value <= 0) return null;
@@ -1097,7 +1102,7 @@ function malMeanLabel(mean) {
 }
 // MAL_PURE_END
 
-const MAL_CACHE_KEY = "animstar.mal.v2"; // v28: inclui a capa do MAL
+const MAL_CACHE_KEY = "animstar.mal.v3"; // 3.9.1: inclui duração do episódio (item 196)
 let malCache = null;
 function loadMalCache() {
   if (malCache) return malCache;
@@ -1109,7 +1114,7 @@ function loadMalCache() {
 function saveMalCache() {
   try {
     const entries = Object.entries(loadMalCache())
-      .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 300);
+      .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 800);
     malCache = Object.fromEntries(entries);
     localStorage.setItem(MAL_CACHE_KEY, JSON.stringify(malCache));
   } catch { /* sem localStorage: cache só nesta visita */ }
@@ -1119,7 +1124,8 @@ async function fetchMalAnime(kitsuId) {
   if (!MAL_CONFIG.clientId) return null;
   const key = String(kitsuId);
   const cached = loadMalCache()[key];
-  if (cached && Date.now() - (cached.at || 0) < 24 * 60 * 60 * 1000) {
+  if (cached && Date.now() - (cached.at || 0) < 24 * 60 * 60 * 1000
+      && (!cached.data || cached.data.durationFieldPresent)) {
     return cached.data || null;
   }
   if (malInFlight.has(key)) return malInFlight.get(key);
@@ -1149,7 +1155,7 @@ async function fetchMalAnime(kitsuId) {
       if (!response) {
         response = await fetch(
           `${MAL_CONFIG.api}/anime/${encodeURIComponent(malId)}`
-          + "?fields=mean,broadcast,status,start_date,num_episodes,title,main_picture",
+          + "?fields=mean,broadcast,status,start_date,num_episodes,title,main_picture,average_episode_duration",
           { headers: { "X-MAL-CLIENT-ID": MAL_CONFIG.clientId } });
       }
       if (!response.ok) throw new Error(`MAL respondeu ${response.status}`);
@@ -1165,6 +1171,11 @@ async function fetchMalAnime(kitsuId) {
         // a Kitsu não tem capa utilizável. Só para exibir; a URL
         // assinada da Kitsu continua fora do banco.
         picture: data.main_picture?.large || data.main_picture?.medium || null,
+        // 3.9.1 item 196: duração média do episódio (MAL manda
+        // em segundos). Ponte antiga não manda o campo: fica
+        // null e o site usa a Kitsu, sem erro na tela.
+        durationMinutes: malDurationMinutes(data.average_episode_duration),
+        durationFieldPresent: "average_episode_duration" in data,
       };
       loadMalCache()[key] = { at: Date.now(), data: result };
       saveMalCache();
@@ -2059,7 +2070,18 @@ function episodesWatched(item) {
   return current;
 }
 
+/* 3.9.1 item 196: duração de anime vem do MyAnimeList
+   (fonte principal, decisão do Sizau); Kitsu só quando o
+   MAL não informa. Série/filme seguem TMDB. */
+function malDurationForItem(item) {
+  if (!item || item.source !== "kitsu" || item.media_type !== "anime") return null;
+  const minutes = Number(
+    loadMalCache()[String(item.external_id)]?.data?.durationMinutes);
+  return Number.isFinite(minutes) && minutes > 0 ? minutes : null;
+}
 function itemDurationMinutes(item) {
+  const mal = malDurationForItem(item);
+  if (mal) return mal;
   const saved = Number(item.episode_duration_minutes);
   if (Number.isFinite(saved) && saved > 0) return saved;
   const cached = durationCache.get(durationCacheKey(item.source, item.external_id));
@@ -2092,6 +2114,7 @@ function isMissingTableError(error) {
    anime; detalhe da TMDB p/ série/filme). Se as colunas já
    existirem, grava de volta para não buscar de novo. */
 const itemMetaTried = new Set();
+const malDurationTried = new Set(); // 3.9.1 item 196
 async function ensureItemDurations(items) {
   const list = items || [];
   const needsMeta = (item) => {
@@ -2164,14 +2187,43 @@ async function ensureItemDurations(items) {
   }
   if (missing.length) { saveDurationCache(); saveSeasonCountsCache(); }
 
+  /* 3.9.1 item 196: duração do MAL p/ todo anime da lista
+     (assistido ou Quero ver), em lotes educados — no máximo
+     24 por chamada, 3 de cada vez, cache no aparelho; as
+     próximas aberturas continuam de onde parou. Sem duração
+     conhecida primeiro. Ponte antiga/sem resposta: fica a
+     Kitsu e tenta de novo numa próxima visita. */
+  const malCandidates = list.filter((item) =>
+    item.source === "kitsu" && item.media_type === "anime"
+    && (episodesWatched(item) > 0 || item.status === "want"
+      || item.status === "completed")
+    && !malDurationForItem(item)
+    && !malDurationTried.has(String(item.external_id)))
+    .sort((a, b) =>
+      (itemDurationMinutes(a) ? 1 : 0) - (itemDurationMinutes(b) ? 1 : 0))
+    .slice(0, 24);
+  malCandidates.forEach((item) =>
+    malDurationTried.add(String(item.external_id)));
+  let malCursor = 0;
+  await Promise.all(Array.from(
+    { length: Math.min(3, malCandidates.length) }, async () => {
+      while (malCursor < malCandidates.length) {
+        const item = malCandidates[malCursor];
+        malCursor += 1;
+        await fetchMalAnime(item.external_id).catch(() => null);
+      }
+    }));
+
   // Backfill silencioso no banco (só colunas que já existem).
   if (currentUser() && (durationColumnAvailable !== false
       || seasonCountsColumnAvailable !== false || genresColumnAvailable !== false)) {
     for (const item of list) {
       if (!item.id) continue;
       const patch = {};
-      if (!item.episode_duration_minutes && itemDurationMinutes(item)
-          && durationColumnAvailable !== false) {
+      const malMinutes = malDurationForItem(item);
+      if (durationColumnAvailable !== false
+          && ((malMinutes && Number(item.episode_duration_minutes) !== malMinutes)
+            || (!item.episode_duration_minutes && itemDurationMinutes(item)))) {
         patch.episode_duration_minutes = itemDurationMinutes(item);
       }
       if (item.media_type === "series" && !item.season_counts && itemSeasonCounts(item)
@@ -8723,6 +8775,9 @@ function renderDetail(detail, failed = false) {
           const dd = fact.querySelector("dd");
           const dt = fact.querySelector("dt");
           fetchMalAnime(snapshot.externalId).then((mal) => {
+            if (mal?.durationMinutes) {
+              snapshot.episodeDurationMinutes = mal.durationMinutes;
+            }
             const label = malMeanLabel(mal?.mean);
             if (!dd.isConnected) return;
             if (label) {
@@ -14730,7 +14785,7 @@ const HELP_CONTENT = {
       ["🎲 Roleta do Quero ver",
         "Não sabe o que assistir? A roleta gira entre os títulos guardados em “Quero ver” e cai em um. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
       ["⏳ Tempo do Quero ver",
-        "No topo da Minha lista, o selinho dourado soma quanto tempo de maratona te espera no Quero ver: episódios × duração de cada título (filme conta a duração dele). Título sem duração ou sem total de episódios na fonte fica fora da conta e aparece como “+N sem duração conhecida” — nada é inventado."],
+        "No topo da Minha lista, o selinho dourado soma quanto tempo de maratona te espera no Quero ver: episódios × duração de cada título — anime pela duração do MyAnimeList (Kitsu só quando o MAL não informa), filme pela duração dele. Título sem duração ou sem total de episódios na fonte fica fora da conta e aparece como “+N sem duração conhecida” — nada é inventado."],
       ["Voltar do celular",
         "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
     ],

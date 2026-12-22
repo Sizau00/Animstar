@@ -1,4 +1,4 @@
-/* Service worker do ANIMSTAR 3.9.
+/* Service worker do ANIMSTAR 3.9.1.
  *
  * Guarda SÓ a casca do site (página, CSS, JS, ícones e imagens
  * do fundo) para o app abrir rápido e funcionar como aplicativo.
@@ -12,12 +12,12 @@
  * uma versão nova do site, troque o número em CACHE_NAME. */
 "use strict";
 
-const CACHE_NAME = "animstar-3.9";
+const CACHE_NAME = "animstar-3.9.1";
 const SHELL = [
   "./",
   "index.html",
-  "styles.css?v=3.9",
-  "app.js?v=3.9",
+  "styles.css?v=3.9.1",
+  "app.js?v=3.9.1",
   "manifest.webmanifest",
   "icons/icon-192.png",
   "icons/icon-512.png",
@@ -31,7 +31,7 @@ const SHELL = [
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      // cache:"reload" — mesmo com ?v=3.9 igual, busca os
+      // cache:"reload" — mesmo com ?v=3.9.1 igual, busca os
       // arquivos corrigidos na rede, não o HTTP cache velho.
       .then((cache) => cache.addAll(
         SHELL.map((url) => new Request(url, { cache: "reload" }))))
