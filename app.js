@@ -61,7 +61,7 @@ const MAL_CONFIG = {
 /* Versão do site: fonte única p/ o rodapé discreto.
    Ao subir versão nova, trocar aqui + ?v= no index.html +
    CACHE_NAME no sw.js (tudo com o nome que o Sizau der). */
-const ANIMSTAR_VERSION = "3.8";
+const ANIMSTAR_VERSION = "3.9";
 function renderFooterVersion() {
   const el = document.getElementById("footer-version");
   if (el) el.textContent = `ANIMSTAR ${ANIMSTAR_VERSION}`;
@@ -625,11 +625,6 @@ function syncMediaTypeUI() {
       img.src = img.dataset.src;
       img.removeAttribute("data-src");
     });
-  const surpriseHint = document.getElementById("surprise-hint");
-  if (surpriseHint) {
-    surpriseHint.textContent =
-      `Um ${type.singular} aleatório, com maior chance do que você costuma assistir.`;
-  }
 }
 
 /* Seções da página inicial de cada tipo, carregadas uma vez
@@ -2799,7 +2794,6 @@ function updateAuthUI() {
   document.body.classList.toggle("is-logged-in", Boolean(user));
   if (typeof syncOwnerOnlineButton === "function") syncOwnerOnlineButton();
   const greeting = document.getElementById("home-greeting");
-  const greetingSub = document.getElementById("home-greeting-sub");
   if (greeting) {
     const hour = new Date().getHours();
     const hello = hour < 5 ? "Boa madrugada" : hour < 12 ? "Bom dia"
@@ -2807,7 +2801,6 @@ function updateAuthUI() {
     const first = profileDisplayName().split(" ")[0];
     greeting.textContent = `${hello}, ${first} 🌙`;
     greeting.hidden = !user;
-    if (greetingSub) greetingSub.hidden = !user;
   }
   const chip = document.getElementById("user-chip");
   const button = document.getElementById("auth-top");
@@ -5011,13 +5004,18 @@ function duplicateSignals(a, b) {
     || (coverClose && (epsEqual || durationClose))
     || (coverVeryClose && (title.similar || genresStrong))
     || (featureClose && yearEqual && genresStrong && coverClose);
+  // 189: duração+gêneros sozinhos NUNCA bastam (KonoSuba x
+  // Shrek, mesma duração e gêneros parecidos, virou falso
+  // duplicado na 3.8). Sem título/capa, filme x filme só
+  // avisa com ano igual CONHECIDO, duração exata e gêneros
+  // quase idênticos — Legend of He x 罗小黑战记 (2019, 1h41,
+  // Animação/Fantasia nos dois) continua caindo na caixa.
+  const featureOnly = featureClose && durA === durB && yearEqual
+    && commonGenres >= 2 && genreJaccard >= 0.5;
   const possible = confident
     || title.exact
     || coverClose
-    || (featureClose && yearEqual && genresStrong)
-    || (featureClose && durA === durB && yearEqual && commonGenres >= 1)
-    || (featureClose && durA === durB && genresStrong
-      && (!a.year || !b.year))
+    || featureOnly
     || (title.similar && (epsEqual || (durationClose && genresStrong)));
   return { confident, possible, reasons, hashDist };
 }
@@ -5355,6 +5353,39 @@ async function enrichDuplicateCoverHashes(descriptors) {
   saveCoverHashCache();
   return descriptors;
 }
+/* 189: ano é sinal decisivo no filme x filme (Legend of He
+   2019 x 2019 avisa; KonoSuba 2019 x Shrek 2001 não). Item
+   da lista nem sempre tem ano guardado: busca o ano só dos
+   candidatos a filme duplicado sem ano, com teto. */
+async function enrichDuplicateYears(descriptors) {
+  const wanted = new Map();
+  dupCandidatePairs(descriptors).forEach(([a, b]) => {
+    const featureLike = (d) => Number(d.duration) >= 40
+      && (!d.totalEpisodes || d.totalEpisodes === 1);
+    if (!featureLike(a) || !featureLike(b)) return;
+    if (Math.abs(Number(a.duration) - Number(b.duration)) > 2) return;
+    [a, b].forEach((d) => {
+      if (!d.year && d.item) wanted.set(d.key, d);
+    });
+  });
+  const list = [...wanted.values()].slice(0, 24);
+  await Promise.all(list.map(async (d) => {
+    try {
+      if (d.source === "kitsu") {
+        const detail = await fetchAnimeDetail(d.item.external_id);
+        d.year = Number(String(detail?.attrs?.startDate || "")
+          .slice(0, 4)) || null;
+      } else if (d.source === "tmdb") {
+        const path = `${d.mediaType === "movie" ? "movie" : "tv"}/`
+          + encodeURIComponent(d.item.external_id);
+        const data = await tmdbFetch(path);
+        d.year = Number(String(data.release_date
+          || data.first_air_date || "").slice(0, 4)) || null;
+      }
+    } catch { /* sem ano, detector fica conservador */ }
+  }));
+  return descriptors;
+}
 let dupDetectCache = { signature: "", pairs: null };
 function dupItemsSignature(items) {
   return items.map((i) => [i.media_type, i.source, i.external_id,
@@ -5368,6 +5399,7 @@ async function detectDuplicatePairs(items) {
     return dupDetectCache.pairs;
   }
   const descriptors = items.map(dupDescriptorForItem);
+  await enrichDuplicateYears(descriptors);
   await enrichDuplicateCoverHashes(descriptors);
   const pairs = findDuplicatePairs(descriptors, dupDismissedPairs());
   dupDetectCache = { signature, pairs };
@@ -5396,6 +5428,7 @@ async function findCrossDuplicateForSnapshot(snapshot, mediaType, extraTitle = n
       !== candidate.key)
     .map(dupDescriptorForItem);
   const all = [candidate, ...existing];
+  await enrichDuplicateYears(all);
   await enrichDuplicateCoverHashes(all);
   let best = null;
   existing.forEach((descriptor) => {
@@ -7062,8 +7095,8 @@ async function fetchTmdbDetail(mediaType, externalId) {
   const path = `${mediaType.tmdbPath}/${encodeURIComponent(externalId)}`;
   const data = await tmdbFetch(path, {
     append_to_response: mediaType.id === "movie"
-      ? "credits,release_dates,videos,watch/providers"
-      : "credits,content_ratings,videos,watch/providers",
+      ? "credits,release_dates,videos,watch/providers,recommendations,similar"
+      : "credits,content_ratings,videos,watch/providers,recommendations,similar",
   });
 
   let overview = (data.overview || "").trim();
@@ -7196,8 +7229,54 @@ async function fetchTmdbDetail(mediaType, externalId) {
     detail.seasonCounts = null;
   }
 
+  // 191 Parecidos: franquia primeiro (coleção do filme, em
+  // ordem de lançamento — Shrek -> 2 -> 3), depois
+  // recomendações/parecidos da TMDB. Sem o próprio título,
+  // sem repetir, sem animação japonesa (mora em Animes).
+  const similarSeen = new Set([String(externalId)]);
+  const similarEntries = [];
+  const pushSimilar = (entry, franchise) => {
+    if (!entry?.id || similarSeen.has(String(entry.id))) return;
+    if (isJapaneseAnimation(entry)) return;
+    similarSeen.add(String(entry.id));
+    similarEntries.push({ entry, franchise: Boolean(franchise) });
+  };
+  if (mediaType.id === "movie" && data.belongs_to_collection?.id) {
+    try {
+      const collection = await tmdbFetch(
+        `collection/${encodeURIComponent(data.belongs_to_collection.id)}`);
+      (collection.parts || [])
+        .slice()
+        .sort((a, b) => String(a.release_date || "9999")
+          .localeCompare(String(b.release_date || "9999")))
+        .forEach((part) => pushSimilar(part, true));
+    } catch { /* sem coleção, ficam os parecidos */ }
+  }
+  (data.recommendations?.results || []).forEach((e) => pushSimilar(e, false));
+  (data.similar?.results || []).forEach((e) => pushSimilar(e, false));
+  detail.similarEntries = similarEntries.slice(0, 20);
+
   tmdbDetailCache.set(cacheKey, detail);
   return detail;
+}
+
+/* 191: fileira "Parecidos" na página do título (abaixo do
+   elenco em série/filme; abaixo de Relacionados em anime).
+   Cards enxutos clicáveis, estado "na minha lista" normal. */
+function buildSimilarSection(entries, mediaType) {
+  if (!entries?.length) return null;
+  const wrap = document.createElement("div");
+  wrap.className = "detail__similar";
+  const heading = document.createElement("h3");
+  heading.className = "detail__subtitle";
+  heading.textContent = "Parecidos";
+  const row = document.createElement("div");
+  row.className = "detail__similar-row";
+  entries.forEach(({ entry }) =>
+    row.appendChild(createCard(entry, mediaType,
+      { showFormat: mediaType.id === "anime" })));
+  wrap.append(heading, row);
+  return wrap;
 }
 
 /* Snapshot de card/lista ganha os metadados do detalhe TMDB. */
@@ -8488,6 +8567,9 @@ function renderTmdbDetail(detail, failed = false) {
       });
       info.append(castTitle, castRow);
     }
+    const similarSection = buildSimilarSection(
+      detail.similarEntries, mediaType);
+    if (similarSection) info.appendChild(similarSection);
   }
 
   const listArea = document.createElement("div");
@@ -8693,6 +8775,10 @@ function renderDetail(detail, failed = false) {
   relationsArea.className = "detail__relations";
   relationsArea.id = "detalhes-relacionados";
   info.appendChild(relationsArea);
+  const similarArea = document.createElement("div");
+  similarArea.id = "detalhes-parecidos";
+  info.appendChild(similarArea);
+  if (detail?.genres?.length) loadAnimeSimilar(snapshot, detail.genres);
 
   const listArea = document.createElement("div");
   listArea.className = "detail__list-area";
@@ -8717,6 +8803,47 @@ function renderDetail(detail, failed = false) {
   renderWhoWatched();
   renderComments();
   if (detail) applyPendingScroll();
+}
+
+/* 191 (anime): parecidos pelos gêneros do título na Kitsu,
+   mais populares primeiro, fora ele mesmo e a franquia. */
+async function loadAnimeSimilar(snapshot, genres) {
+  const token = detailState;
+  const slug = String(genres[0] || "").trim().toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  if (!slug) return;
+  try {
+    const { items } = await fetchAnimePage({
+      sort: "-userCount",
+      "page[limit]": "20",
+      "filter[categories]": slug,
+      "fields[anime]":
+        "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
+    });
+    if (detailState !== token || currentView !== "detail") return;
+    const area = document.getElementById("detalhes-parecidos");
+    if (!area) return;
+    const excluded = new Set([String(snapshot.externalId)]);
+    const relations = detailState.relations;
+    if (relations && typeof relations === "object") {
+      [relations.previous, relations.next,
+        ...(relations.related || [])].forEach((rel) => {
+          if (rel?.snapshot?.externalId) {
+            excluded.add(String(rel.snapshot.externalId));
+          }
+        });
+    }
+    const entries = dedupeCatalogEntries(items, MEDIA_TYPES.anime)
+      .filter((entry) => !excluded.has(String(entry.id)))
+      .slice(0, 20)
+      .map((entry) => ({ entry, franchise: false }));
+    const section = buildSimilarSection(entries, MEDIA_TYPES.anime);
+    if (section) {
+      area.replaceChildren(section);
+      enhanceScrollRows(area);
+      refreshCardButtons();
+    }
+  } catch { /* parecidos são bônus: sem eles, página igual */ }
 }
 
 function setupDetail() {
@@ -10428,30 +10555,20 @@ function updateCatalogHead() {
     total !== null && (mediaType.source === "kitsu" || total < 20001)
     ? `${total.toLocaleString("pt-BR")} títulos · mostrando ${entries.length.toLocaleString("pt-BR")}`
     : `mostrando ${entries.length.toLocaleString("pt-BR")} títulos`;
-  const notes = [];
-  if (isAll) {
-    notes.push(mediaType.source === "kitsu"
-      ? "Ranking de tudo o que a Kitsu tem cadastrado, do mais popular ao menos popular. Use “Carregar mais” para continuar descendo."
-      : "Ranking de tudo o que a TMDB tem cadastrado, do mais popular ao menos popular. A TMDB não informa o total exato quando ele é muito grande e limita quantas páginas dá para carregar.");
-  }
-  if (sort === "nome") {
-    notes.push("Ordenado de A a Z entre os títulos carregados (carregue mais para ampliar). Popularidade, nota e data ordenam no catálogo inteiro da fonte.");
-  } else if (sort === "nota" && mediaType.source === "tmdb") {
-    notes.push("Nota: só títulos com pelo menos 200 votos na TMDB, para não aparecer nota 10 de título quase sem voto.");
-  }
-  document.getElementById("catalogo-note").textContent = notes.join(" ");
   fillGenreSelect(document.getElementById("catalogo-genero"), mediaType.id, genreId,
     { allLabel: "Todos os gêneros" });
   fillSortSelect(document.getElementById("catalogo-ordem"), sort);
   const more = document.getElementById("catalogo-carregar-mais");
-  const hasMore = catalogState.totalPages
-    ? catalogState.page <= catalogState.totalPages
-    : (total === null || entries.length < total);
+  const hasMore = Boolean(catalogState.buffer?.length)
+    || (catalogState.totalPages
+      ? catalogState.page <= catalogState.totalPages
+      : (total === null || entries.length < total));
   more.hidden = !hasMore;
   more.disabled = loading;
   more.textContent = loading ? "Carregando…" : "Carregar mais";
 }
 
+const CATALOG_PAGE_SIZE = 23; // 194: fileiras proporcionais
 async function loadCatalogPage() {
   const state = document.getElementById("catalogo-state");
   const grid = document.getElementById("catalogo-grid");
@@ -10465,7 +10582,7 @@ async function loadCatalogPage() {
     if (catalogState.mediaType.id === "anime") {
       const params = {
         sort: kitsuSortBy(catalogState.sort),
-        "page[limit]": "20",
+        "page[limit]": String(CATALOG_PAGE_SIZE),
         "page[offset]": String(catalogState.offset),
         "fields[anime]":
           "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
@@ -10485,15 +10602,27 @@ async function loadCatalogPage() {
         extra.with_genres = String(catalogState.genreId);
       }
       if (catalogState.sort === "nota") extra["vote_count.gte"] = "200";
-      const data = await tmdbFetch(
-        `discover/${catalogState.mediaType.tmdbPath}`,
-        { ...extra, include_adult: "false", page: String(catalogState.page) });
-      entries = filterJapaneseAnimation(
-        Array.isArray(data.results) ? data.results : []);
-      total = Number(data.total_results) || null;
-      // A TMDB só deixa paginar até a página 500.
-      catalogState.totalPages = Math.min(Number(data.total_pages) || 1, 500);
-      catalogState.page += 1;
+      // 194: TMDB pagina de 20 em 20; buffer entrega exatos
+      // 23 por clique, sem repetir nem pular título.
+      catalogState.buffer = catalogState.buffer || [];
+      while (catalogState.buffer.length < CATALOG_PAGE_SIZE
+          && (!catalogState.totalPages
+            || catalogState.page <= catalogState.totalPages)) {
+        const data = await tmdbFetch(
+          `discover/${catalogState.mediaType.tmdbPath}`,
+          { ...extra, include_adult: "false", page: String(catalogState.page) });
+        if (token !== catalogState.token) return;
+        catalogState.buffer.push(...filterJapaneseAnimation(
+          Array.isArray(data.results) ? data.results : []));
+        total = Number(data.total_results) || null;
+        catalogState.total = total;
+        // A TMDB só deixa paginar até a página 500.
+        catalogState.totalPages = Math.min(Number(data.total_pages) || 1, 500);
+        catalogState.page += 1;
+        if (!data.results?.length) break;
+      }
+      entries = catalogState.buffer.splice(0, CATALOG_PAGE_SIZE);
+      total = catalogState.total;
     }
     if (token !== catalogState.token || currentView !== "catalog") return;
     catalogState.entries.push(...dedupeCatalogEntries(entries,
@@ -10552,7 +10681,7 @@ function showCatalogView(mediaTypeId, genreId, sort = "popularidade", { scroll =
   }
   catalogState = {
     mediaType, genreId: validGenre, sort,
-    offset: 0, page: 1, total: null, totalPages: null, entries: [], loading: false,
+    offset: 0, page: 1, total: null, totalPages: null, entries: [], buffer: [], loading: false,
     token: (catalogState?.token || 0) + 1,
   };
   grid.replaceChildren();
@@ -10660,11 +10789,6 @@ function updateReleasesHead() {
     mediaType.id === "movie" ? "Filmes — lançamentos" : "Séries — lançamentos";
   document.getElementById("temporada-completa-count").textContent =
     mediaType.id === "movie" ? "janela de estreia no Brasil (TMDB)" : "por data de estreia (TMDB)";
-  document.getElementById("lancamentos-note").textContent = mediaType.id === "movie"
-    ? "Recentes: estreias no Brasil nos últimos 60 dias. Próximos: estreias no Brasil nos próximos 6 meses. A data no card é a de lançamento original na TMDB — em relançamento, ela pode ser antiga mesmo com estreia nova no Brasil."
-    : "Recentes: séries que estrearam nos últimos 45 dias. Próximas: estreias dos próximos 6 meses. As datas são as da primeira exibição na TMDB.";
-  document.getElementById("lancamentos-note").textContent +=
-    " Ordenar por nome vale entre os títulos carregados.";
   document.getElementById("lancamentos-recentes-title").textContent =
     mediaType.id === "movie" ? "Nos cinemas / lançamentos recentes" : "Estreando agora / recentes";
   document.getElementById("lancamentos-proximos-title").textContent =
@@ -21917,12 +22041,108 @@ window.addEventListener("scroll", () => {
     document.body.classList.remove("is-scrolling"), 160);
 }, { passive: true });
 
+/* 195: aviso de nova versão. Quem está com o site aberto
+   quando uma versão nova sobe vê um aviso curto com botão
+   de recarregar, uma vez por versão. Detecção: versão no
+   index.html publicado (app.js?v=) + service worker novo.
+   Quem ainda está numa versão sem este código não recebe o
+   aviso da 3.9 — recebe a partir da próxima. */
+// UPDATE_PURE_START
+function parsePublishedVersion(html) {
+  const match = String(html || "").match(/app\.js\?v=([0-9][0-9A-Za-z.]*)/);
+  return match ? match[1] : null;
+}
+function shouldShowUpdateNotice(current, published, dismissed) {
+  return Boolean(published && published !== current
+    && published !== dismissed);
+}
+// UPDATE_PURE_END
+let updateNoticeShownFor = null;
+function showUpdateNotice(publishedVersion) {
+  const label = publishedVersion || "nova";
+  if (updateNoticeShownFor === label) return;
+  updateNoticeShownFor = label;
+  document.getElementById("update-notice")?.remove();
+  const banner = document.createElement("div");
+  banner.className = "update-notice";
+  banner.id = "update-notice";
+  banner.setAttribute("role", "status");
+  const text = document.createElement("span");
+  text.textContent = publishedVersion
+    ? `✨ Nova versão do ANIMSTAR (${publishedVersion}) no ar. Recarrega pra ver as novidades.`
+    : "✨ Nova versão do ANIMSTAR no ar. Recarrega pra ver as novidades.";
+  const reload = document.createElement("button");
+  reload.type = "button";
+  reload.className = "btn btn--cyan btn--small";
+  reload.textContent = "Recarregar";
+  reload.addEventListener("click", () => {
+    try {
+      localStorage.setItem("animstar.update.dismissed", label);
+    } catch { /* sem storage, recarrega igual */ }
+    location.reload();
+  });
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.className = "update-notice__dismiss";
+  dismiss.textContent = "×";
+  dismiss.setAttribute("aria-label", "Esconder aviso de nova versão");
+  dismiss.addEventListener("click", () => {
+    try {
+      localStorage.setItem("animstar.update.dismissed", label);
+    } catch { /* idem */ }
+    banner.remove();
+  });
+  banner.append(text, reload, dismiss);
+  document.body.appendChild(banner);
+}
+let lastUpdateCheckAt = 0;
+async function checkForNewVersion() {
+  const now = Date.now();
+  if (now - lastUpdateCheckAt < 5 * 60 * 1000) return;
+  lastUpdateCheckAt = now;
+  try {
+    const response = await fetch(`index.html?versao=${now}`,
+      { cache: "no-store", headers: { Accept: "text/html" } });
+    if (!response.ok) return;
+    const published = parsePublishedVersion(await response.text());
+    let dismissed = null;
+    try {
+      dismissed = localStorage.getItem("animstar.update.dismissed");
+    } catch { /* sem storage */ }
+    if (shouldShowUpdateNotice(ANIMSTAR_VERSION, published, dismissed)) {
+      showUpdateNotice(published);
+    }
+  } catch { /* sem internet, sem aviso */ }
+}
+function setupUpdateNotice(registration) {
+  setTimeout(checkForNewVersion, 5000);
+  setInterval(checkForNewVersion, 15 * 60 * 1000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) checkForNewVersion();
+  });
+  registration?.addEventListener?.("updatefound", () => {
+    const worker = registration.installing;
+    worker?.addEventListener?.("statechange", () => {
+      if (worker.state === "installed"
+          && navigator.serviceWorker.controller) {
+        checkForNewVersion().then(() => {
+          if (!document.getElementById("update-notice")) {
+            showUpdateNotice(null);
+          }
+        });
+      }
+    });
+  });
+}
+
 function setupPwa() {
   if ("serviceWorker" in navigator
       && (location.protocol === "https:" || location.hostname === "localhost")) {
-    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((r) => r.update()).catch(() => {}).catch(() => {
-      /* sem service worker o site funciona igual, só não instala */
-    });
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" })
+      .then((r) => { setupUpdateNotice(r); return r.update(); })
+      .catch(() => setupUpdateNotice(null));
+  } else {
+    setupUpdateNotice(null);
   }
   const footerButton = document.getElementById("install-app");
   const card = document.getElementById("install-card");
@@ -22622,6 +22842,9 @@ async function prepareLetterboxdImport(entries) {
     candidates.push({ entry, snapshot,
       descriptor: dupDescriptorForSnapshot(snapshot, MEDIA_TYPES.movie, entry.title) });
   });
+  await enrichDuplicateYears(
+    [...existingDescriptors, ...candidates.map((c) => c.descriptor)])
+    .catch(() => {});
   await enrichDuplicateCoverHashes(
     [...existingDescriptors, ...candidates.map((c) => c.descriptor)])
     .catch(() => {});
@@ -22697,6 +22920,9 @@ async function prepareImport34(source, entries) {
       descriptor: dupDescriptorForSnapshot(snapshot, MEDIA_TYPES.anime, entry.title),
     });
   });
+  await enrichDuplicateYears(
+    [...existingDescriptors, ...candidates.map((c) => c.descriptor)])
+    .catch(() => {});
   await enrichDuplicateCoverHashes(
     [...existingDescriptors, ...candidates.map((c) => c.descriptor)])
     .catch(() => {});
@@ -23294,6 +23520,13 @@ async function openProfileCard() {
 const HOME_ROW_IDS = ["pra-voce-grid", "temporada-grid", "populares-grid",
   "proxima-grid", "series-alta-grid", "series-populares-grid",
   "filmes-alta-grid", "filmes-cinema-grid"];
+/* 192 REGRA GERAL (Sizau): toda fileira com rolagem lateral
+   tem setinhas ‹ › — home, elenco, relacionados, parecidos,
+   buscas recentes, tabela de estatísticas, qualquer uma. */
+const SCROLL_ROW_SELECTOR = [
+  ".detail__cast-row", ".detail__related-row", ".detail__similar-row",
+  ".search-history__chips", ".stats-by-type__scroll", ".recent-row",
+].join(",");
 function refreshRowArrows(grid) {
   const wrap = grid?.closest?.(".row-wrap");
   if (!wrap) return;
@@ -23303,39 +23536,61 @@ function refreshRowArrows(grid) {
   if (prev) prev.disabled = grid.scrollLeft <= 4;
   if (next) next.disabled = max <= 4 || grid.scrollLeft >= max - 4;
 }
-function setupRowArrows() {
-  HOME_ROW_IDS.forEach((id) => {
-    const grid = document.getElementById(id);
-    if (!grid || grid.closest(".row-wrap")) return;
-    const wrap = document.createElement("div");
-    wrap.className = "row-wrap";
-    wrap.dataset.row = id;
-    grid.parentNode.insertBefore(wrap, grid);
-    wrap.appendChild(grid);
-    [["prev", "‹", "Voltar na fileira"], ["next", "›", "Avançar na fileira"]]
-      .forEach(([dir, label, aria]) => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = `row-arrow row-arrow--${dir}`;
-        btn.textContent = label;
-        btn.setAttribute("aria-label", aria);
-        btn.addEventListener("click", () => {
-          grid.scrollBy({
-            left: (dir === "next" ? 1 : -1) * Math.max(240, grid.clientWidth * 0.85),
-            behavior: "smooth",
-          });
+function attachRowArrows(grid) {
+  if (!grid || grid.closest(".row-wrap") || !grid.parentNode) return;
+  const wrap = document.createElement("div");
+  wrap.className = "row-wrap";
+  if (grid.id) wrap.dataset.row = grid.id;
+  grid.parentNode.insertBefore(wrap, grid);
+  wrap.appendChild(grid);
+  [["prev", "‹", "Voltar na fileira"], ["next", "›", "Avançar na fileira"]]
+    .forEach(([dir, label, aria]) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `row-arrow row-arrow--${dir}`;
+      btn.textContent = label;
+      btn.setAttribute("aria-label", aria);
+      btn.addEventListener("click", () => {
+        grid.scrollBy({
+          left: (dir === "next" ? 1 : -1) * Math.max(240, grid.clientWidth * 0.85),
+          behavior: "smooth",
         });
-        wrap.appendChild(btn);
       });
-    grid.addEventListener("scroll", () => refreshRowArrows(grid),
-      { passive: true });
-    new MutationObserver(() => refreshRowArrows(grid))
-      .observe(grid, { childList: true });
-    refreshRowArrows(grid);
-  });
+      wrap.appendChild(btn);
+    });
+  grid.addEventListener("scroll", () => refreshRowArrows(grid),
+    { passive: true });
+  new MutationObserver(() => refreshRowArrows(grid))
+    .observe(grid, { childList: true });
+  refreshRowArrows(grid);
+}
+function enhanceScrollRows(root = document) {
+  HOME_ROW_IDS.forEach((id) =>
+    attachRowArrows(document.getElementById(id)));
+  root.querySelectorAll?.(SCROLL_ROW_SELECTOR)
+    .forEach((el) => attachRowArrows(el));
+}
+function setupRowArrows() {
+  enhanceScrollRows();
+  // Fileiras que nascem depois (elenco, parecidos, recentes):
+  // observa só nós novos com classe de fileira, sem custo
+  // pra renderização grande da Minha lista.
+  new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        // Atalho barato: card da lista grande não paga seletor.
+        const cls = typeof node.className === "string" ? node.className : "";
+        if (!/row|chips|scroll/.test(cls)
+            && !node.querySelector?.(SCROLL_ROW_SELECTOR)) continue;
+        if (node.matches?.(SCROLL_ROW_SELECTOR)) attachRowArrows(node);
+        else enhanceScrollRows(node);
+      }
+    }
+  }).observe(document.body, { childList: true, subtree: true });
   window.addEventListener("resize", () => {
-    HOME_ROW_IDS.forEach((id) =>
-      refreshRowArrows(document.getElementById(id)));
+    document.querySelectorAll(".row-wrap > :first-child")
+      .forEach((grid) => refreshRowArrows(grid));
   }, { passive: true });
 }
 

@@ -3091,3 +3091,32 @@ body.is-logged-in .catalog-type-tabs,.catalog-type-tabs{display:flex!important;m
   background:none;border:0;color:inherit;font:inherit;cursor:pointer;max-width:5.2rem}
 .online-now__person .avatar{width:3.2rem;height:3.2rem;font-size:1.25rem}
 .online-now__at{font-size:.78rem;color:var(--muted);overflow-wrap:anywhere;text-align:center}
+
+/* ===== 3.9 (itens 189-195) ===== */
+/* 191 Parecidos: fileira de cards enxutos igual à home */
+.detail__similar-row{display:grid;grid-auto-flow:column;grid-auto-columns:132px;
+  gap:.75rem;overflow-x:auto;padding:.15rem .15rem .7rem;
+  scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.detail__similar-row::-webkit-scrollbar{display:none}
+@media(min-width:820px){.detail__similar-row{grid-auto-columns:150px}}
+.detail__similar-row .card{border-radius:15px}
+/* 192 setinhas em toda fileira: scrollbar escondida em qualquer
+   elemento rolável dentro do wrap, não só ul */
+.row-wrap>*:first-child{scrollbar-width:none!important;-ms-overflow-style:none;scroll-behavior:smooth}
+.row-wrap>*:first-child::-webkit-scrollbar{display:none}
+.search-history__chips{scrollbar-width:none}
+.search-history__chips::-webkit-scrollbar{display:none}
+/* 193 rodapé enxuto: só crédito TMDB pequeno */
+.footer__tmdb--slim{font-size:.72rem;opacity:.75;display:flex;align-items:center;
+  justify-content:center;gap:.5rem;flex-wrap:wrap}
+.footer__tmdb--slim .footer__tmdb-logo{height:14px;width:auto}
+/* 195 aviso de nova versão */
+.update-notice{position:fixed;left:50%;transform:translateX(-50%);
+  bottom:calc(4.6rem + env(safe-area-inset-bottom,0px));z-index:120;
+  display:flex;align-items:center;gap:.7rem;max-width:min(92vw,34rem);
+  padding:.65rem .8rem;border-radius:16px;color:var(--text);
+  background:rgba(10,15,42,.97);border:1px solid rgba(103,232,249,.55);
+  box-shadow:0 14px 36px rgba(2,4,18,.65);font-weight:700;font-size:.92rem}
+@media(min-width:820px){.update-notice{bottom:1.2rem}}
+.update-notice__dismiss{flex:none;border:0;background:none;color:var(--muted);
+  font-size:1.2rem;line-height:1;cursor:pointer;padding:.2rem}

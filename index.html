@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=3.8">
+  <link rel="stylesheet" href="styles.css?v=3.9">
 </head>
 <body data-media-type="anime">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -135,7 +135,6 @@
       <p class="hero__eyebrow" id="hero-eyebrow">Sua constelação de animes</p>
       <h1 class="hero__title">ANIM<em>STAR</em></h1>
       <h1 class="home-greeting" id="home-greeting" hidden></h1>
-      <p class="home-greeting__sub" id="home-greeting-sub" hidden>Direto ao conteúdo — sem apresentação de novo.</p>
       <p class="hero__subtitle" id="hero-subtitle">
         Descubra as novidades de cada temporada, acompanhe os próximos
         lançamentos e monte sua lista entre as estrelas.
@@ -184,7 +183,6 @@
                 aria-label="Esconder o convite para instalar">×</button>
       </div>
       <button type="button" class="btn btn--ghost surprise-btn" id="surprise-btn">🎲 Me surpreenda</button>
-      <p class="surprise-hint" id="surprise-hint">Um título aleatório da aba aberta, com a sua cara.</p>
       <button type="button" class="btn btn--ghost search__back" id="resultados-voltar" hidden>← Voltar para a página inicial</button>
     </section>
 
@@ -580,7 +578,6 @@
 
       <!-- Filmes/séries por data de lançamento (TMDB) -->
       <div id="lancamentos" hidden>
-        <p class="catalog-note" id="lancamentos-note"></p>
         <div class="season-nav season-nav--filters" aria-label="Filtrar lançamentos por gênero">
           <label class="season-nav__field">
             <span>Gênero</span>
@@ -690,7 +687,6 @@
         <button type="button" class="media-tab" data-catalog-type="series">Séries</button>
         <button type="button" class="media-tab" data-catalog-type="movie">Filmes</button>
       </div>
-      <p class="catalog-note" id="catalogo-note"></p>
       <div class="season-nav season-nav--filters" aria-label="Filtrar e ordenar o catálogo">
         <label class="season-nav__field">
           <span>Gênero</span>
@@ -883,25 +879,20 @@
     <p class="online-count" id="online-count" hidden></p>
     <button type="button" class="btn btn--ghost btn--small install-app" id="install-app" hidden>📲 Instalar aplicativo</button>
     <p><strong>ANIMSTAR</strong> — feito para fãs de animes, séries e filmes, estrela por estrela. ✦</p>
-    <p class="footer__small">
-      Dados e capas de animes: <a href="https://kitsu.io" target="_blank" rel="noopener noreferrer">Kitsu</a>. Notas e horários de exibição dos animes: <a href="https://myanimelist.net" target="_blank" rel="noopener noreferrer">MyAnimeList</a>.
-      Sinopses de animes traduzidas automaticamente para português (MyMemory).
-      Contas e listas pessoais guardadas com segurança no Supabase.
-    </p>
-    <p class="footer__tmdb">
+    <!-- 193: rodapé enxuto. Só fica o crédito que a TMDB exige
+         nas regras da API (logo + aviso de não-endosso). -->
+    <p class="footer__tmdb footer__tmdb--slim">
       <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"
          aria-label="TMDB — The Movie Database">
         <img class="footer__tmdb-logo" alt="TMDB"
              src="https://www.themoviedb.org/assets/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg"
              loading="lazy">
       </a>
-      <span>Dados e capas de séries e filmes: TMDB. Este produto usa a API da TMDB,
-      mas não é endossado nem certificado pela TMDB.
-      <span lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</span></span>
+      <span lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</span>
     </p>
     <!-- Versão atual (pedido do Sizau): texto preenchido pelo
          app.js a partir de ANIMSTAR_VERSION, p/ nunca dessincronizar. -->
-    <p class="footer__version" id="footer-version">ANIMSTAR 3.8</p>
+    <p class="footer__version" id="footer-version">ANIMSTAR 3.9</p>
   </footer>
 
   <!-- Modal de entrar / criar conta -->
@@ -1051,6 +1042,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=3.8"></script>
+  <script src="app.js?v=3.9"></script>
 </body>
 </html>
