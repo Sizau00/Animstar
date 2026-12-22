@@ -61,7 +61,7 @@ const MAL_CONFIG = {
 /* Versão do site: fonte única p/ o rodapé discreto.
    Ao subir versão nova, trocar aqui + ?v= no index.html +
    CACHE_NAME no sw.js (tudo com o nome que o Sizau der). */
-const ANIMSTAR_VERSION = "3.6";
+const ANIMSTAR_VERSION = "3.7";
 function renderFooterVersion() {
   const el = document.getElementById("footer-version");
   if (el) el.textContent = `ANIMSTAR ${ANIMSTAR_VERSION}`;
@@ -167,12 +167,13 @@ function listSortInfo(title, seasonHint = null) {
   let season = null;
   let part = null;
   const partMatch = /\b(?:part|parte|cour)\s+(\d{1,2})\b/.exec(text)
-    || /\b(\d{1,2})(?:st|nd|rd|th)\s+cour\b/.exec(text);
+    || /\b(\d{1,2})(?:st|nd|rd|th)\s+cour\b/.exec(text)
+    || /\bfinal chapters?\s+(\d{1,2})\b/.exec(text);
   if (partMatch) {
     part = Number(partMatch[1]);
     text = text.replace(partMatch[0], " ");
   }
-  const seasonMatch = /\b(\d{1,2})(?:st|nd|rd|th)\s+season\b/.exec(text)
+  const seasonMatch = /\b(\d{1,2})(?:st|nd|rd|th)\s+(?:season|attack)\b/.exec(text)
     || /\bseason\s+(\d{1,2})\b/.exec(text)
     || /\b(\d{1,2})[ªa]\s+temporada\b/.exec(text)
     || /\btemporada\s+(\d{1,2})\b/.exec(text);
@@ -180,6 +181,13 @@ function listSortInfo(title, seasonHint = null) {
     season = Number(seasonMatch[1]);
     text = text.replace(seasonMatch[0], " ");
   }
+  if (season === null) {
+    const jp = /\b(ni|san|yon|go|roku)\s+no\s+shou\b/.exec(text);
+    if (jp) season = { ni: 2, san: 3, yon: 4, go: 5, roku: 6 }[jp[1]];
+  }
+  const isFinal = /\bfinal\s+(?:season|chapters?)\b/.test(text)
+    || /\btemporada\s+final\b/.test(text);
+  if (season === null && isFinal) season = 90;
   text = text.replace(/[\s:–—-]+$/g, "").replace(/\s+/g, " ").trim();
   if (season === null) {
     const roman = /\s(ii|iii|iv|v|vi|vii|viii|ix|x)$/.exec(text);
@@ -196,22 +204,28 @@ function listSortInfo(title, seasonHint = null) {
       text = text.slice(0, trailing.index).trim();
     }
   }
-  // Franquia: antes do subtítulo (":" ou " - "), quando esse
-  // começo é um nome de verdade (ex.: "sword art online:
-  // alicization" -> "sword art online"). Começo curtinho
-  // ("re:zero") fica inteiro, para não agrupar errado.
   let franchise = text.replace(/[\s:–—-]+$/g, "").trim();
   const cut = franchise.search(/:|\s[-–—]\s/);
+  let hasSubtitle = false;
   if (cut > 0) {
     const head = franchise.slice(0, cut).trim();
-    if (head.includes(" ") || head.length >= 5) franchise = head;
+    if (head.includes(" ") || head.length >= 5) {
+      franchise = head;
+      hasSubtitle = true;
+    }
   }
   const hintSeason = Number(seasonHint?.season) || null;
   const hintPart = Number(seasonHint?.part) || null;
+  const rawDate = String(seasonHint?.date || "");
+  const date = /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10)
+    : Number(seasonHint?.year) > 0 ? `${Number(seasonHint.year)}-01-01` : null;
   return {
     franchise: franchise || text,
     season: hintSeason || season || 1,
+    seasonKnown: Boolean(hintSeason || season),
     part: hintPart || part || 1,
+    date,
+    hasSubtitle,
     full: normalizeSortTitle(title),
   };
 }
@@ -219,8 +233,17 @@ function compareListSortInfo(a, b) {
   const cmp = (x, y) => LIST_SORT_COLLATOR
     ? LIST_SORT_COLLATOR.compare(x, y)
     : String(x).localeCompare(String(y), "pt-BR", { numeric: true });
-  return cmp(a.franchise, b.franchise)
-    || a.season - b.season
+  const franchise = cmp(a.franchise, b.franchise);
+  if (franchise) return franchise;
+  // Item 166: número de temporada conhecido manda; sem ele,
+  // a data de lançamento põe subtítulos/arcos em ordem real.
+  if (a.seasonKnown && b.seasonKnown && a.season !== b.season) {
+    return a.season - b.season;
+  }
+  if (a.date && b.date && a.date !== b.date) {
+    return a.date.localeCompare(b.date);
+  }
+  return a.season - b.season
     || a.part - b.part
     || cmp(a.full, b.full);
 }
@@ -244,6 +267,110 @@ function knownSeasonHintForItem(item, labelCache) {
   return match
     ? { season: Number(match[1]), part: match[2] ? Number(match[2]) : null }
     : null;
+}
+
+const RELEASE_DATE_CACHE_KEY = "animstar.releaseDates.v1";
+let releaseDateCacheMemory = null;
+function loadReleaseDateCache() {
+  if (releaseDateCacheMemory) return releaseDateCacheMemory;
+  try {
+    releaseDateCacheMemory =
+      JSON.parse(localStorage.getItem(RELEASE_DATE_CACHE_KEY) || "{}") || {};
+  } catch { releaseDateCacheMemory = {}; }
+  return releaseDateCacheMemory;
+}
+function saveReleaseDateCache(cache) {
+  releaseDateCacheMemory = cache;
+  try {
+    const entries = Object.entries(cache)
+      .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 800);
+    localStorage.setItem(RELEASE_DATE_CACHE_KEY,
+      JSON.stringify(Object.fromEntries(entries)));
+  } catch { /* cache só nesta visita */ }
+}
+function knownSortHintForItem(item, labelCache = null) {
+  const seasonHint = knownSeasonHintForItem(item, labelCache);
+  const cached = loadReleaseDateCache()[`${item.source}:${item.external_id}`];
+  const variantYear = titleVariantsFor(item.source, item.external_id)?.year;
+  return {
+    ...(seasonHint || {}),
+    date: cached?.date || null,
+    year: cached?.date ? Number(cached.date.slice(0, 4)) : variantYear || null,
+  };
+}
+let releaseDateEnrichToken = 0;
+async function enrichListReleaseDates(items) {
+  const groups = new Map();
+  items.forEach((item) => {
+    const info = listSortInfo(displayTitleForItem(item),
+      knownSortHintForItem(item));
+    const key = `${item.media_type}:${info.franchise}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ item, info });
+  });
+  const cache = loadReleaseDateCache();
+  const wanted = [];
+  groups.forEach((group) => {
+    if (group.length < 2) return;
+    group.forEach(({ item, info }) => {
+      const key = `${item.source}:${item.external_id}`;
+      const fresh = cache[key]
+        && Date.now() - (cache[key].at || 0) < 30 * 24 * 60 * 60 * 1000;
+      if (!fresh && (!info.date || !info.seasonKnown)) wanted.push(item);
+    });
+  });
+  if (!wanted.length) return false;
+  const token = ++releaseDateEnrichToken;
+  let changed = false;
+  const animeIds = wanted.filter((i) => i.media_type === "anime")
+    .map((i) => String(i.external_id));
+  for (let i = 0; i < animeIds.length; i += 20) {
+    const ids = animeIds.slice(i, i + 20);
+    try {
+      const response = await fetch(
+        `${KITSU_API}?filter[id]=${ids.join(",")}&page[limit]=20`
+        + "&fields[anime]=startDate,canonicalTitle,titles,subtype,episodeCount",
+        { headers: { Accept: "application/vnd.api+json" } });
+      if (!response.ok) continue;
+      const json = await response.json();
+      (json.data || []).forEach((row) => {
+        const date = row.attributes?.startDate || null;
+        cache[`kitsu:${row.id}`] = { at: Date.now(), date };
+        if (date) changed = true;
+      });
+    } catch { /* ordem atual fica; tenta de novo outro dia */ }
+  }
+  const tmdbItems = wanted.filter((i) => i.media_type !== "anime");
+  let cursor = 0;
+  async function worker() {
+    while (cursor < tmdbItems.length) {
+      const item = tmdbItems[cursor++];
+      try {
+        const path = item.media_type === "movie" ? "movie" : "tv";
+        const data = await tmdbFetch(`${path}/${encodeURIComponent(item.external_id)}`);
+        const date = data.release_date || data.first_air_date || null;
+        cache[`${item.source}:${item.external_id}`] = { at: Date.now(), date };
+        if (date) changed = true;
+      } catch { /* idem */ }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, tmdbItems.length) }, worker));
+  // Cadeia de temporadas (Kitsu) para animes com subtítulo:
+  // resolve em segundo plano, sem travar a lista.
+  const labelCache = loadSeasonLabelCache();
+  wanted.filter((i) => i.media_type === "anime"
+      && !knownSeasonHintForItem(i, labelCache))
+    .slice(0, 60)
+    .forEach((item) => {
+      seasonLabelQueue.push(async () => {
+        const before = seasonLabelMemory.get(String(item.external_id));
+        const label = await resolveAnimeSeasonLabel(snapshotFromListItem(item));
+        if (label && label !== before && currentView === "list") renderMyList();
+      });
+    });
+  pumpSeasonLabelQueue();
+  saveReleaseDateCache(cache);
+  return changed && token === releaseDateEnrichToken;
 }
 
 /* ---------- Temporadas de anime ----------
@@ -413,7 +540,7 @@ const activeMedia = () => MEDIA_TYPES[activeMediaType];
 function makeStars() {
   const wrap = document.getElementById("stars");
   if (!wrap) return;
-  const total = 130;
+  const total = 80;
   for (let i = 0; i < total; i += 1) {
     const star = document.createElement("span");
     const size = Math.random() < 0.12 ? 3 : Math.random() < 0.4 ? 2 : 1;
@@ -467,10 +594,11 @@ function syncMediaTypeUI() {
     tab.classList.toggle("is-active", isActive);
     tab.setAttribute("aria-pressed", String(isActive));
   });
+  // Busca global (item 170): placeholder não muda com a aba.
   const input = document.getElementById("search-input");
-  if (input) input.placeholder = type.searchPlaceholder;
+  if (input) input.placeholder = "Buscar em tudo… ex.: Monster, Dark, Duna";
   const label = document.getElementById("search-label");
-  if (label) label.textContent = `Buscar ${type.singular} pelo nome`;
+  if (label) label.textContent = "Buscar anime, série, filme ou pessoa";
   const eyebrow = document.getElementById("hero-eyebrow");
   if (eyebrow) eyebrow.textContent = type.eyebrow;
   const subtitle = document.getElementById("hero-subtitle");
@@ -498,7 +626,7 @@ const homeSectionsLoaded = new Set();
 function loadHomeSections(mediaType, { force = false } = {}) {
   if (!force && homeSectionsLoaded.has(mediaType.id)) return;
   homeSectionsLoaded.add(mediaType.id);
-  mediaType.homeSections().forEach((section) => {
+  mediaType.homeSections().forEach((section, sectionIndex) => {
     if (section.seasonLabelId) {
       const label = document.getElementById(section.seasonLabelId);
       label.textContent = section.seasonLabel;
@@ -515,7 +643,13 @@ function loadHomeSections(mediaType, { force = false } = {}) {
         label._seasonArchive = section.season;
       }
     }
-    loadSection({ ...section, mediaType });
+    if (sectionIndex === 0) loadSection({ ...section, mediaType });
+    else if (typeof requestIdleCallback !== "undefined") {
+      requestIdleCallback(() => loadSection({ ...section, mediaType }),
+        { timeout: 1200 });
+    } else {
+      setTimeout(() => loadSection({ ...section, mediaType }), 250);
+    }
   });
 }
 
@@ -2403,6 +2537,13 @@ let listTypeFilter = "all"; // all | anime | series | movie
 let listRatingFilter = 0; // 0 qualquer, -1 sem nota, 7/8/9/10 mínima
 let listGenreFilter = "all";
 let listTagFilter = "all"; // 3.3 item 148: etiqueta escolhida ("all" = todas)
+let listSearchQuery = "";
+let listCompactMode = (() => { try { return localStorage.getItem("animstar.listCompact.v1") === "1"; } catch { return false; } })();
+const LIST_BATCH_SIZE = 48;
+let listShownCount = LIST_BATCH_SIZE;
+let listMoreObserver = null;
+let listEnrichSignature = "";
+function resetListBatch() { listShownCount = LIST_BATCH_SIZE; }
 let pendingAdd = null; // { snapshot, mediaType } aguardando login
 let pendingOpenList = false;
 let pendingOpenStats = false;
@@ -2640,6 +2781,7 @@ function createAvatar(sizeClass = "") {
 
 function updateAuthUI() {
   const user = currentUser();
+  document.body.classList.toggle("is-logged-in", Boolean(user));
   const chip = document.getElementById("user-chip");
   const button = document.getElementById("auth-top");
   if (user) {
@@ -2677,10 +2819,12 @@ function updateAuthUI() {
       ensureLevelInfos([user.id]).then(() => updateAuthUI()).catch(() => {});
     }
     button.textContent = "Sair";
+    button.className = "btn btn--ghost btn--small";
   } else {
     chip.hidden = true;
     chip.replaceChildren();
     button.textContent = "Entrar";
+    button.className = "btn btn--amber btn--small";
   }
   const bell = document.getElementById("notificacoes-btn");
   if (bell) bell.hidden = !user;
@@ -4595,6 +4739,7 @@ function renderListTagFilters() {
     }
     chip.addEventListener("click", () => {
       listTagFilter = value;
+      resetListBatch();
       renderMyList();
     });
     return chip;
@@ -5353,15 +5498,59 @@ async function mergeDuplicatePair(keep, other, plan) {
   }
 }
 
+function updateListFilterCounts(all) {
+  const typeCounts = { all: all.length, anime: 0, series: 0, movie: 0 };
+  const statusCounts = { all: 0, watching: 0, want: 0, completed: 0, dropped: 0 };
+  all.forEach((item) => {
+    if (typeCounts[item.media_type] !== undefined) typeCounts[item.media_type] += 1;
+    if (listTypeFilter === "all" || item.media_type === listTypeFilter) {
+      statusCounts.all += 1;
+      if (statusCounts[item.status] !== undefined) statusCounts[item.status] += 1;
+    }
+  });
+  document.querySelectorAll("[data-type-filter]").forEach((button) => {
+    const el = button.querySelector(".list-filter__count");
+    if (el) el.textContent = `· ${typeCounts[button.dataset.typeFilter] ?? 0}`;
+  });
+  document.querySelectorAll("[data-status-filter]").forEach((button) => {
+    const el = button.querySelector(".list-filter__count");
+    if (el) el.textContent = `· ${statusCounts[button.dataset.statusFilter] ?? 0}`;
+  });
+  const active = [listTypeFilter !== "all", listFilter !== "all",
+    listRatingFilter !== 0, listGenreFilter !== "all",
+    listTagFilter !== "all", Boolean(listSearchQuery)].filter(Boolean).length;
+  const toggle = document.getElementById("list-filters-toggle");
+  if (toggle) toggle.textContent = active ? `Filtros · ${active}` : "Filtros";
+}
+function listItemMatchesQuery(item, query) {
+  if (!query) return true;
+  const variants = titleVariantsFor(item.source, item.external_id);
+  const haystack = normalizeSortTitle([
+    displayTitleForItem(item), item.title_snapshot,
+    variants?.original, variants?.translated,
+    ...tagsForItem(item),
+  ].filter(Boolean).join(" "));
+  return query.split(" ").every((word) => haystack.includes(word));
+}
 function renderMyList() {
   resetExpandedObserver();
+  if (listMoreObserver) { listMoreObserver.disconnect(); listMoreObserver = null; }
   const grid = document.getElementById("minha-lista-grid");
   const state = document.getElementById("minha-lista-state");
   const count = document.getElementById("minha-lista-count");
+  const moreBox = document.getElementById("minha-lista-mais");
   const all = [...myItems.values()];
   syncListGenreFilterOptions(all);
   renderListTagFilters();
+  updateListFilterCounts(all);
+  grid.classList.toggle("is-compact", listCompactMode);
+  const compactBtn = document.getElementById("list-compact-toggle");
+  if (compactBtn) {
+    compactBtn.setAttribute("aria-pressed", String(listCompactMode));
+    compactBtn.textContent = listCompactMode ? "Grade" : "Compacto";
+  }
   const seasonLabelCache = loadSeasonLabelCache();
+  const query = normalizeSortTitle(listSearchQuery);
   const visible = sortListItemsAlphabetical(all.filter((item) =>
     (listTypeFilter === "all" || item.media_type === listTypeFilter) &&
     (listFilter === "all" || item.status === listFilter) &&
@@ -5374,25 +5563,35 @@ function renderMyList() {
         String(g).toLowerCase() === listGenreFilter.toLowerCase())) &&
     (listTagFilter === "all"
       || tagsForItem(item).some((tag) =>
-        tag.toLowerCase() === listTagFilter.toLowerCase()))),
-    // 3.6 item 163: A–Z pelo título exibido, temporadas juntas.
+        tag.toLowerCase() === listTagFilter.toLowerCase())) &&
+    listItemMatchesQuery(item, query)),
     (item) => displayTitleForItem(item),
-    (item) => knownSeasonHintForItem(item, seasonLabelCache));
+    (item) => knownSortHintForItem(item, seasonLabelCache));
   count.textContent = all.length
     ? `${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação`
+      + (visible.length !== all.length ? ` · ${visible.length} com os filtros` : "")
     : "";
-  renderWantTime(all); // 3.4 item 154
-  renderDuplicatesBox(all); // item 158 (assíncrono, com cache de capa)
+  renderWantTime(all);
+  renderDuplicatesBox(all);
   grid.replaceChildren();
   state.replaceChildren();
+  if (moreBox) { moreBox.replaceChildren(); moreBox.hidden = true; }
+
+  // Item 166: datas/cadeia em segundo plano, uma vez por lista.
+  const signature = all.map((i) => `${i.media_type}:${i.external_id}`).join("|");
+  if (all.length && signature !== listEnrichSignature) {
+    listEnrichSignature = signature;
+    enrichListReleaseDates(all).then((changed) => {
+      if (changed && currentView === "list") renderMyList();
+    }).catch(() => {});
+  }
 
   if (!visible.length) {
     const box = document.createElement("div");
     box.className = "state__box";
     const text = document.createElement("p");
-    const typeLabel = listTypeFilter === "all" ? "" : `${MEDIA_TYPES[listTypeFilter].label.toLowerCase()} `;
     text.textContent = all.length
-      ? "Nada com esses filtros por enquanto. Tente afrouxar a nota, o gênero ou a etiqueta. ✦"
+      ? "Nada com esses filtros por enquanto. Tente afrouxar a busca, a nota, o gênero ou a etiqueta. ✦"
       : "Sua lista ainda está vazia — que tal estrear com um anime, série ou filme? ✦";
     box.appendChild(text);
     if (!all.length) {
@@ -5401,18 +5600,80 @@ function renderMyList() {
       search.className = "btn btn--cyan";
       search.textContent = "Descobrir títulos";
       search.addEventListener("click", () => {
-        navigateTo({ name: "home" });
-        setTimeout(() => document.getElementById("search-input").focus(), 350);
+        navigateTo({ name: "search", query: "", mediaType: "all" });
       });
       box.appendChild(search);
+    } else {
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "btn btn--ghost";
+      clear.textContent = "Limpar filtros";
+      clear.addEventListener("click", clearListFilters);
+      box.appendChild(clear);
     }
     state.appendChild(box);
     return;
   }
 
+  // Itens 164/165: só o primeiro lote entra no DOM; o resto
+  // chega rolando (ou pelo botão), sem redesenhar 429 cards.
+  const shown = Math.min(Math.max(listShownCount, LIST_BATCH_SIZE), visible.length);
+  listShownCount = shown;
   const fragment = document.createDocumentFragment();
-  visible.forEach((item) => fragment.appendChild(createListCard(item)));
+  visible.slice(0, shown).forEach((item) =>
+    fragment.appendChild(createListCard(item)));
   grid.appendChild(fragment);
+
+  if (shown < visible.length && moreBox) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "btn btn--ghost";
+    more.id = "minha-lista-mostrar-mais";
+    more.textContent = `Mostrar mais (${visible.length - shown} restantes)`;
+    const loadMore = () => {
+      listShownCount = Math.min(shown + LIST_BATCH_SIZE, visible.length);
+      renderMyList();
+    };
+    more.addEventListener("click", loadMore);
+    moreBox.appendChild(more);
+    moreBox.hidden = false;
+    if (typeof IntersectionObserver !== "undefined") {
+      listMoreObserver = new IntersectionObserver((records) => {
+        if (records.some((r) => r.isIntersecting)) {
+          listMoreObserver.disconnect();
+          loadMore();
+        }
+      }, { rootMargin: "600px" });
+      listMoreObserver.observe(moreBox);
+    }
+  }
+}
+function clearListFilters() {
+  listTypeFilter = "all";
+  listFilter = "all";
+  listRatingFilter = 0;
+  listGenreFilter = "all";
+  listTagFilter = "all";
+  listSearchQuery = "";
+  resetListBatch();
+  const input = document.getElementById("list-search-input");
+  if (input) input.value = "";
+  const rating = document.getElementById("list-rating-filter");
+  if (rating) rating.value = "0";
+  const genre = document.getElementById("list-genre-filter");
+  if (genre) genre.value = "all";
+  document.querySelectorAll("[data-type-filter]").forEach((b) => {
+    const on = b.dataset.typeFilter === "all";
+    b.classList.toggle("is-active", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  document.querySelectorAll("[data-status-filter]").forEach((b) => {
+    const on = b.dataset.statusFilter === "all";
+    b.classList.toggle("is-active", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  syncDroppedFilterVisibility();
+  renderMyList();
 }
 
 /* Salva uma mudança no item; se falhar, volta ao que estava e avisa.
@@ -6201,11 +6462,39 @@ function syncDroppedFilterVisibility() {
 }
 
 function setupMyList() {
+  const searchInput = document.getElementById("list-search-input");
+  let searchTimer = null;
+  searchInput?.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      listSearchQuery = searchInput.value.trim();
+      resetListBatch();
+      renderMyList();
+    }, 120);
+  });
+  const filtersToggle = document.getElementById("list-filters-toggle");
+  const filtersSheet = document.getElementById("list-filters-sheet");
+  filtersToggle?.addEventListener("click", () => {
+    const open = filtersSheet.hidden;
+    filtersSheet.hidden = !open;
+    filtersToggle.setAttribute("aria-expanded", String(open));
+  });
+  document.getElementById("list-filters-clear")
+    ?.addEventListener("click", clearListFilters);
+  document.getElementById("list-compact-toggle")
+    ?.addEventListener("click", () => {
+      listCompactMode = !listCompactMode;
+      try {
+        localStorage.setItem("animstar.listCompact.v1", listCompactMode ? "1" : "0");
+      } catch { /* preferência só nesta visita */ }
+      renderMyList();
+    });
   document.getElementById("minha-lista-voltar").addEventListener("click", () => goBackOrHome());
   document.getElementById("minha-lista-estatisticas").addEventListener("click", openStats);
   document.querySelectorAll("[data-type-filter]").forEach((button) => {
     button.addEventListener("click", () => {
       listTypeFilter = button.dataset.typeFilter;
+      resetListBatch();
       syncDroppedFilterVisibility();
       document.querySelectorAll("[data-type-filter]").forEach((other) => {
         const isActive = other === button;
@@ -6217,15 +6506,18 @@ function setupMyList() {
   });
   document.getElementById("list-rating-filter").addEventListener("change", (event) => {
     listRatingFilter = Number(event.target.value) || 0;
+    resetListBatch();
     renderMyList();
   });
   document.getElementById("list-genre-filter").addEventListener("change", (event) => {
     listGenreFilter = event.target.value;
+    resetListBatch();
     renderMyList();
   });
   document.querySelectorAll("[data-status-filter]").forEach((button) => {
     button.addEventListener("click", () => {
       listFilter = button.dataset.statusFilter;
+      resetListBatch();
       document.querySelectorAll("[data-status-filter]").forEach((other) => {
         const isActive = other === button;
         other.classList.toggle("is-active", isActive);
@@ -7195,7 +7487,7 @@ function renderDetailListArea() {
       : `Entre na sua conta para salvar ${mediaType.article === "uma" ? "esta" : "este"} ${mediaType.singular}, marcar a pasta, o episódio e sua nota.`;
     const login = document.createElement("button");
     login.type = "button";
-    login.className = "btn btn--amber btn--small";
+    login.className = "btn btn--cyan btn--small";
     login.textContent = "Entrar / criar conta";
     login.addEventListener("click", () => {
       pendingAdd = { snapshot, mediaType };
@@ -8670,7 +8962,7 @@ async function renderComments() {
     note.textContent = `Entre na sua conta para comentar e elogiar ${mediaType.article === "uma" ? "esta" : "este"} ${mediaType.singular}.`;
     const login = document.createElement("button");
     login.type = "button";
-    login.className = "btn btn--amber btn--small";
+    login.className = "btn btn--cyan btn--small";
     login.textContent = "Entrar / criar conta";
     login.addEventListener("click", () =>
       openAuthModal("login", "Entre ou crie sua conta grátis para comentar."));
@@ -9207,7 +9499,7 @@ function renderSurpriseError(mediaType) {
     `Não consegui buscar ${mediaType.label.toLowerCase()} agora. Verifique sua internet e tente de novo.`;
   const retry = document.createElement("button");
   retry.type = "button";
-  retry.className = "btn btn--amber";
+  retry.className = "btn btn--ghost";
   retry.textContent = "🎲 Tentar de novo";
   retry.addEventListener("click", () => drawSurprise());
   box.append(text, retry);
@@ -9301,7 +9593,7 @@ function openRoulette() {
     const actions = document.createElement("div");
     actions.className = "profile-box__actions";
     const open = document.createElement("button");
-    open.type = "button"; open.className = "btn btn--amber btn--small";
+    open.type = "button"; open.className = "btn btn--ghost btn--small";
     open.textContent = "Ver este título";
     open.addEventListener("click", () => {
       // 3.0 (item 132): NÃO chamar closeSurprise() aqui. Fechar o
@@ -9678,8 +9970,40 @@ function setupSeasonArchive() {
    v12 — Menu lateral, gêneros, catálogo e lançamentos
    ============================================================ */
 
+/* ---------- Navegação principal visível (item 168) ---------- */
+function updateAppNavActive() {
+  const byView = {
+    home: "home", search: "search", person: "search", list: "list",
+    games: "games", crossover: "games", crossword: "games",
+    profile: "profile", settings: "profile", stats: "profile",
+  };
+  const active = byView[currentView] || null;
+  document.querySelectorAll("[data-app-route]").forEach((item) => {
+    const isActive = item.dataset.appRoute === active;
+    item.classList.toggle("is-active", isActive);
+    if (isActive) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  });
+}
+function setupMainNav() {
+  document.querySelectorAll("[data-app-route]").forEach((item) => {
+    item.addEventListener("click", () => {
+      const route = item.dataset.appRoute;
+      if (route === "home") {
+        if (currentView === "home") window.scrollTo({ top: 0, behavior: "smooth" });
+        else navigateTo({ name: "home", mediaType: activeMediaType });
+      } else if (route === "search") {
+        navigateTo({ name: "search", query: "", mediaType: "all" });
+      } else if (route === "list") openMyList();
+      else if (route === "games") navigateTo({ name: "games" });
+      else if (route === "profile") openProfile();
+    });
+  });
+}
+
 /* ---------- Menu lateral (☰) ---------- */
 function updateDrawerActive() {
+  updateAppNavActive();
   const activeByView = {
     list: "list", stats: "stats", profile: "profile", settings: "settings",
     season: "season", genres: "genres", friends: "friends",
@@ -9695,8 +10019,6 @@ function updateDrawerActive() {
       if (isActive) item.setAttribute("aria-current", "page");
       else item.removeAttribute("aria-current");
     });
-    const hint = document.getElementById("drawer-search-hint");
-    if (hint) hint.textContent = `Buscar em ${activeMedia().label.toLowerCase()}`;
     return;
   }
   let active = activeByView[currentView] || null;
@@ -9713,10 +10035,6 @@ function updateDrawerActive() {
     if (isActive) item.setAttribute("aria-current", "page");
     else item.removeAttribute("aria-current");
   });
-  const hint = document.getElementById("drawer-search-hint");
-  if (hint) {
-    hint.textContent = `Buscar em ${activeMedia().label.toLowerCase()}`;
-  }
 }
 function openDrawer() {
   updateDrawerActive();
@@ -9731,7 +10049,7 @@ function setupDrawer() {
   document.getElementById("menu-btn").addEventListener("click", openDrawer);
   document.getElementById("drawer-close").addEventListener("click", closeDrawer);
   document.getElementById("drawer-backdrop").addEventListener("click", closeDrawer);
-  setupPersonAutocomplete(
+  setupSearchAutocomplete(
     document.getElementById("drawer-search-input"),
     document.getElementById("drawer-search-suggestions"));
   document.getElementById("drawer-search-form").addEventListener("submit", (event) => {
@@ -9742,8 +10060,8 @@ function setupDrawer() {
       return;
     }
     document.getElementById("drawer-search-input").value = "";
-    rememberSearch(query, activeMediaType);
-    navigateTo({ name: "search", query, mediaType: activeMediaType });
+    rememberSearch(query, "all");
+    navigateTo({ name: "search", query, mediaType: "all" });
   });
   document.querySelectorAll("[data-drawer-route]").forEach((item) => {
     item.addEventListener("click", () => {
@@ -10372,10 +10690,67 @@ function personSuggestionButton(person, { compact = false } = {}) {
   return button;
 }
 
-/* Prévia enquanto digita: nomes de atores/atrizes parecidos
-   com o que a pessoa está escrevendo. Enter continua buscando
-   o título na aba aberta; tocar num nome abre a página dele. */
-function setupPersonAutocomplete(input, box) {
+/* Prévia enquanto digita (item 170): títulos dos três
+   catálogos + pessoas, agrupados e rotulados. Enter busca
+   em tudo; tocar num título/pessoa abre a página dele. */
+const searchSuggestionCache = new Map();
+function titleSuggestionButton(entry, mediaType) {
+  const snapshot = entrySnapshot(entry, mediaType);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "search-suggestion";
+  button.setAttribute("role", "option");
+  const poster = snapshot.posterCandidates?.[0];
+  if (poster) {
+    const img = document.createElement("img");
+    img.src = poster;
+    img.alt = "";
+    img.loading = "lazy";
+    button.appendChild(img);
+  } else {
+    const fallback = document.createElement("span");
+    fallback.className = "search-suggestion__fallback";
+    fallback.textContent = "✦";
+    button.appendChild(fallback);
+  }
+  const texts = document.createElement("span");
+  texts.className = "search-suggestion__texts";
+  const name = document.createElement("span");
+  name.className = "search-suggestion__name";
+  name.textContent = snapshot.title;
+  const meta = document.createElement("span");
+  meta.className = "search-suggestion__meta";
+  const year = snapshot.releaseDate ? String(snapshot.releaseDate).slice(0, 4) : null;
+  meta.textContent = [mediaType.singular, year].filter(Boolean).join(" · ");
+  texts.append(name, meta);
+  const tag = document.createElement("span");
+  tag.className = "search-suggestion__tag";
+  tag.textContent = mediaType.label;
+  button.append(texts, tag);
+  button.addEventListener("click", () => openDetail(snapshot, mediaType));
+  return button;
+}
+async function fetchSearchSuggestions(query) {
+  const key = query.toLocaleLowerCase("pt-BR");
+  if (searchSuggestionCache.has(key)) return searchSuggestionCache.get(key);
+  const jobs = Object.values(MEDIA_TYPES).map(async (type) => {
+    const params = type.id === "anime"
+      ? { ...type.buildSearchParams(query), "page[limit]": "4" }
+      : { ...type.buildSearchParams(query), limit: 4 };
+    return { type, entries: await type.fetchItems(params) };
+  });
+  const settled = await Promise.allSettled([...jobs, fetchTmdbPeople(query)]);
+  const result = {
+    groups: settled.slice(0, 3)
+      .filter((r) => r.status === "fulfilled")
+      .map((r) => r.value),
+    people: settled[3]?.status === "fulfilled" ? settled[3].value : [],
+  };
+  if (searchSuggestionCache.size > 40) searchSuggestionCache.clear();
+  searchSuggestionCache.set(key, result);
+  return result;
+}
+function setupSearchAutocomplete(input, box) {
   if (!input || !box) return;
   let timer = null;
   let token = 0;
@@ -10391,20 +10766,34 @@ function setupPersonAutocomplete(input, box) {
     if (query.length < 2) { close(); return; }
     timer = setTimeout(async () => {
       try {
-        const people = await fetchTmdbPeople(query);
+        const { groups, people } = await fetchSearchSuggestions(query);
         if (mine !== token || input.value.trim() !== query) return;
         box.replaceChildren();
-        if (!people.length) { close(); return; }
-        const head = document.createElement("p");
-        head.className = "search-suggestions__head";
-        head.textContent = "🎭 Atores e atrizes";
-        box.appendChild(head);
-        people.forEach((person) =>
-          box.appendChild(personSuggestionButton(person)));
+        let any = false;
+        groups.forEach(({ type, entries }) => {
+          if (!entries?.length) return;
+          any = true;
+          const head = document.createElement("p");
+          head.className = "search-suggestions__head";
+          head.textContent = type.label;
+          box.appendChild(head);
+          entries.slice(0, 4).forEach((entry) =>
+            box.appendChild(titleSuggestionButton(entry, type)));
+        });
+        if (people.length) {
+          any = true;
+          const head = document.createElement("p");
+          head.className = "search-suggestions__head";
+          head.textContent = "Pessoas";
+          box.appendChild(head);
+          people.forEach((person) =>
+            box.appendChild(personSuggestionButton(person)));
+        }
+        if (!any) { close(); return; }
         box.hidden = false;
         input.setAttribute("aria-expanded", "true");
       } catch { if (mine === token) close(); }
-    }, 300);
+    }, 350);
   });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Escape") close();
@@ -10663,7 +11052,7 @@ function filterSearchEntries(entries, mediaType,
 // SEARCH_FILTER_PURE_END
 
 let lastSearchKey = null;
-let searchState = { query: "", mediaType: null, entries: [], loaded: false };
+let searchState = { query: "", mode: "all", groups: {}, loaded: false };
 
 function currentSearchFilters() {
   const yearRaw = Number(document.getElementById("busca-filtro-ano")?.value);
@@ -10680,28 +11069,81 @@ function renderSearchResults() {
   const grid = document.getElementById("resultados-grid");
   const state = document.getElementById("resultados-state");
   const count = document.getElementById("resultados-filtro-count");
-  const { query, mediaType, entries, loaded } = searchState;
-  if (!grid || !mediaType || !loaded) return;
-  const filtered = filterSearchEntries(entries, mediaType, currentSearchFilters());
+  const { query, mode, groups, loaded } = searchState;
+  if (!grid || !loaded) return;
+  const filters = currentSearchFilters();
   grid.replaceChildren();
   state.replaceChildren();
+  let total = 0;
+  let filteredTotal = 0;
+  let anyLoading = false;
+  Object.values(MEDIA_TYPES).forEach((mediaType) => {
+    const group = groups[mediaType.id];
+    if (!group) return;
+    if (group.status === "loading") { anyLoading = true; return; }
+    if (group.status === "error") {
+      const section = document.createElement("section");
+      section.className = "search-group";
+      const head = document.createElement("div");
+      head.className = "search-group__head";
+      const title = document.createElement("h3");
+      title.className = "search-group__title";
+      title.textContent = mediaType.label;
+      head.appendChild(title);
+      section.appendChild(head);
+      const err = document.createElement("div");
+      setError(err,
+        () => showSearchResults(query, { scroll: false, mediaTypeId: mode }),
+        mediaType);
+      section.appendChild(err);
+      grid.appendChild(section);
+      return;
+    }
+    const entries = group.entries || [];
+    total += entries.length;
+    const filtered = filterSearchEntries(entries, mediaType, filters);
+    filteredTotal += filtered.length;
+    if (!filtered.length) return;
+    const section = document.createElement("section");
+    section.className = "search-group";
+    section.dataset.searchGroup = mediaType.id;
+    const head = document.createElement("div");
+    head.className = "search-group__head";
+    const title = document.createElement("h3");
+    title.className = "search-group__title";
+    title.textContent = mediaType.label;
+    const groupCount = document.createElement("span");
+    groupCount.className = "search-group__count";
+    groupCount.textContent = `${filtered.length} ${filtered.length === 1 ? "resultado" : "resultados"}`;
+    head.append(title, groupCount);
+    if (mode === "all" && entries.length >= 9) {
+      const allBtn = document.createElement("button");
+      allBtn.type = "button";
+      allBtn.className = "btn btn--ghost btn--small";
+      allBtn.textContent = `Ver todos em ${mediaType.label} →`;
+      allBtn.addEventListener("click", () =>
+        navigateTo({ name: "search", query, mediaType: mediaType.id }));
+      head.appendChild(allBtn);
+    }
+    const ul = document.createElement("ul");
+    ul.className = "grid";
+    const fragment = document.createDocumentFragment();
+    filtered.forEach((entry) => fragment.appendChild(createCard(entry, mediaType)));
+    ul.appendChild(fragment);
+    section.append(head, ul);
+    grid.appendChild(section);
+  });
   if (count) {
-    count.textContent = entries.length
-      ? `${filtered.length} de ${entries.length} ${entries.length === 1 ? "resultado" : "resultados"}`
+    count.textContent = total
+      ? `${filteredTotal} de ${total} ${total === 1 ? "resultado" : "resultados"}`
       : "";
   }
-  if (!entries.length) {
+  if (!total && !anyLoading && !grid.children.length) {
     setEmpty(state,
-      `${mediaType.none} ${mediaType.singular} ${mediaType.found} para “${query}”. Tente outro nome.`);
-    return;
-  }
-  if (!filtered.length) {
+      `Nada encontrado para “${query}” em animes, séries ou filmes. Tente outro nome.`);
+  } else if (total && !filteredTotal && !anyLoading) {
     setEmpty(state, "Nenhum resultado com esses filtros. Ajuste o ano, a nota ou desmarque “Só minha lista”.");
-    return;
   }
-  const fragment = document.createDocumentFragment();
-  filtered.forEach((entry) => fragment.appendChild(createCard(entry, mediaType)));
-  grid.appendChild(fragment);
   applyPendingScroll();
 }
 
@@ -10714,49 +11156,60 @@ function resetSearchFilters() {
   if (mine) mine.checked = false;
 }
 
-/* Desenha a tela de resultados de um termo (link direto,
-   voltar do navegador ou busca nova passam por aqui). */
-async function showSearchResults(query, { scroll = true, mediaTypeId = activeMediaType } = {}) {
+/* Busca global (item 170): um campo, resultados agrupados.
+   Links antigos com tipo continuam buscando só naquele tipo. */
+async function showSearchResults(query, { scroll = true, mediaTypeId = "all" } = {}) {
   const input = document.getElementById("search-input");
   const term = document.getElementById("resultados-termo");
   const back = document.getElementById("resultados-voltar");
-  const mediaType = MEDIA_TYPES[mediaTypeId] || MEDIA_TYPES.anime;
-  activeMediaType = mediaType.id;
+  const mode = mediaTypeId === "all" || !MEDIA_TYPES[mediaTypeId]
+    ? "all" : mediaTypeId;
+  if (mode !== "all") activeMediaType = mode;
   input.value = query;
   term.textContent = `“${query}”`;
   showSearchView();
   if (scroll) back.scrollIntoView({ behavior: "smooth", block: "center" });
-  const searchKey = `${mediaType.id}:${query}`;
-  // Voltando pelo histórico para a mesma busca, reaproveita os
-  // resultados e filtros já na tela (preserva contexto/rolagem).
-  if (!scroll && lastSearchKey === searchKey && searchState.loaded) {
+  const searchKey = `${mode}:${query}`;
+  if (!scroll && lastSearchKey === searchKey && searchState.loaded
+      && Object.values(searchState.groups).every((g) => g.status !== "loading")) {
     renderSearchResults();
     return;
   }
   document.getElementById("resultados-pessoas")?.replaceChildren();
   lastSearchKey = searchKey;
   resetSearchFilters();
-  searchState = { query, mediaType, entries: [], loaded: false };
+  const types = mode === "all"
+    ? Object.values(MEDIA_TYPES) : [MEDIA_TYPES[mode]];
+  searchState = {
+    query, mode, loaded: true,
+    groups: Object.fromEntries(types.map((t) =>
+      [t.id, { entries: [], status: "loading" }])),
+  };
   const grid = document.getElementById("resultados-grid");
   const state = document.getElementById("resultados-state");
   const count = document.getElementById("resultados-filtro-count");
   grid.replaceChildren();
   if (count) count.textContent = "";
-  setLoading(state, mediaType);
-  try {
-    const entries = await mediaType.fetchItems(mediaType.buildSearchParams(query));
-    if (lastSearchKey !== searchKey) return;
-    searchState = { query, mediaType, entries: entries || [], loaded: true };
-    renderSearchResults();
-    renderSearchPeople(query);
-  } catch (error) {
-    console.error(`ANIMSTAR: falha ao buscar ${mediaType.label.toLowerCase()}`, error);
-    if (lastSearchKey !== searchKey) return;
-    state.replaceChildren();
-    setError(state,
-      () => showSearchResults(query, { scroll: false, mediaTypeId: mediaType.id }),
-      mediaType);
-  }
+  setLoading(state, MEDIA_TYPES.anime);
+  renderSearchPeople(query);
+  await Promise.allSettled(types.map(async (mediaType) => {
+    try {
+      const params = mode === "all"
+        ? (mediaType.id === "anime"
+          ? { ...mediaType.buildSearchParams(query), "page[limit]": "9" }
+          : { ...mediaType.buildSearchParams(query), limit: 9 })
+        : mediaType.buildSearchParams(query);
+      const entries = await mediaType.fetchItems(params);
+      if (lastSearchKey !== searchKey) return;
+      searchState.groups[mediaType.id] =
+        { entries: entries || [], status: "done" };
+    } catch (error) {
+      console.error(`ANIMSTAR: falha ao buscar ${mediaType.label.toLowerCase()}`, error);
+      if (lastSearchKey !== searchKey) return;
+      searchState.groups[mediaType.id] = { entries: [], status: "error" };
+    }
+    if (lastSearchKey === searchKey) renderSearchResults();
+  }));
 }
 
 /* ---------- Histórico de busca (item 127; 3.3 item 140) ----------
@@ -10775,8 +11228,8 @@ function normalizeSearchHistory(rows) {
   const clean = [];
   (Array.isArray(rows) ? rows : []).forEach((row) => {
     const query = String(row?.query || "").trim().slice(0, 80);
-    const mediaType = MEDIA_TYPES[row?.mediaType] ? row.mediaType : "anime";
-    const key = `${mediaType}:${query.toLocaleLowerCase("pt-BR")}`;
+    const mediaType = row?.mediaType === "all" || MEDIA_TYPES[row?.mediaType] ? row.mediaType : "all";
+    const key = query.toLocaleLowerCase("pt-BR");
     if (!query || seen.has(key) || clean.length >= SEARCH_HISTORY_MAX) return;
     seen.add(key);
     clean.push({ query, mediaType });
@@ -10811,15 +11264,15 @@ function renderSearchHistory(rows = loadSearchHistory()) {
   box.hidden = !history.length;
   chips.replaceChildren();
   history.forEach(({ query, mediaType }) => {
-    const type = MEDIA_TYPES[mediaType] || MEDIA_TYPES.anime;
+    const type = MEDIA_TYPES[mediaType] || null;
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = "search-history__chip";
     chip.dataset.searchQuery = query;
     chip.dataset.searchType = mediaType;
     chip.setAttribute("aria-label",
-      `Buscar de novo por ${query} em ${type.label.toLowerCase()}`);
-    chip.textContent = `${type.id === "anime" ? "✦" : type.id === "series" ? "▷" : "🎬"} ${query}`;
+      `Buscar de novo por ${query}${type ? ` em ${type.label.toLowerCase()}` : " em tudo"}`);
+    chip.textContent = `${!type ? "✦" : type.id === "anime" ? "✦" : type.id === "series" ? "▷" : "🎬"} ${query}`;
     chip.addEventListener("click", () => {
       rememberSearch(query, mediaType);
       navigateTo({ name: "search", query, mediaType });
@@ -10832,7 +11285,7 @@ function setupSearch() {
   const form = document.getElementById("search-form");
   const input = document.getElementById("search-input");
   const back = document.getElementById("resultados-voltar");
-  setupPersonAutocomplete(input,
+  setupSearchAutocomplete(input,
     document.getElementById("search-suggestions"));
   document.getElementById("pessoa-voltar")
     ?.addEventListener("click", () => goBackOrHome());
@@ -10888,14 +11341,13 @@ function setupSearch() {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const query = input.value.trim();
-    const mediaType = activeMedia();
     if (!query) {
-      showToast(`Digite o nome de ${mediaType.article} ${mediaType.singular} para buscar. ✦`);
+      showToast("Digite um nome para buscar em tudo. ✦");
       input.focus();
       return;
     }
-    rememberSearch(query, mediaType.id);
-    navigateTo({ name: "search", query, mediaType: mediaType.id });
+    rememberSearch(query, "all");
+    navigateTo({ name: "search", query, mediaType: "all" });
   });
 }
 
@@ -10940,7 +11392,7 @@ function parseRoute(hash) {
     return {
       name: "search",
       query: query.get("q") || "",
-      mediaType: MEDIA_TYPES[tipo] ? tipo : "anime",
+      mediaType: tipo === "todos" ? "all" : MEDIA_TYPES[tipo] ? tipo : "all",
     };
   }
   if (head === "minha-lista") return { name: "list" };
@@ -11048,8 +11500,10 @@ function parseRoute(hash) {
 function routeHash(route) {
   switch (route.name) {
     case "search": {
-      const tipo = route.mediaType && route.mediaType !== "anime"
-        ? `&tipo=${route.mediaType}` : "";
+      if (!route.query) return "#/busca";
+      const tipo = route.mediaType === "all" ? "&tipo=todos"
+        : route.mediaType && route.mediaType !== "anime"
+          ? `&tipo=${route.mediaType}` : "";
       return `#/busca?q=${encodeURIComponent(route.query || "")}${tipo}`;
     }
     case "list":
@@ -11204,9 +11658,13 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
   switch (route.name) {
     case "search":
       if (route.query) {
-        showSearchResults(route.query, { scroll, mediaTypeId: route.mediaType || "anime" });
+        showSearchResults(route.query, { scroll, mediaTypeId: route.mediaType || "all" });
       } else {
-        showHomeView(scroll, route.mediaType || "anime");
+        showSearchView();
+        document.getElementById("resultados").hidden = true;
+        document.getElementById("resultados-voltar").hidden = true;
+        if (scroll) setTimeout(() =>
+          document.getElementById("search-input")?.focus({ preventScroll: true }), 60);
       }
       break;
     case "list":
@@ -11312,6 +11770,7 @@ function renderRoute(route, { scroll = true, restoreScrollY = null } = {}) {
     }
     showToast("Ops! Algo travou ao abrir esta tela. Toque de novo para tentar. ✦");
   }
+  updateDrawerActive();
   updateHelpButton();
   if (restoreScrollY !== null) applyPendingScroll();
 }
@@ -12811,7 +13270,7 @@ function buildFriendshipActions(profile) {
   if (!me) {
     const login = document.createElement("button");
     login.type = "button";
-    login.className = "btn btn--amber btn--small";
+    login.className = "btn btn--cyan btn--small";
     login.textContent = "Entrar para seguir";
     login.addEventListener("click", () => {
       pendingOpenFriends = true;
@@ -12857,7 +13316,7 @@ function buildFriendshipActions(profile) {
     addButton("Cancelar", "cancel", "btn btn--ghost btn--small");
   } else if (rel.state === "pending_received") {
     addLabel("Segue você");
-    addButton("Seguir de volta", "follow", "btn btn--amber btn--small");
+    addButton("Seguir de volta", "follow", "btn btn--cyan btn--small");
     if (rel.legacyRow?.status === "pending") {
       addButton("Recusar", "decline", "btn btn--ghost btn--small");
     }
@@ -13284,7 +13743,7 @@ function buildPublicListSection(profile, items, visible) {
     listToggle.textContent = `Todos os títulos (${items.length}) ${list.hidden ? "▾" : "▴"}`;
   });
   // 3.6 item 163: mesma ordem A–Z da Minha lista.
-  sortListItemsAlphabetical(items, (item) => item.title_snapshot)
+  sortListItemsAlphabetical(items, (item) => item.title_snapshot, (item) => knownSortHintForItem(item))
     .slice(0, 50).forEach((item) => {
     const mediaType = MEDIA_TYPES[item.media_type] || MEDIA_TYPES.anime;
     const li = document.createElement("li");
@@ -13880,23 +14339,23 @@ const HELP_CONTENT = {
       ["Três abas, uma lista só",
         "Animes, Séries e Filmes têm páginas iniciais próprias, mas a sua lista é uma só: na Minha lista você filtra por Tudo, Animes, Séries ou Filmes."],
       ["🎭 Atores e atrizes",
-        "Enquanto você digita na busca, aparece uma prévia com atores e atrizes de nome parecido — toque num nome para abrir a página da pessoa, com detalhes e os filmes e séries de que ela participou (dados da TMDB). Nos resultados da busca eles também aparecem, e no elenco de um filme ou série, tocar na foto abre a mesma página."],
-      ["Busca dentro da aba",
-        "A busca procura no tipo da aba aberta: na aba Séries, ela acha séries; na de Filmes, filmes; na de Animes, animes. Nos resultados dá para filtrar rápido por ano, nota mínima e “Só minha lista”. Animação ocidental (ex.: Homem-Aranha no Aranhaverso) é filme; anime é o que está no catálogo de animes. Tocar na logo ANIMSTAR volta para a inicial e recarrega as informações."],
+        "Enquanto você digita na busca, aparece uma prévia agrupada com títulos e pessoas de nome parecido — toque para abrir a página. Nos resultados, as pessoas também aparecem, e no elenco de um filme ou série, tocar na foto abre a página da pessoa."],
+      ["Busca em tudo",
+        "A busca procura em animes, séries, filmes e pessoas de uma vez, com os resultados agrupados por tipo. Dá para filtrar rápido por ano, nota mínima e “Só minha lista”. Animação ocidental (ex.: Homem-Aranha no Aranhaverso) é filme; anime é o que está no catálogo de animes. Tocar na logo ANIMSTAR volta para a inicial e recarrega as informações."],
       ["De onde vêm os dados",
         "Animes vêm da Kitsu; séries e filmes, da TMDB, já com sinopse em português. Toque numa capa para ver detalhes, adicionar à lista e comentar."],
       ["Menu lateral e catálogo completo",
-        "O botão ☰ ao lado da logo abre o menu com busca rápida e toda a navegação. Animes, Séries e Filmes do menu abrem o catálogo completo daquele tipo — todos os títulos da fonte, do mais popular ao menos popular, reordenáveis por nota, nome ou data e filtráveis por gênero. A página inicial continua sendo a vitrine."],
+        "Início, Buscar, Minha lista, Jogos e Perfil ficam sempre visíveis (embaixo no celular, no topo no computador). O botão ☰ guarda o resto: catálogos, Temporada, Gêneros, Amigos, Calendário e Configurações. Animes, Séries e Filmes do menu abrem o catálogo completo daquele tipo — todos os títulos da fonte, do mais popular ao menos popular, reordenáveis por nota, nome ou data e filtráveis por gênero. A página inicial continua sendo a vitrine."],
       ["Mais populares e selo de idade",
         "Tocando em “Mais populares” (ou nas seções de séries e filmes) você cai no catálogo completo já ordenado por popularidade. O selinho no canto de cada capa é a classificação indicativa da fonte — sem dado na fonte, sem selo inventado."],
       ["🕐 Buscas recentes e 📲 instalar o app",
         "Suas 4 buscas mais recentes ficam embaixo da caixa de busca, num toque para repetir — guardadas só neste aparelho, com botão para limpar. Busca nova empurra a mais antiga para fora, e repetir uma busca traz ela de volta para o começo. No celular, o cartão “ANIMSTAR na tela inicial” instala o aplicativo (no iPhone: Compartilhar → Adicionar à Tela de Início); o × esconde o convite por 30 dias."],
       ["🎲 Me surpreenda",
-        "O botão dourado abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. O sorteio respeita a ordem das temporadas: 1ª temporada para quem ainda não assistiu, 2ª só depois de concluir a 1ª, e assim por diante — nunca pula temporada. Visitante sorteia por popularidade e nota, só começo de história."],
+        "O botão abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. O sorteio respeita a ordem das temporadas: 1ª temporada para quem ainda não assistiu, 2ª só depois de concluir a 1ª, e assim por diante — nunca pula temporada. Visitante sorteia por popularidade e nota, só começo de história."],
       ["🏆 Ranking ANIMSTAR",
         "Na página inicial fica o top 5 em tempo assistido — mas só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém aparece sem escolher. Se você ligou, embaixo do top 5 aparece a sua colocação, mesmo fora dos cinco primeiros. Toque numa pessoa para abrir o perfil dela."],
       ["🎮 Jogos e ⭐ Calçada da Fama",
-        "No menu ☰, a aba Jogos junta os joguinhos: o Crossover — feche a corrente de um ator até outro escolhendo títulos e atores do elenco, no menor caminho, no modo Diário (um par por dia) ou no Infinito (toda hora), valendo pontos — e as Palavras Cruzadas, uma grade nova todo dia para cada tema (Anime, Série e Filme), só pela diversão, sem pontos. Do lado fica a Calçada da Fama, com os recordistas de séries, filmes, animes e do Crossover (só quem ligou “Aparecer no ranking”)."],
+        "A aba Jogos junta os joguinhos: o Crossover — feche a corrente de um ator até outro escolhendo títulos e atores do elenco, no menor caminho, no modo Diário (um par por dia) ou no Infinito (toda hora), valendo pontos — e as Palavras Cruzadas, uma grade nova todo dia para cada tema (Anime, Série e Filme), só pela diversão, sem pontos. Do lado fica a Calçada da Fama, com os recordistas de séries, filmes, animes e do Crossover (só quem ligou “Aparecer no ranking”)."],
       ["✨ Pra você e 📅 Calendário da semana",
         "Logado, a home mostra “Pra você”: só temporadas de fato já lançadas dos gêneros que você mais assiste e avalia bem — mini-temporada, especial e temporada que ainda nem lançou ficam fora; se você terminou a 1ª temporada, a 2ª pode aparecer como continuação — e a 2ª nunca aparece ao lado da 1ª para quem ainda não assistiu a 1ª: continuação só depois de assistir a anterior. Sem repetir o que já está na sua lista. No menu ☰, o Calendário da semana mostra, de segunda a domingo, os episódios novos dos títulos em Assistindo, Quero ver e Dropado — anime com dia/horário do MyAnimeList em horário de Brasília, série pela TMDB. Quem só volta depois fica em “Voltam depois”. Sem data na fonte, sem data inventada. A nota dos animes é a do MyAnimeList; a de séries e filmes, a da TMDB — a fonte aparece do lado da nota."],
       ["🔔 Notificações",
@@ -13940,7 +14399,7 @@ const HELP_CONTENT = {
       ["Card limpo, edição escondida",
         "Toque em “+ mais informações” para mudar de pasta, episódio, nota, datas e remover. Toque de novo para recolher — ou só continue rolando: quando o card sai da tela, ele fecha sozinho."],
       ["🔤 Ordem alfabética",
-        "A lista fica em ordem alfabética pelo título que aparece no card (original ou traduzido, conforme sua escolha nas Configurações), em todas as pastas e filtros. As temporadas da mesma obra ficam lado a lado, na ordem: 1ª, 2ª, 3ª…"],
+        "A lista fica em ordem alfabética pelo título que aparece no card (original ou traduzido, conforme sua escolha nas Configurações), em todas as pastas e filtros. As temporadas da mesma obra ficam lado a lado em ordem cronológica — inclusive as com subtítulo em vez de número, pela cadeia de temporadas e pela data de lançamento."],
       ["🔎 Possíveis duplicados",
         "A mesma obra pode existir como anime e como série/filme, com nomes diferentes (ex.: Tenpai: Item no Chikara e Overgeared). Se o ANIMSTAR desconfiar de um duplicado na sua lista, ele mostra os dois lado a lado no topo da Minha lista. “Juntar os dois” mantém o anime, com a pasta mais avançada, o maior progresso, sua nota, datas e etiquetas dos dois — e só apaga o outro depois que você confirmar. “Não é duplicado” faz o aviso sumir daquele par. Importar lista e adicionar título novo também conferem isso antes, para não duplicar. Medalhas, nível e estatísticas recalculam sozinhos depois da junção."],
       ["Episódio digitável",
@@ -13952,7 +14411,7 @@ const HELP_CONTENT = {
       ["🏷️ Minhas etiquetas",
         "Em “+ mais informações” de cada título, você cria as etiquetas que quiser — texto livre, inventado por você, tipo “pra ver com a Bianca” ou “maratona de domingo” (até 10 por título). Elas aparecem no card e, no topo da lista, viram filtro: toque numa etiqueta para ver só os títulos dela. Etiqueta é assunto só seu: ninguém mais vê, nem se a sua lista for pública — nem amigo, nem o moderador."],
       ["Pastas e filtros",
-        "Assistindo, Quero ver, Já assisti e Dropado. Os botões no topo filtram por tipo (Tudo, Animes, Séries, Filmes) e por pasta; embaixo dá para filtrar também por nota mínima (ou sem nota), por gênero e pelas suas etiquetas. Ao concluir um título, o ANIMSTAR pergunta se você assistiu agora (conta no Hoje das Estatísticas) ou faz tempo (não conta hoje; dá para informar as datas)."],
+        "Assistindo, Quero ver, Já assisti e Dropado. No topo dá para buscar dentro da sua lista; o botão Filtros abre tipo, pasta, nota mínima (ou sem nota), gênero e etiquetas, com contagem em cada botão. O modo Compacto deixa a lista rapidinha de varrer. Ao concluir um título, o ANIMSTAR pergunta se você assistiu agora (conta no Hoje das Estatísticas) ou faz tempo (não conta hoje; dá para informar as datas)."],
       ["Datas de início e fim",
         "Em “+ mais informações” dá para informar quando você começou e terminou cada título. Isso ajuda as Estatísticas a colocarem o tempo nos períodos certos, principalmente quando você marca muitos episódios de uma vez."],
       ["🎲 Roleta do Quero ver",
@@ -14032,7 +14491,7 @@ const HELP_CONTENT = {
     title: "Como funciona a busca",
     items: [
       ["🎭 Atores e atrizes",
-        "Digite o nome de um ator ou atriz (ex.: Denzel Washington): enquanto escreve, uma prévia mostra nomes parecidos, e nos resultados aparece a seção “Atores e atrizes”. Toque numa pessoa para ver a página dela, com detalhes e os filmes e séries de que participou. Apertar Enter continua buscando o título na aba aberta."],
+        "Digite o nome de um ator ou atriz (ex.: Denzel Washington): enquanto escreve, uma prévia mostra nomes parecidos, e nos resultados aparece a seção “Atores e atrizes”. Toque numa pessoa para ver a página dela, com detalhes e os filmes e séries de que participou. Apertar Enter busca em tudo, agrupado por tipo."],
       ["Buscas recentes",
         "Embaixo da caixa de busca ficam as suas 4 buscas mais recentes, num toque para repetir na aba certa. Busca nova empurra a mais antiga para fora; repetir uma busca traz ela para o começo, sem duplicar. Elas ficam guardadas só neste aparelho — toque em “Limpar” para apagar tudo. E os atores/atrizes da prévia e dos resultados aparecem de 3 em 3, rolando dentro da própria caixinha, para a página não esticar."],
       ["Filtro rápido",
@@ -15206,7 +15665,7 @@ async function renderStats() {
   Object.entries(STATUS_LABELS).forEach(([status, label]) => {
     const folderItems = sortListItemsAlphabetical(
       all.filter((item) => item.status === status && !(status === "dropped" && item.media_type === "movie")),
-      (item) => displayTitleForItem(item)); // 3.6 item 163: A–Z
+      (item) => displayTitleForItem(item), (item) => knownSortHintForItem(item)); // A–Z + cronologia
     const button = document.createElement("button");
     button.type = "button";
     button.className = "stats-folder-btn";
@@ -15398,7 +15857,7 @@ async function loadRanking() {
       if (currentUser()) {
         const go = document.createElement("button");
         go.type = "button";
-        go.className = "btn btn--amber btn--small";
+        go.className = "btn btn--ghost btn--small";
         go.textContent = "Ir para o meu perfil";
         go.addEventListener("click", openProfile);
         box.appendChild(go);
@@ -15540,7 +15999,7 @@ function buildRankingActions() {
   game.addEventListener("click", () => navigateTo({ name: "crossover" }));
   const hall = document.createElement("button");
   hall.type = "button";
-  hall.className = "btn btn--amber btn--small";
+  hall.className = "btn btn--ghost btn--small";
   hall.textContent = "⭐ Calçada da Fama";
   hall.addEventListener("click", () => navigateTo({ name: "hall" }));
   actions.append(game, hall);
@@ -16600,7 +17059,7 @@ async function loadHallOfFame() {
     if (currentUser()) {
       const go = document.createElement("button");
       go.type = "button";
-      go.className = "btn btn--amber btn--small";
+      go.className = "btn btn--ghost btn--small";
       go.textContent = "Ir para o meu perfil";
       go.addEventListener("click", openProfile);
       box.appendChild(go);
@@ -18916,7 +19375,7 @@ function renderCrossoverError(text, { daily = false, dateKey = null } = {}) {
   note.textContent = text;
   const retry = document.createElement("button");
   retry.type = "button";
-  retry.className = "btn btn--amber btn--small";
+  retry.className = "btn btn--ghost btn--small";
   retry.textContent = daily ? "📅 Tentar de novo" : "🎮 Novo par";
   retry.addEventListener("click", () => {
     if (daily) loadCrossoverDaily(dateKey || crossoverTodayKey());
@@ -22255,6 +22714,7 @@ function init() {
   setupStats();
   setupHelp();
   setupDrawer();
+  setupMainNav();
   setupCatalog();
   setupRatings();
   setupFriends();

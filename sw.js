@@ -1,4 +1,4 @@
-/* Service worker do ANIMSTAR (3.6 — Minha lista em
+/* Service worker do ANIMSTAR (3.7 — Minha lista em
  * ordem alfabética, temporadas lado a lado).
  *
  * Guarda SÓ a casca do site (página, CSS, JS, ícones e imagens
@@ -13,12 +13,12 @@
  * uma versão nova do site, troque o número em CACHE_NAME. */
 "use strict";
 
-const CACHE_NAME = "animstar-3.6";
+const CACHE_NAME = "animstar-3.7";
 const SHELL = [
   "./",
   "index.html",
-  "styles.css?v=3.6",
-  "app.js?v=3.6",
+  "styles.css?v=3.7",
+  "app.js?v=3.7",
   "manifest.webmanifest",
   "icons/icon-192.png",
   "icons/icon-512.png",
