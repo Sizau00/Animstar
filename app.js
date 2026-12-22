@@ -467,6 +467,7 @@ const MEDIA_TYPES = {
         {
           gridId: "populares-grid",
           stateId: "populares-state",
+          populares: true, titleId: "populares-title",
           params: { sort: "-userCount", "page[limit]": String(PAGE_LIMIT) },
           emptyMessage: "Nenhum anime popular por enquanto.",
         },
@@ -508,6 +509,7 @@ const MEDIA_TYPES = {
       },
       {
         gridId: "series-populares-grid", stateId: "series-populares-state",
+        populares: true, titleId: "series-populares-title",
         params: { endpoint: "tv/popular" },
         emptyMessage: "Nenhuma série popular por enquanto.",
       },
@@ -9662,13 +9664,71 @@ function setError(stateEl, onRetry, mediaType = activeMedia()) {
   stateEl.appendChild(box);
 }
 
-async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = activeMedia() }) {
+/* 198: "Populares que eu ainda não vi" — logado, a fileira
+   pula tudo que já está na lista (qualquer status) e busca
+   mais fundo no ranking até encher. Anime respeita a ordem
+   das temporadas (mesma regra do Pra você). Visitante ou
+   lista vazia: populares normais. */
+async function fetchPopularesUnseen(mediaType) {
+  const inList = (entry) => myItems.has(
+    itemKey(mediaType.id, mediaType.source, entry.id));
+  if (mediaType.id === "anime") {
+    const collected = [];
+    const seen = new Set();
+    for (let offset = 0; offset <= 200 && collected.length < PAGE_LIMIT;
+        offset += 20) {
+      const { items } = await fetchAnimePage({
+        sort: "-userCount", "page[limit]": "20",
+        "page[offset]": String(offset),
+      });
+      if (!items.length) break;
+      const fresh = items.filter((entry) =>
+        !inList(entry) && !seen.has(String(entry.id))
+        && seen.add(String(entry.id)));
+      const eligible = await filterBySeasonOrder(
+        fresh.map((entry) => ({ entry, snapshot: entrySnapshot(entry, mediaType) })));
+      collected.push(...eligible.map((c) => c.entry));
+    }
+    return collected.slice(0, PAGE_LIMIT);
+  }
+  const collected = [];
+  const seen = new Set();
+  for (let page = 1; page <= 10 && collected.length < 18; page += 1) {
+    const json = await tmdbFetch(`${mediaType.tmdbPath}/popular`,
+      { page: String(page) });
+    const results = Array.isArray(json.results) ? json.results : [];
+    if (!results.length) break;
+    for (const entry of filterJapaneseAnimation(filterTmdbVitrine(results))) {
+      if (inList(entry) || seen.has(String(entry.id))) continue;
+      seen.add(String(entry.id));
+      collected.push(entry);
+      if (collected.length >= 18) break;
+    }
+    if (page >= (Number(json.total_pages) || page)) break;
+  }
+  return collected;
+}
+
+async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = activeMedia(), populares = false, titleId = null }) {
   const grid = document.getElementById(gridId);
   const state = document.getElementById(stateId);
   grid.replaceChildren();
   setLoading(state, mediaType);
   try {
-    const items = await mediaType.fetchItems(params);
+    let items = null;
+    if (populares && currentUser()) {
+      if (!myItemsLoaded) await loadMyItems().catch(() => {});
+      if (myItemsLoaded && myItems.size) {
+        items = await fetchPopularesUnseen(mediaType);
+        const title = titleId && document.getElementById(titleId);
+        if (title && items.length) {
+          title.textContent = mediaType.id === "series"
+            ? "Séries populares que você não viu"
+            : "Populares que você não viu";
+        }
+      }
+    }
+    if (!items) items = await mediaType.fetchItems(params);
     state.replaceChildren();
     if (!items.length) {
       setEmpty(state, emptyMessage);
@@ -9682,7 +9742,7 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
     if (typeof refreshRowArrows === "function") refreshRowArrows(grid);
   } catch (error) {
     console.error(`ANIMSTAR: falha ao carregar ${mediaType.label.toLowerCase()}`, error);
-    setError(state, () => loadSection({ gridId, stateId, params, emptyMessage, mediaType }), mediaType);
+    setError(state, () => loadSection({ gridId, stateId, params, emptyMessage, mediaType, populares, titleId }), mediaType);
   }
 }
 
@@ -10635,20 +10695,33 @@ async function loadCatalogPage() {
     let entries;
     let total;
     if (catalogState.mediaType.id === "anime") {
-      const params = {
-        sort: kitsuSortBy(catalogState.sort),
-        "page[limit]": String(CATALOG_PAGE_SIZE),
-        "page[offset]": String(catalogState.offset),
-        "fields[anime]":
-          "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
-      };
-      if (catalogState.genreId !== "all") {
-        params["filter[categories]"] = String(catalogState.genreId);
+      // 199: a Kitsu aceita no máximo 20 por pedido (limit 23
+      // volta HTTP 400 e o Catálogo quebrava). Buffer igual ao
+      // da TMDB: busca de 20 em 20 e entrega exatos 23/clique.
+      catalogState.buffer = catalogState.buffer || [];
+      while (catalogState.buffer.length < CATALOG_PAGE_SIZE
+          && (catalogState.total === null
+            || catalogState.offset < catalogState.total)) {
+        const params = {
+          sort: kitsuSortBy(catalogState.sort),
+          "page[limit]": "20",
+          "page[offset]": String(catalogState.offset),
+          "fields[anime]":
+            "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
+        };
+        if (catalogState.genreId !== "all") {
+          params["filter[categories]"] = String(catalogState.genreId);
+        }
+        const page = await fetchAnimePage(params);
+        if (token !== catalogState.token) return;
+        total = page.total;
+        catalogState.total = total;
+        catalogState.offset += page.items.length;
+        catalogState.buffer.push(...page.items);
+        if (!page.items.length) break;
       }
-      const page = await fetchAnimePage(params);
-      entries = page.items;
-      total = page.total;
-      catalogState.offset += entries.length;
+      entries = catalogState.buffer.splice(0, CATALOG_PAGE_SIZE);
+      total = catalogState.total;
     } else {
       const extra = {
         sort_by: tmdbSortBy(catalogState.mediaType.id, catalogState.sort),
@@ -14769,7 +14842,7 @@ const HELP_CONTENT = {
       ["Menu lateral e catálogo completo",
         "Início, Catálogo, Minha lista, Jogos e Perfil ficam sempre visíveis (embaixo no celular, no topo no computador). O botão ☰ guarda o resto: catálogos, Temporada, Gêneros, Amigos, Calendário e Configurações. Animes, Séries e Filmes do menu abrem o catálogo completo daquele tipo — todos os títulos da fonte, do mais popular ao menos popular, reordenáveis por nota, nome ou data e filtráveis por gênero. A página inicial continua sendo a vitrine."],
       ["Mais populares e selo de idade",
-        "Tocando em “Mais populares” (ou nas seções de séries e filmes) você cai no catálogo completo já ordenado por popularidade. O selinho no canto de cada capa é a classificação indicativa da fonte — sem dado na fonte, sem selo inventado."],
+        "Logado, a fileira de populares mostra os populares que você ainda não tem na lista, buscando mais fundo no ranking. Tocando no título da seção você cai no catálogo completo já ordenado por popularidade. O selinho no canto de cada capa é a classificação indicativa da fonte — sem dado na fonte, sem selo inventado."],
       ["🕐 Buscas recentes e 📲 instalar o app",
         "Suas 4 buscas mais recentes ficam embaixo da caixa de busca, num toque para repetir — guardadas só neste aparelho, com botão para limpar. Busca nova empurra a mais antiga para fora, e repetir uma busca traz ela de volta para o começo. No celular, o cartão “ANIMSTAR na tela inicial” instala o aplicativo (no iPhone: Compartilhar → Adicionar à Tela de Início); o × esconde o convite por 30 dias."],
       ["🎲 Me surpreenda",
@@ -19249,8 +19322,35 @@ function nextInfinitePairNumber() {
   return next;
 }
 
+/* 201: restauração única, só do dono. Ele apertou Desistir
+   sem querer no Diário de 20/12/2026 (par nº 2). Apaga SÓ o
+   registro local dessa data, só na conta @sizau, só se foi
+   desistência (0 pts) e só uma vez neste aparelho (marcador
+   impede apagar de novo se ele desistir no replay). O banco
+   é limpo pelo SQL avulso que ele roda uma vez; sem isso, o
+   resultado do banco continua valendo e nada muda. Não é um
+   "desfazer desistência" geral: ninguém mais é afetado. */
+function restoreSizauCrossover20261220() {
+  try {
+    if (String(myProfile?.username || "").toLowerCase() !== "sizau") return;
+    const marker = "animstar.crossover.restore.2026-12-20";
+    if (localStorage.getItem(marker)) return;
+    const daily = crossoverLocalDaily();
+    const entry = daily["2026-12-20"];
+    if (entry && entry.won !== true && !(Number(entry.score) > 0)) {
+      delete daily["2026-12-20"];
+      saveCrossoverLocalDaily(daily);
+      const stats = crossoverLocalStats();
+      stats.games = Math.max(0, stats.games - 1);
+      saveCrossoverLocalStats(stats);
+    }
+    localStorage.setItem(marker, "1");
+  } catch { /* sem armazenamento, segue o jogo */ }
+}
+
 async function loadCrossoverRecord() {
   migrateCrossoverLocal();
+  restoreSizauCrossover20261220();
   if (!currentUser()) {
     crossoverRecord = null;
     return null;
@@ -20075,8 +20175,8 @@ function buildCrossoverRecordLine() {
     return record;
   }
   record.textContent =
+    // 200: sem "recorde numa partida" (300 é o teto, não recorde).
     `⭐ ${total.toLocaleString("pt-BR")} pontos acumulados`
-    + (best ? ` · recorde de ${best.toLocaleString("pt-BR")} numa partida` : "")
     + (wins ? ` · ${wins} ${wins === 1 ? "vitória" : "vitórias"}`
       + ` (📅 ${dailyWins} · ♾️ ${infiniteWins})` : "")
     + (currentUser()
@@ -21180,11 +21280,13 @@ async function renderAdminComments({ append = false } = {}) {
   const animeTitles = new Map();
   if (animeIds.length) {
     try {
-      const response = await fetch(
-        `${KITSU_API}?filter[id]=${animeIds.join(",")}`
-        + "&page[limit]=50&fields[anime]=canonicalTitle",
-        { headers: { Accept: "application/vnd.api+json" } });
-      if (response.ok) {
+      // 199: Kitsu aceita no máximo 20 por pedido.
+      for (let i = 0; i < animeIds.length; i += 20) {
+        const response = await fetch(
+          `${KITSU_API}?filter[id]=${animeIds.slice(i, i + 20).join(",")}`
+          + "&page[limit]=20&fields[anime]=canonicalTitle",
+          { headers: { Accept: "application/vnd.api+json" } });
+        if (!response.ok) break;
         const json = await response.json();
         (json.data || []).forEach((entry) => animeTitles.set(
           String(entry.id), entry.attributes?.canonicalTitle));
@@ -23244,57 +23346,80 @@ function setupImport34() {
 function loadCardImage(url) {
   return new Promise((resolve) => {
     if (!url) return resolve(null);
+    // http:// seria bloqueado (CSP/mixed content): as fontes
+    // de capa servem https no mesmo host.
+    const src = String(url).replace(/^http:\/\//, "https://");
     let done = false;
     const finish = (img) => { if (!done) { done = true; resolve(img); } };
     const timer = setTimeout(() => finish(null), 9000);
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => { clearTimeout(timer); finish(img); };
-    img.onerror = async () => {
-      // Fallback: fetch -> blob (fontes sem CORS no <img> mas
-      // com CORS no fetch, e vice-versa). Só desiste depois.
-      try {
-        const response = await fetch(url, { mode: "cors" });
-        if (!response.ok) throw new Error("http");
-        const blobUrl = URL.createObjectURL(await response.blob());
-        const img2 = new Image();
-        img2.onload = () => { clearTimeout(timer); finish(img2); };
-        img2.onerror = () => { clearTimeout(timer); finish(null); };
-        img2.src = blobUrl;
-      } catch { clearTimeout(timer); finish(null); }
+    const fromBlob = (blobUrl) => {
+      const img = new Image();
+      img.onload = () => { clearTimeout(timer); finish(img); };
+      img.onerror = () => { clearTimeout(timer); finish(null); };
+      img.src = blobUrl;
     };
-    img.src = url;
+    const viaImg = () => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => { clearTimeout(timer); finish(img); };
+      img.onerror = () => { clearTimeout(timer); finish(null); };
+      img.src = src;
+    };
+    /* 197: fetch primeiro (blob nunca mancha o canvas).
+       Conferido nas fontes reais: image.tmdb.org e
+       cdn.myanimelist.net mandam Access-Control-Allow-Origin: *;
+       media.kitsu.app NÃO manda — capa de anime vem do MAL
+       (resolveFavoritePoster). Hosts liberados no connect-src
+       do _headers; sem isso o fetch morria na CSP. */
+    fetch(src, { mode: "cors" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("http");
+        const blob = await response.blob();
+        if (!blob.type.startsWith("image/")) throw new Error("nao-imagem");
+        fromBlob(URL.createObjectURL(blob));
+      })
+      .catch(() => viaImg());
   });
 }
 /* Capa do favorito p/ card: poster_url salvo pode vir vazio
    (favorito criado de item importado sem capa) — resolve pela
    lista e, se precisar, busca na fonte (Kitsu/TMDB). */
 async function resolveFavoritePoster(fav) {
-  const candidates = [fav.poster_url];
+  const candidates = [];
+  const push = (url) => { if (url && !candidates.includes(url)) candidates.push(url); };
   const mine = [...myItems.values()].find((item) =>
     item.media_type === fav.media_type
     && String(item.external_id) === String(fav.external_id));
-  if (mine?.poster_url) candidates.push(mine.poster_url);
-  for (const url of candidates.filter(Boolean)) {
+  if (fav.source === "tmdb") {
+    push(fav.poster_url);
+    push(mine?.poster_url);
+    try {
+      const detail = await fetchTmdbDetail(
+        MEDIA_TYPES[fav.media_type], fav.external_id);
+      (detail?.posterCandidates || []).forEach(push);
+      push(detail?.poster);
+    } catch { /* tenta o que já tem */ }
+  } else {
+    /* Anime: capa do MAL primeiro (CORS liberado); a da Kitsu
+       não tem CORS e só entra como última tentativa. */
+    try {
+      const mal = await fetchMalAnime(fav.external_id);
+      push(mal?.picture);
+    } catch { /* segue p/ Kitsu */ }
+    push(fav.poster_url);
+    push(mine?.poster_url);
+    try {
+      const { items: entries } = await fetchAnimePage({
+        "filter[id]": String(fav.external_id),
+        "fields[anime]": "posterImage",
+      });
+      posterCandidatesFromAttrs(entries?.[0]?.attributes || {}).forEach(push);
+    } catch { /* gradiente só se tudo falhar */ }
+  }
+  for (const url of candidates) {
     const img = await loadCardImage(url);
     if (img) return img;
   }
-  try {
-    if (fav.source === "tmdb") {
-      const detail = await fetchTmdbDetail(
-        MEDIA_TYPES[fav.media_type], fav.external_id);
-      return await loadCardImage(detail?.poster);
-    }
-    const { items: entries } = await fetchAnimePage({
-      "filter[id]": String(fav.external_id),
-      "fields[anime]": "posterImage",
-    });
-    const urls = posterCandidatesFromAttrs(entries?.[0]?.attributes || {});
-    for (const url of urls) {
-      const img = await loadCardImage(url);
-      if (img) return img;
-    }
-  } catch { /* gradiente só se tudo falhar */ }
   return null;
 }
 async function buildProfileCardCanvas() {

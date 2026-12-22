@@ -1,4 +1,7 @@
-/* Service worker do ANIMSTAR 3.9.1.
+/* Service worker do ANIMSTAR 3.9.1 (republicação corrigida
+ * 197-199, mesma versão a pedido do Sizau: o comentário muda
+ * os bytes p/ o navegador instalar o SW novo, que busca a
+ * casca com cache:"reload"; código é rede-primeiro).
  *
  * Guarda SÓ a casca do site (página, CSS, JS, ícones e imagens
  * do fundo) para o app abrir rápido e funcionar como aplicativo.

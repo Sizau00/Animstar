@@ -22,12 +22,15 @@
 #   * api.mymemory.translated.net  tradução das sinopses
 #   * api.myanimelist.net ...... nota/horário dos animes (v27)
 #   * data: / blob: ............ foto de perfil e capa gerada
+# 3.9.1 corrigida (197): connect-src libera os hosts de capa
+# p/ o card do perfil baixar a imagem (fetch->blob, sem manchar
+# o canvas); img-src libera o Supabase (foto de perfil).
 # Script só do próprio site (nada de script de fora, nada de
 # script solto dentro da página). Se um dia entrar uma fonte
 # nova de dados/imagem, ela precisa ser adicionada aqui também,
 # senão o navegador bloqueia.
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://media.kitsu.app https://kitsu-production-media.s3.us-west-002.backblazeb2.com https://cdn.myanimelist.net https://image.tmdb.org https://www.themoviedb.org https://i.ytimg.com; connect-src 'self' https://kitsu.io https://api.themoviedb.org https://djcfebghjmawdhdzddlh.supabase.co wss://djcfebghjmawdhdzddlh.supabase.co https://api.mymemory.translated.net https://api.myanimelist.net; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://www.youtube-nocookie.com; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://djcfebghjmawdhdzddlh.supabase.co https://media.kitsu.app https://kitsu-production-media.s3.us-west-002.backblazeb2.com https://cdn.myanimelist.net https://image.tmdb.org https://www.themoviedb.org https://i.ytimg.com; connect-src 'self' https://kitsu.io https://api.themoviedb.org https://image.tmdb.org https://cdn.myanimelist.net https://media.kitsu.app https://kitsu-production-media.s3.us-west-002.backblazeb2.com https://djcfebghjmawdhdzddlh.supabase.co wss://djcfebghjmawdhdzddlh.supabase.co https://api.mymemory.translated.net https://api.myanimelist.net; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://www.youtube-nocookie.com; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
