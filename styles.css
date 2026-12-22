@@ -2975,6 +2975,87 @@ body.is-logged-in .surprise-btn{margin-top:.65rem;padding:.5rem 1rem;font-size:.
   .list-toolbar__search{flex-basis:100%}
   .list-toolbar .btn{flex:1}
   .topbar{gap:.55rem;padding:.6rem .75rem}
-  .user-chip__texts{display:none}
+  .user-chip__texts{display:grid}
+  .user-chip__name{display:none}
+  .user-chip__level-bar{width:2.35rem;height:.42rem}
 }
 @media(prefers-reduced-motion:reduce){.bottom-nav,.list-toolbar{backdrop-filter:none}}
+
+/* ============================================================
+   Correção 172/173 — catálogo igual à prévia aprovada +
+   performance real. Perfil e personagens intocados.
+   ============================================================ */
+.home-greeting{display:none}
+body.is-logged-in .home-greeting{display:block;font-size:1.5rem;margin:.2rem 0 .15rem;text-align:left}
+body.is-logged-in .home-greeting__sub{display:block;color:var(--muted);margin:0 0 .4rem;text-align:left}
+body.is-logged-in .hero{text-align:left;align-items:stretch}
+body.is-logged-in .media-tabs{display:none!important}
+body.is-logged-in #proxima{display:none}
+body.is-logged-in .surprise-btn{align-self:flex-start;padding:.42rem .9rem;font-size:.88rem;opacity:.92}
+/* Fileiras horizontais da home (prévia: 132px, 150px desktop) */
+#pra-voce-grid,#temporada-grid,#populares-grid,#proxima-grid,
+#series-alta-grid,#series-populares-grid,#filmes-alta-grid,#filmes-cinema-grid{
+  display:grid;grid-auto-flow:column;grid-auto-columns:132px;
+  grid-template-columns:none;gap:.75rem;overflow-x:auto;
+  padding:.15rem .15rem .7rem;scrollbar-width:thin;
+  -webkit-overflow-scrolling:touch}
+@media(min-width:820px){
+  #pra-voce-grid,#temporada-grid,#populares-grid,#proxima-grid,
+  #series-alta-grid,#series-populares-grid,#filmes-alta-grid,#filmes-cinema-grid{grid-auto-columns:150px}
+}
+/* Card enxuto do catálogo/busca (não mexe no card da Minha lista) */
+#pra-voce-grid .card,#temporada-grid .card,#populares-grid .card,#proxima-grid .card,
+#series-alta-grid .card,#series-populares-grid .card,#filmes-alta-grid .card,#filmes-cinema-grid .card,
+#catalogo-grid .card,#temporada-completa-grid .card,.search-group .card{border-radius:15px}
+#pra-voce-grid .card__poster-wrap,#temporada-grid .card__poster-wrap,#populares-grid .card__poster-wrap,#proxima-grid .card__poster-wrap,
+#series-alta-grid .card__poster-wrap,#series-populares-grid .card__poster-wrap,#filmes-alta-grid .card__poster-wrap,#filmes-cinema-grid .card__poster-wrap,
+#catalogo-grid .card__poster-wrap,#temporada-completa-grid .card__poster-wrap,.search-group .card__poster-wrap{aspect-ratio:2/3}
+.card__rating-chip{position:absolute;top:.5rem;right:.5rem;z-index:2;background:rgba(0,0,0,.68);
+  color:var(--amber);border:1px solid rgba(251,191,36,.35);border-radius:999px;
+  padding:.08rem .5rem;font-size:.74rem;font-weight:850;backdrop-filter:none}
+.card__rating-chip.card__rating--none{color:#c7cdf5;font-size:.66rem}
+#pra-voce-grid .card__body,#temporada-grid .card__body,#populares-grid .card__body,#proxima-grid .card__body,
+#series-alta-grid .card__body,#series-populares-grid .card__body,#filmes-alta-grid .card__body,#filmes-cinema-grid .card__body,
+#catalogo-grid .card__body,#temporada-completa-grid .card__body,.search-group .card__body{padding:.55rem .6rem .65rem;gap:.3rem}
+#pra-voce-grid .card__title,#temporada-grid .card__title,#populares-grid .card__title,#proxima-grid .card__title,
+#series-alta-grid .card__title,#series-populares-grid .card__title,#filmes-alta-grid .card__title,#filmes-cinema-grid .card__title,
+#catalogo-grid .card__title,#temporada-completa-grid .card__title,.search-group .card__title{font-size:.84rem}
+#pra-voce-grid .card__meta,#temporada-grid .card__meta,#populares-grid .card__meta,#proxima-grid .card__meta,
+#series-alta-grid .card__meta,#series-populares-grid .card__meta,#filmes-alta-grid .card__meta,#filmes-cinema-grid .card__meta,
+#catalogo-grid .card__meta,#temporada-completa-grid .card__meta,.search-group .card__meta{font-size:.72rem;gap:.25rem .5rem}
+#catalogo-grid,#temporada-completa-grid,.search-group .grid{
+  grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem}
+@media(min-width:820px){
+  #catalogo-grid,#temporada-completa-grid,.search-group .grid{
+    grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+}
+/* Minha lista: primeiro card na primeira tela */
+#minha-lista{margin-top:.7rem}
+#minha-lista .section__head{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .6rem;margin-bottom:.5rem}
+#minha-lista-title{font-size:1.4rem;margin:0}
+#minha-lista-count{margin:0}
+#minha-lista .want-time{flex-basis:100%;margin:0;font-size:.84rem}
+#minha-lista-estatisticas,#roleta-btn{padding:.32rem .7rem;font-size:.8rem;opacity:.9}
+.list-toolbar{top:3.4rem;padding:.42rem}
+@media(max-width:640px){
+  .list-toolbar{flex-wrap:nowrap}
+  .list-toolbar__search{flex-basis:auto}
+  .list-toolbar .btn{flex:none;padding:.45rem .65rem;font-size:.84rem}
+  /* blur fixo sobre rolagem custa frame no celular: fundo opaco */
+  .topbar,.bottom-nav,.list-toolbar,.media-tabs{backdrop-filter:none!important}
+  .topbar{background:rgba(7,11,31,.97)}
+  .bottom-nav{background:rgba(7,11,31,.98)}
+  .list-toolbar{background:rgba(10,15,42,.97)}
+}
+body.is-scrolling .sky *,body.is-scrolling .stars span{animation-play-state:paused!important}
+
+/* Mostrar mais nunca sob a barra inferior/cards */
+.list-more{position:relative;z-index:2;margin-top:1rem;padding-bottom:9rem;scroll-margin-bottom:6rem}
+#minha-lista{padding-bottom:2rem}
+
+/* Catálogo na barra (decisão 2026-12-22): busca global + tipos */
+.catalog-search{display:flex;gap:.5rem;margin:.6rem 0}
+.catalog-search input{flex:1;min-width:0}
+body.is-logged-in .catalog-type-tabs,.catalog-type-tabs{display:flex!important;margin:.4rem 0 .8rem}
+#catalogo-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:.7rem}
+@media(min-width:820px){#catalogo-grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}}

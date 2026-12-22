@@ -309,7 +309,7 @@ async function enrichListReleaseDates(items) {
     groups.get(key).push({ item, info });
   });
   const cache = loadReleaseDateCache();
-  const wanted = [];
+  let wanted = [];
   groups.forEach((group) => {
     if (group.length < 2) return;
     group.forEach(({ item, info }) => {
@@ -319,6 +319,10 @@ async function enrichListReleaseDates(items) {
       if (!fresh && (!info.date || !info.seasonKnown)) wanted.push(item);
     });
   });
+  // 173: teto por abertura — o resto entra nas próximas
+  // visitas (cache guarda o que já resolveu), sem tempestade
+  // de requisições ao abrir a lista.
+  wanted = wanted.slice(0, 24);
   if (!wanted.length) return false;
   const token = ++releaseDateEnrichToken;
   let changed = false;
@@ -358,17 +362,26 @@ async function enrichListReleaseDates(items) {
   // Cadeia de temporadas (Kitsu) para animes com subtítulo:
   // resolve em segundo plano, sem travar a lista.
   const labelCache = loadSeasonLabelCache();
-  wanted.filter((i) => i.media_type === "anime"
-      && !knownSeasonHintForItem(i, labelCache))
-    .slice(0, 60)
-    .forEach((item) => {
+  const labelJobs = wanted.filter((i) => i.media_type === "anime"
+      && !knownSeasonHintForItem(i, labelCache)).slice(0, 8);
+  if (labelJobs.length) {
+    // 173: acumula todas as etiquetas e re-renderiza UMA vez.
+    let pending = labelJobs.length;
+    let anyLabel = false;
+    labelJobs.forEach((item) => {
       seasonLabelQueue.push(async () => {
         const before = seasonLabelMemory.get(String(item.external_id));
         const label = await resolveAnimeSeasonLabel(snapshotFromListItem(item));
-        if (label && label !== before && currentView === "list") renderMyList();
+        if (label && label !== before) anyLabel = true;
+        pending -= 1;
+        if (!pending && anyLabel) {
+          listSortVersion += 1;
+          if (currentView === "list") renderMyList();
+        }
       });
     });
-  pumpSeasonLabelQueue();
+    pumpSeasonLabelQueue();
+  }
   saveReleaseDateCache(cache);
   return changed && token === releaseDateEnrichToken;
 }
@@ -2543,6 +2556,8 @@ const LIST_BATCH_SIZE = 48;
 let listShownCount = LIST_BATCH_SIZE;
 let listMoreObserver = null;
 let listEnrichSignature = "";
+let listSortVersion = 0;
+let listVisibleCache = { key: "", visible: null };
 function resetListBatch() { listShownCount = LIST_BATCH_SIZE; }
 let pendingAdd = null; // { snapshot, mediaType } aguardando login
 let pendingOpenList = false;
@@ -2782,6 +2797,17 @@ function createAvatar(sizeClass = "") {
 function updateAuthUI() {
   const user = currentUser();
   document.body.classList.toggle("is-logged-in", Boolean(user));
+  const greeting = document.getElementById("home-greeting");
+  const greetingSub = document.getElementById("home-greeting-sub");
+  if (greeting) {
+    const hour = new Date().getHours();
+    const hello = hour < 5 ? "Boa madrugada" : hour < 12 ? "Bom dia"
+      : hour < 18 ? "Boa tarde" : "Boa noite";
+    const first = profileDisplayName().split(" ")[0];
+    greeting.textContent = `${hello}, ${first} 🌙`;
+    greeting.hidden = !user;
+    if (greetingSub) greetingSub.hidden = !user;
+  }
   const chip = document.getElementById("user-chip");
   const button = document.getElementById("auth-top");
   if (user) {
@@ -4946,18 +4972,15 @@ function duplicateSignals(a, b) {
 function findDuplicatePairs(descriptors, dismissed = new Set()) {
   const pairs = [];
   const list = descriptors || [];
-  for (let i = 0; i < list.length; i += 1) {
-    for (let j = i + 1; j < list.length; j += 1) {
-      const a = list[i];
-      const b = list[j];
-      const pairKey = [a.key, b.key].sort().join("||");
-      if (dismissed.has(pairKey)) continue;
-      const signals = duplicateSignals(a, b);
-      if (signals.possible) {
-        pairs.push({ a, b, pairKey, ...signals });
-      }
-    }
-  }
+  const candidates = typeof dupCandidatePairs === "function"
+    ? dupCandidatePairs(list)
+    : list.flatMap((a, i) => list.slice(i + 1).map((b) => [a, b]));
+  candidates.forEach(([a, b]) => {
+    const pairKey = [a.key, b.key].sort().join("||");
+    if (dismissed.has(pairKey)) return;
+    const signals = duplicateSignals(a, b);
+    if (signals.possible) pairs.push({ a, b, pairKey, ...signals });
+  });
   // Confiantes primeiro; um item aparece num par só (o melhor).
   pairs.sort((x, y) => Number(y.confident) - Number(x.confident));
   const used = new Set();
@@ -5163,10 +5186,21 @@ function dupDescriptorForSnapshot(snapshot, mediaType, extraTitle = null) {
 /* Hash perceptual simples da capa (dHash 9×8 em cinza): a mesma
    arte em catálogos diferentes gera hashes vizinhos mesmo com
    recorte/texto levemente diferentes. Cache no aparelho. */
+let coverHashCacheMemory = null;
 function loadCoverHashCache() {
+  if (coverHashCacheMemory) return coverHashCacheMemory;
   try {
-    return JSON.parse(localStorage.getItem(DUP_COVER_HASH_KEY) || "{}") || {};
-  } catch { return {}; }
+    coverHashCacheMemory =
+      JSON.parse(localStorage.getItem(DUP_COVER_HASH_KEY) || "{}") || {};
+  } catch { coverHashCacheMemory = {}; }
+  return coverHashCacheMemory;
+}
+function saveCoverHashCache() {
+  try {
+    const entries = Object.entries(loadCoverHashCache()).slice(-400);
+    localStorage.setItem(DUP_COVER_HASH_KEY,
+      JSON.stringify(Object.fromEntries(entries)));
+  } catch { /* cache é enfeite */ }
 }
 function coverHashForUrl(url) {
   if (!url || !/^https:\/\//.test(url)) return Promise.resolve(null);
@@ -5176,13 +5210,7 @@ function coverHashForUrl(url) {
     const img = new Image();
     img.crossOrigin = "anonymous";
     const done = (hash) => {
-      try {
-        const all = loadCoverHashCache();
-        all[url] = hash;
-        const entries = Object.entries(all).slice(-400);
-        localStorage.setItem(DUP_COVER_HASH_KEY,
-          JSON.stringify(Object.fromEntries(entries)));
-      } catch { /* cache é enfeite */ }
+      loadCoverHashCache()[url] = hash; // grava 1x no fim do lote
       resolve(hash);
     };
     img.onload = () => {
@@ -5214,26 +5242,53 @@ function coverHashForUrl(url) {
     img.src = url;
   });
 }
-/* Só busca hash das capas que podem formar par (pré-filtro por
-   título/episódios/duração), com teto p/ não pesar. */
-async function enrichDuplicateCoverHashes(descriptors) {
-  const wanted = new Set();
-  for (let i = 0; i < descriptors.length; i += 1) {
-    for (let j = i + 1; j < descriptors.length; j += 1) {
-      const a = descriptors[i];
-      const b = descriptors[j];
-      if (a.mediaType === b.mediaType && a.source === b.source) continue;
-      const title = dupTitlesMatch(a.titles, b.titles);
-      const epsEqual = a.totalEpisodes && b.totalEpisodes
-        && a.totalEpisodes === b.totalEpisodes;
-      const durationClose = a.duration && b.duration
-        && Math.abs(a.duration - b.duration) <= 2;
-      if (title.exact || title.similar || epsEqual || durationClose) {
-        if (a.poster) wanted.add(a.poster);
-        if (b.poster) wanted.add(b.poster);
+/* 173: pares candidatos por índice (título exato, capa, nº de
+   episódios, duração ±2) — sem comparar 429² pares. Todo par
+   "possible" de duplicateSignals cai num desses baldes:
+   exact→título, coverClose→hash só é buscado p/ quem já bate
+   eps/duração/título, similar exige eps ou duração. */
+function dupCandidatePairs(descriptors) {
+  const buckets = new Map();
+  const add = (key, i) => {
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(i);
+  };
+  descriptors.forEach((d, i) => {
+    (d.titles || []).forEach((t) => {
+      const n = normalizeDupTitle(t);
+      if (n.length >= 3) add(`t:${n}`, i);
+    });
+    if (d.poster) add(`p:${d.poster}`, i);
+    if (Number(d.totalEpisodes) > 1) add(`e:${d.totalEpisodes}`, i);
+    const dur = Number(d.duration) || 0;
+    if (dur) for (let k = -2; k <= 2; k += 1) add(`d:${dur + k}`, i);
+  });
+  const seen = new Set();
+  const pairs = [];
+  buckets.forEach((idxs) => {
+    for (let x = 0; x < idxs.length; x += 1) {
+      for (let y = x + 1; y < idxs.length; y += 1) {
+        const i = Math.min(idxs[x], idxs[y]);
+        const j = Math.max(idxs[x], idxs[y]);
+        const key = `${i}:${j}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const a = descriptors[i];
+        const b = descriptors[j];
+        if (a.mediaType === b.mediaType && a.source === b.source) continue;
+        pairs.push([a, b]);
       }
     }
-  }
+  });
+  return pairs;
+}
+/* Só busca hash das capas dos pares candidatos, com teto. */
+async function enrichDuplicateCoverHashes(descriptors) {
+  const wanted = new Set();
+  dupCandidatePairs(descriptors).forEach(([a, b]) => {
+    if (a.poster) wanted.add(a.poster);
+    if (b.poster) wanted.add(b.poster);
+  });
   const urls = [...wanted].slice(0, 160);
   const hashes = new Map();
   await Promise.all(urls.map(async (url) => {
@@ -5242,12 +5297,26 @@ async function enrichDuplicateCoverHashes(descriptors) {
   descriptors.forEach((d) => {
     if (d.poster && hashes.has(d.poster)) d.coverHash = hashes.get(d.poster);
   });
+  saveCoverHashCache();
   return descriptors;
 }
+let dupDetectCache = { signature: "", pairs: null };
+function dupItemsSignature(items) {
+  return items.map((i) => [i.media_type, i.source, i.external_id,
+    i.title_snapshot, i.poster_url || "", i.total_episodes || "",
+    i.episode_duration_minutes || "", i.status, i.rating || ""].join(":"))
+    .join("|") + "#" + [...dupDismissedPairs()].sort().join(",");
+}
 async function detectDuplicatePairs(items) {
+  const signature = dupItemsSignature(items);
+  if (dupDetectCache.signature === signature && dupDetectCache.pairs) {
+    return dupDetectCache.pairs;
+  }
   const descriptors = items.map(dupDescriptorForItem);
   await enrichDuplicateCoverHashes(descriptors);
-  return findDuplicatePairs(descriptors, dupDismissedPairs());
+  const pairs = findDuplicatePairs(descriptors, dupDismissedPairs());
+  dupDetectCache = { signature, pairs };
+  return pairs;
 }
 /* Confere um título novo (snapshot) contra a lista: devolve o
    melhor par { item, confident, reasons } ou null. */
@@ -5279,10 +5348,14 @@ async function renderDuplicatesBox(allItems) {
   if (!currentUser() || allItems.length < 2) {
     box.hidden = true;
     box.replaceChildren();
+    delete box.dataset.dupSignature;
     return;
   }
+  const signature = dupItemsSignature(allItems);
+  if (box.dataset.dupSignature === signature && box.childNodes.length) return;
   const pairs = await detectDuplicatePairs(allItems).catch(() => []);
   if (token !== duplicatesRenderToken || currentView !== "list") return;
+  box.dataset.dupSignature = signature;
   box.replaceChildren();
   if (!pairs.length) {
     box.hidden = true;
@@ -5551,7 +5624,15 @@ function renderMyList() {
   }
   const seasonLabelCache = loadSeasonLabelCache();
   const query = normalizeSortTitle(listSearchQuery);
-  const visible = sortListItemsAlphabetical(all.filter((item) =>
+  // 173: filtro+ordenação memoizados — trocar de aba reaproveita.
+  const visibleKey = [listSortVersion, titleMode(), listTypeFilter,
+    listFilter, listRatingFilter, listGenreFilter, listTagFilter, query,
+    all.map((i) => [i.id || i.external_id, i.status, i.rating || "",
+      i.title_snapshot, (tagsForItem(i) || []).join(",")].join(":")).join("|"),
+  ].join("#");
+  const visible = listVisibleCache.key === visibleKey
+    ? listVisibleCache.visible
+    : sortListItemsAlphabetical(all.filter((item) =>
     (listTypeFilter === "all" || item.media_type === listTypeFilter) &&
     (listFilter === "all" || item.status === listFilter) &&
     (listRatingFilter === 0
@@ -5567,6 +5648,7 @@ function renderMyList() {
     listItemMatchesQuery(item, query)),
     (item) => displayTitleForItem(item),
     (item) => knownSortHintForItem(item, seasonLabelCache));
+  listVisibleCache = { key: visibleKey, visible };
   count.textContent = all.length
     ? `${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação`
       + (visible.length !== all.length ? ` · ${visible.length} com os filtros` : "")
@@ -5581,9 +5663,15 @@ function renderMyList() {
   const signature = all.map((i) => `${i.media_type}:${i.external_id}`).join("|");
   if (all.length && signature !== listEnrichSignature) {
     listEnrichSignature = signature;
-    enrichListReleaseDates(all).then((changed) => {
-      if (changed && currentView === "list") renderMyList();
+    const runEnrich = () => enrichListReleaseDates(all).then((changed) => {
+      if (changed) {
+        listSortVersion += 1;
+        if (currentView === "list") renderMyList();
+      }
     }).catch(() => {});
+    if (typeof requestIdleCallback !== "undefined") {
+      requestIdleCallback(runEnrich, { timeout: 6000 });
+    } else setTimeout(runEnrich, 4000);
   }
 
   if (!visible.length) {
@@ -5615,38 +5703,48 @@ function renderMyList() {
     return;
   }
 
-  // Itens 164/165: só o primeiro lote entra no DOM; o resto
-  // chega rolando (ou pelo botão), sem redesenhar 429 cards.
-  const shown = Math.min(Math.max(listShownCount, LIST_BATCH_SIZE), visible.length);
+  // 173: primeiro lote no DOM; "Mostrar mais" só ACRESCENTA o
+  // próximo lote, sem recriar os cards já mostrados.
+  let shown = Math.min(Math.max(listShownCount, LIST_BATCH_SIZE), visible.length);
   listShownCount = shown;
-  const fragment = document.createDocumentFragment();
-  visible.slice(0, shown).forEach((item) =>
-    fragment.appendChild(createListCard(item)));
-  grid.appendChild(fragment);
-
-  if (shown < visible.length && moreBox) {
+  const appendBatch = (from, to) => {
+    const fragment = document.createDocumentFragment();
+    visible.slice(from, to).forEach((item) =>
+      fragment.appendChild(createListCard(item)));
+    grid.appendChild(fragment);
+  };
+  appendBatch(0, shown);
+  const setupMore = () => {
+    if (!moreBox) return;
+    moreBox.replaceChildren();
+    if (shown >= visible.length) { moreBox.hidden = true; return; }
     const more = document.createElement("button");
     more.type = "button";
     more.className = "btn btn--ghost";
     more.id = "minha-lista-mostrar-mais";
     more.textContent = `Mostrar mais (${visible.length - shown} restantes)`;
     const loadMore = () => {
-      listShownCount = Math.min(shown + LIST_BATCH_SIZE, visible.length);
-      renderMyList();
+      const from = shown;
+      shown = Math.min(shown + LIST_BATCH_SIZE, visible.length);
+      listShownCount = shown;
+      appendBatch(from, shown);
+      setupMore();
     };
     more.addEventListener("click", loadMore);
     moreBox.appendChild(more);
     moreBox.hidden = false;
     if (typeof IntersectionObserver !== "undefined") {
+      if (listMoreObserver) listMoreObserver.disconnect();
       listMoreObserver = new IntersectionObserver((records) => {
         if (records.some((r) => r.isIntersecting)) {
           listMoreObserver.disconnect();
           loadMore();
         }
-      }, { rootMargin: "600px" });
+      }, { rootMargin: "200px" });
       listMoreObserver.observe(moreBox);
     }
-  }
+  };
+  setupMore();
 }
 function clearListFilters() {
   listTypeFilter = "all";
@@ -9203,7 +9301,9 @@ function createCard(entry, mediaType = activeMedia(), { showFormat = false } = {
     ratingEl.textContent = "sem nota ainda";
     ratingSourceEl.textContent = isTmdb ? "TMDB" : "Kitsu";
   }
-  meta.append(ratingEl, ratingSourceEl);
+  ratingEl.classList.add("card__rating-chip");
+  posterButton.querySelector(".card__poster-wrap")?.appendChild(ratingEl);
+  meta.append(ratingSourceEl);
   if (!isTmdb) lazyMalRating(ratingEl, ratingSourceEl, snapshot.externalId);
   if (!isTmdb && attrs.episodeCount) {
     const eps = document.createElement("span");
@@ -9973,7 +10073,7 @@ function setupSeasonArchive() {
 /* ---------- Navegação principal visível (item 168) ---------- */
 function updateAppNavActive() {
   const byView = {
-    home: "home", search: "search", person: "search", list: "list",
+    home: "home", catalog: "catalog", search: "catalog", person: "catalog", list: "list",
     games: "games", crossover: "games", crossword: "games",
     profile: "profile", settings: "profile", stats: "profile",
   };
@@ -9992,8 +10092,9 @@ function setupMainNav() {
       if (route === "home") {
         if (currentView === "home") window.scrollTo({ top: 0, behavior: "smooth" });
         else navigateTo({ name: "home", mediaType: activeMediaType });
-      } else if (route === "search") {
-        navigateTo({ name: "search", query: "", mediaType: "all" });
+      } else if (route === "catalog") {
+        navigateTo({ name: "catalog", mediaType: activeMediaType || "anime",
+          genreId: "all", sort: "popularidade" });
       } else if (route === "list") openMyList();
       else if (route === "games") navigateTo({ name: "games" });
       else if (route === "profile") openProfile();
@@ -10322,6 +10423,11 @@ function showCatalogView(mediaTypeId, genreId, sort = "popularidade", { scroll =
   detailState = null;
   const section = document.getElementById("catalogo");
   section.hidden = false;
+  document.querySelectorAll("[data-catalog-type]").forEach((button) => {
+    const on = button.dataset.catalogType === mediaType.id;
+    button.classList.toggle("is-active", on);
+    button.setAttribute("aria-pressed", String(on));
+  });
   updateHelpButton();
   updateDrawerActive();
   if (same && !scroll) {
@@ -10358,6 +10464,18 @@ function setupCatalog() {
   });
   // "Mais populares" e seções equivalentes da vitrine levam ao
   // catálogo completo já ordenado por popularidade (34/35).
+  document.querySelectorAll("[data-catalog-type]").forEach((button) => {
+    button.addEventListener("click", () =>
+      navigateTo({ name: "catalog", mediaType: button.dataset.catalogType,
+        genreId: "all", sort: catalogState?.sort || "popularidade" },
+        { replace: true }));
+  });
+  document.getElementById("catalogo-busca-form")
+    .addEventListener("submit", (event) => {
+      event.preventDefault();
+      const query = document.getElementById("catalogo-busca-input").value.trim();
+      if (query) navigateTo({ name: "search", query, mediaType: "all" });
+    });
   document.querySelectorAll("[data-catalog-link]").forEach((button) => {
     button.addEventListener("click", () =>
       navigateTo({ name: "catalog", mediaType: button.dataset.catalogLink,
@@ -14345,7 +14463,7 @@ const HELP_CONTENT = {
       ["De onde vêm os dados",
         "Animes vêm da Kitsu; séries e filmes, da TMDB, já com sinopse em português. Toque numa capa para ver detalhes, adicionar à lista e comentar."],
       ["Menu lateral e catálogo completo",
-        "Início, Buscar, Minha lista, Jogos e Perfil ficam sempre visíveis (embaixo no celular, no topo no computador). O botão ☰ guarda o resto: catálogos, Temporada, Gêneros, Amigos, Calendário e Configurações. Animes, Séries e Filmes do menu abrem o catálogo completo daquele tipo — todos os títulos da fonte, do mais popular ao menos popular, reordenáveis por nota, nome ou data e filtráveis por gênero. A página inicial continua sendo a vitrine."],
+        "Início, Catálogo, Minha lista, Jogos e Perfil ficam sempre visíveis (embaixo no celular, no topo no computador). O botão ☰ guarda o resto: catálogos, Temporada, Gêneros, Amigos, Calendário e Configurações. Animes, Séries e Filmes do menu abrem o catálogo completo daquele tipo — todos os títulos da fonte, do mais popular ao menos popular, reordenáveis por nota, nome ou data e filtráveis por gênero. A página inicial continua sendo a vitrine."],
       ["Mais populares e selo de idade",
         "Tocando em “Mais populares” (ou nas seções de séries e filmes) você cai no catálogo completo já ordenado por popularidade. O selinho no canto de cada capa é a classificação indicativa da fonte — sem dado na fonte, sem selo inventado."],
       ["🕐 Buscas recentes e 📲 instalar o app",
@@ -14596,7 +14714,7 @@ const HELP_CONTENT = {
       ["Resultado sem spoiler",
         "Nos dois jogos, ao terminar dá para compartilhar o resultado num textinho estilo Termo, sem entregar resposta nenhuma, para colar no WhatsApp e chamar a galera."],
       ["🔥 Sequência dos jogos diários",
-        "A chamazinha conta os dias seguidos em que você completou um jogo do dia: vencer o Crossover Diário ou completar uma cruzadinha. Não vale pontos nem entra em ranking — é só para não quebrar a sequência. Ela fica guardada neste aparelho."],
+        "A chamazinha conta os dias seguidos em que você completou um jogo do dia: terminar o Crossover Diário ou completar uma cruzadinha. Não vale pontos nem entra em ranking — é só para não quebrar a sequência. Ela fica guardada neste aparelho."],
     ],
   },
   crossword: {
@@ -17786,6 +17904,11 @@ function showGamesView({ scroll = true } = {}) {
       ? `🧩 ${doneThemes} de 3 grades de hoje completas`
       : "🧩 Grades de hoje esperando você";
   renderGamesStreak();
+  // Registro do banco pode trazer dias antigos (ex.: segunda):
+  // redesenha a sequência quando ele chegar.
+  loadCrossoverRecord().then(() => {
+    if (currentView === "games") renderGamesStreak();
+  }).catch(() => {});
   const crossoverStatus = document.getElementById("jogos-crossover-status");
   crossoverStatus.textContent = "🎬 Par novo todo dia + modo infinito";
   const dailyState = crossoverStates.daily;
@@ -18859,7 +18982,7 @@ async function saveCrossoverResult(state, score, won) {
       localDaily[state.dateKey] = { score, won };
       saveCrossoverLocalDaily(localDaily);
     }
-    if (isDaily && won) recordGamesStreakDay(state.dateKey); // 3.4 item 153
+    if (isDaily) recordGamesStreakDay(state.dateKey); // terminou o Diário = dia contado
     const stats = crossoverLocalStats();
     stats.total += score;
     stats.games += 1;
@@ -21648,10 +21771,18 @@ function isMobileDevice() {
     || window.matchMedia("(pointer: coarse)").matches;
 }
 
+let bgScrollTimer = 0;
+window.addEventListener("scroll", () => {
+  document.body.classList.add("is-scrolling");
+  clearTimeout(bgScrollTimer);
+  bgScrollTimer = setTimeout(() =>
+    document.body.classList.remove("is-scrolling"), 160);
+}, { passive: true });
+
 function setupPwa() {
   if ("serviceWorker" in navigator
       && (location.protocol === "https:" || location.hostname === "localhost")) {
-    navigator.serviceWorker.register("sw.js").catch(() => {
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((r) => r.update()).catch(() => {}).catch(() => {
       /* sem service worker o site funciona igual, só não instala */
     });
   }
@@ -21782,11 +21913,22 @@ function gamesStreakDays() {
       if (entry?.done) set.add(key.split("|")[0]);
     });
   } catch { /* sem registro antigo */ }
-  // Backfill: Diário do Crossover vencido (aparelho + banco).
+  // Backfill: Diário do Crossover TERMINADO (aparelho + banco).
+  // Bug 2026-12-22: segunda jogada não contava — só vitória
+  // entrava e o registro do banco ainda não tinha carregado
+  // quando a tela de Jogos desenhava a sequência.
   try {
     Object.entries(crossoverDailyResultsMap()).forEach(([date, row]) => {
-      if (row?.won) set.add(date);
+      if (row && (row.won !== undefined || row.score !== undefined)) set.add(date);
     });
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith("animstar.crossover.daily.")) continue;
+      const map = JSON.parse(localStorage.getItem(key) || "{}") || {};
+      Object.entries(map).forEach(([date, row]) => {
+        if (row && (row.won !== undefined || row.score !== undefined)) set.add(date);
+      });
+    }
   } catch { /* idem */ }
   return [...set].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
 }
@@ -21837,7 +21979,7 @@ function renderGamesStreak() {
   note.className = "games-streak__note";
   note.textContent = playedToday
     ? "Hoje já contou. Amanhã tem jogo novo! ✨"
-    : "Complete o Crossover do dia ou uma cruzadinha para contar o dia. Sem pontos, só a sequência.";
+    : "Termine o Crossover do dia ou complete uma cruzadinha para contar o dia. Sem pontos, só a sequência.";
   box.append(flame, dots, note);
 }
 
@@ -22419,12 +22561,58 @@ function setupImport34() {
 function loadCardImage(url) {
   return new Promise((resolve) => {
     if (!url) return resolve(null);
+    let done = false;
+    const finish = (img) => { if (!done) { done = true; resolve(img); } };
+    const timer = setTimeout(() => finish(null), 9000);
     const img = new Image();
     img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
+    img.onload = () => { clearTimeout(timer); finish(img); };
+    img.onerror = async () => {
+      // Fallback: fetch -> blob (fontes sem CORS no <img> mas
+      // com CORS no fetch, e vice-versa). Só desiste depois.
+      try {
+        const response = await fetch(url, { mode: "cors" });
+        if (!response.ok) throw new Error("http");
+        const blobUrl = URL.createObjectURL(await response.blob());
+        const img2 = new Image();
+        img2.onload = () => { clearTimeout(timer); finish(img2); };
+        img2.onerror = () => { clearTimeout(timer); finish(null); };
+        img2.src = blobUrl;
+      } catch { clearTimeout(timer); finish(null); }
+    };
     img.src = url;
   });
+}
+/* Capa do favorito p/ card: poster_url salvo pode vir vazio
+   (favorito criado de item importado sem capa) — resolve pela
+   lista e, se precisar, busca na fonte (Kitsu/TMDB). */
+async function resolveFavoritePoster(fav) {
+  const candidates = [fav.poster_url];
+  const mine = [...myItems.values()].find((item) =>
+    item.media_type === fav.media_type
+    && String(item.external_id) === String(fav.external_id));
+  if (mine?.poster_url) candidates.push(mine.poster_url);
+  for (const url of candidates.filter(Boolean)) {
+    const img = await loadCardImage(url);
+    if (img) return img;
+  }
+  try {
+    if (fav.source === "tmdb") {
+      const detail = await fetchTmdbDetail(
+        MEDIA_TYPES[fav.media_type], fav.external_id);
+      return await loadCardImage(detail?.poster);
+    }
+    const { items: entries } = await fetchAnimePage({
+      "filter[id]": String(fav.external_id),
+      "fields[anime]": "posterImage",
+    });
+    const urls = posterCandidatesFromAttrs(entries?.[0]?.attributes || {});
+    for (const url of urls) {
+      const img = await loadCardImage(url);
+      if (img) return img;
+    }
+  } catch { /* gradiente só se tudo falhar */ }
+  return null;
 }
 async function buildProfileCardCanvas() {
   const items = [...myItems.values()];
@@ -22561,8 +22749,9 @@ async function buildProfileCardCanvas() {
     const posterH = 165;
     const totalW = favs.length * posterW + (favs.length - 1) * 16;
     let x = (800 - totalW) / 2;
-    for (const fav of favs) {
-      const img = await loadCardImage(fav.poster_url);
+    const favImages = await Promise.all(favs.map(resolveFavoritePoster));
+    for (let i = 0; i < favs.length; i += 1) {
+      const img = favImages[i];
       ctx.save();
       ctx.beginPath();
       if (ctx.roundRect) ctx.roundRect(x, favY + 22, posterW, posterH, 12); else ctx.rect(x, favY + 22, posterW, posterH);

@@ -1,5 +1,5 @@
-/* Service worker do ANIMSTAR (3.7 — Minha lista em
- * ordem alfabética, temporadas lado a lado).
+/* Service worker do ANIMSTAR (3.7 corrigida — mesmo número,
+ * re-lançamento: catálogo da prévia + performance real).
  *
  * Guarda SÓ a casca do site (página, CSS, JS, ícones e imagens
  * do fundo) para o app abrir rápido e funcionar como aplicativo.
@@ -32,7 +32,10 @@ const SHELL = [
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL))
+      // cache:"reload" — mesmo com ?v=3.7 igual, busca os
+      // arquivos corrigidos na rede, não o HTTP cache velho.
+      .then((cache) => cache.addAll(
+        SHELL.map((url) => new Request(url, { cache: "reload" }))))
       .then(() => self.skipWaiting())
       .catch(() => self.skipWaiting())
   );
@@ -62,7 +65,7 @@ self.addEventListener("fetch", (event) => {
   if (isShellCode) {
     // Rede primeiro; cache só como reserva sem internet.
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: "no-cache" })
         .then((response) => {
           if (response.ok) {
             const copy = response.clone();

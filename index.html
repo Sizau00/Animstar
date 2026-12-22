@@ -81,7 +81,7 @@
 
     <nav class="top-nav" aria-label="Navegação principal">
       <button type="button" class="top-nav__item" data-app-route="home"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>Início</button>
-      <button type="button" class="top-nav__item" data-app-route="search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>Buscar</button>
+      <button type="button" class="top-nav__item" data-app-route="catalog"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>Catálogo</button>
       <button type="button" class="top-nav__item" data-app-route="list"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg>Minha lista</button>
       <button type="button" class="top-nav__item" data-app-route="games"><svg class="icon" aria-hidden="true"><use href="#i-game"/></svg>Jogos</button>
       <button type="button" class="top-nav__item" data-app-route="profile"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>Perfil</button>
@@ -136,6 +136,8 @@
     <section class="hero" id="inicio">
       <p class="hero__eyebrow" id="hero-eyebrow">Sua constelação de animes</p>
       <h1 class="hero__title">ANIM<em>STAR</em></h1>
+      <h1 class="home-greeting" id="home-greeting" hidden></h1>
+      <p class="home-greeting__sub" id="home-greeting-sub" hidden>Direto ao conteúdo — sem apresentação de novo.</p>
       <p class="hero__subtitle" id="hero-subtitle">
         Descubra as novidades de cada temporada, acompanhe os próximos
         lançamentos e monte sua lista entre as estrelas.
@@ -674,6 +676,16 @@
         <h2 class="section__title" id="catalogo-title">Catálogo</h2>
         <p class="section__season" id="catalogo-count"></p>
       </div>
+      <form class="search catalog-search" id="catalogo-busca-form" role="search">
+        <label class="visually-hidden" for="catalogo-busca-input">Buscar anime, série, filme ou pessoa</label>
+        <input id="catalogo-busca-input" type="search" placeholder="Buscar em tudo… ex.: Monster, Dark, Duna" autocomplete="off" enterkeyhint="search">
+        <button type="submit" class="btn btn--cyan">Buscar</button>
+      </form>
+      <div class="media-tabs catalog-type-tabs" role="group" aria-label="Tipo do catálogo">
+        <button type="button" class="media-tab" data-catalog-type="anime">Animes</button>
+        <button type="button" class="media-tab" data-catalog-type="series">Séries</button>
+        <button type="button" class="media-tab" data-catalog-type="movie">Filmes</button>
+      </div>
       <p class="catalog-note" id="catalogo-note"></p>
       <div class="season-nav season-nav--filters" aria-label="Filtrar e ordenar o catálogo">
         <label class="season-nav__field">
@@ -857,7 +869,7 @@
 
   <nav class="bottom-nav" aria-label="Navegação principal">
     <button type="button" class="bottom-nav__item" data-app-route="home"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span>Início</span></button>
-    <button type="button" class="bottom-nav__item" data-app-route="search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>Buscar</span></button>
+    <button type="button" class="bottom-nav__item" data-app-route="catalog"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg><span>Catálogo</span></button>
     <button type="button" class="bottom-nav__item" data-app-route="list"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg><span>Minha lista</span></button>
     <button type="button" class="bottom-nav__item" data-app-route="games"><svg class="icon" aria-hidden="true"><use href="#i-game"/></svg><span>Jogos</span></button>
     <button type="button" class="bottom-nav__item" data-app-route="profile"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg><span>Perfil</span></button>
