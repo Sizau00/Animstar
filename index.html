@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=3.9.1">
+  <link rel="stylesheet" href="styles.css?v=3.9.2">
 </head>
 <body data-media-type="anime">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -140,13 +140,6 @@
         lançamentos e monte sua lista entre as estrelas.
       </p>
 
-      <!-- Tipos de mídia: animes (Kitsu), séries e filmes (TMDB). -->
-      <div class="media-tabs" id="media-tabs" role="group" aria-label="Tipo de mídia">
-        <button type="button" class="media-tab is-active" data-media-type="anime" aria-pressed="true">Animes</button>
-        <button type="button" class="media-tab" data-media-type="series" aria-pressed="false">Séries</button>
-        <button type="button" class="media-tab" data-media-type="movie" aria-pressed="false">Filmes</button>
-      </div>
-
       <form class="search" id="search-form" role="search" autocomplete="off">
         <label class="visually-hidden" for="search-input" id="search-label">Buscar anime, série, filme ou pessoa</label>
         <input
@@ -163,6 +156,13 @@
       <!-- 3.2 item 136: prévia de atores/atrizes enquanto digita -->
       <div class="search-suggestions" id="search-suggestions" role="listbox"
            aria-label="Títulos e pessoas sugeridos" hidden></div>
+      <!-- 204: barra de tipos na home, abaixo da busca (logado e visitante). -->
+      <div class="media-tabs" id="media-tabs" role="group" aria-label="Tipo de mídia">
+        <button type="button" class="media-tab is-active" data-media-type="anime" aria-pressed="true">Animes</button>
+        <button type="button" class="media-tab" data-media-type="series" aria-pressed="false">Séries</button>
+        <button type="button" class="media-tab" data-media-type="movie" aria-pressed="false">Filmes</button>
+      </div>
+
       <!-- v29 item 127: buscas recentes guardadas só neste
            aparelho (localStorage), num toque para repetir. -->
       <div class="search-history" id="search-history" hidden>
@@ -773,7 +773,6 @@
     <section class="section" id="pra-voce" hidden aria-labelledby="pra-voce-title">
       <div class="section__head">
         <h2 class="section__title" id="pra-voce-title">✨ Pra você</h2>
-        <p class="section__season" id="pra-voce-note">pelos gêneros que você mais assiste e suas notas altas</p>
       </div>
       <div class="state" id="pra-voce-state"></div>
       <ul class="grid" id="pra-voce-grid"></ul>
@@ -892,7 +891,7 @@
     </p>
     <!-- Versão atual (pedido do Sizau): texto preenchido pelo
          app.js a partir de ANIMSTAR_VERSION, p/ nunca dessincronizar. -->
-    <p class="footer__version" id="footer-version">ANIMSTAR 3.9.1</p>
+    <p class="footer__version" id="footer-version">ANIMSTAR 3.9.2</p>
   </footer>
 
   <!-- Modal de entrar / criar conta -->
@@ -1042,6 +1041,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=3.9.1"></script>
+  <script src="app.js?v=3.9.2"></script>
 </body>
 </html>

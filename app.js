@@ -61,7 +61,7 @@ const MAL_CONFIG = {
 /* Versão do site: fonte única p/ o rodapé discreto.
    Ao subir versão nova, trocar aqui + ?v= no index.html +
    CACHE_NAME no sw.js (tudo com o nome que o Sizau der). */
-const ANIMSTAR_VERSION = "3.9.1";
+const ANIMSTAR_VERSION = "3.9.2";
 function renderFooterVersion() {
   const el = document.getElementById("footer-version");
   if (el) el.textContent = `ANIMSTAR ${ANIMSTAR_VERSION}`;
@@ -596,6 +596,7 @@ function setupMediaTabs() {
         document.getElementById("inicio").scrollIntoView({ behavior: "smooth" });
         return;
       }
+      try { localStorage.setItem("animstar.homeType", type.id); } catch { /* sem memória */ }
       navigateTo({ name: "home", mediaType: type.id });
     });
   });
@@ -759,6 +760,18 @@ function isJapaneseAnimation(entry) {
 function filterJapaneseAnimation(entries) {
   return (entries || []).filter((entry) => !isJapaneseAnimation(entry));
 }
+/* 203: talk show/jornal/reality não é série de verdade.
+   TMDB: Talk=10767, News=10763, Reality=10764. Fora das
+   fileiras de séries da home (populares/em alta); busca e
+   catálogo continuam achando tudo. */
+const TMDB_SERIES_EXCLUDED_GENRES = new Set([10767, 10763, 10764]);
+function isTalkNewsReality(entry) {
+  return (entry?.genre_ids || []).some((id) =>
+    TMDB_SERIES_EXCLUDED_GENRES.has(Number(id)));
+}
+function filterTalkNewsReality(entries) {
+  return (entries || []).filter((entry) => !isTalkNewsReality(entry));
+}
 // TMDB_VITRINE_PURE_END
 
 /* Lista da TMDB (em alta, populares, busca): só os primeiros
@@ -788,7 +801,9 @@ async function fetchTmdbItems({ endpoint, query = null, region = null, limit = 1
     const json = await tmdbFetch(endpoint, { ...baseParams, page: String(pageNum) });
     const results = Array.isArray(json.results) ? json.results : [];
     if (!results.length) break;
-    for (const entry of filterJapaneseAnimation(filterTmdbVitrine(results))) {
+    const vitrine = endpoint.startsWith("tv/")
+      ? filterTalkNewsReality(results) : results;
+    for (const entry of filterJapaneseAnimation(filterTmdbVitrine(vitrine))) {
       const key = String(entry.id);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -1104,7 +1119,7 @@ function malMeanLabel(mean) {
 }
 // MAL_PURE_END
 
-const MAL_CACHE_KEY = "animstar.mal.v3"; // 3.9.1: inclui duração do episódio (item 196)
+const MAL_CACHE_KEY = "animstar.mal.v3"; // 3.9.2: inclui duração do episódio (item 196)
 let malCache = null;
 function loadMalCache() {
   if (malCache) return malCache;
@@ -1173,7 +1188,7 @@ async function fetchMalAnime(kitsuId) {
         // a Kitsu não tem capa utilizável. Só para exibir; a URL
         // assinada da Kitsu continua fora do banco.
         picture: data.main_picture?.large || data.main_picture?.medium || null,
-        // 3.9.1 item 196: duração média do episódio (MAL manda
+        // 3.9.2 item 196: duração média do episódio (MAL manda
         // em segundos). Ponte antiga não manda o campo: fica
         // null e o site usa a Kitsu, sem erro na tela.
         durationMinutes: malDurationMinutes(data.average_episode_duration),
@@ -2072,7 +2087,7 @@ function episodesWatched(item) {
   return current;
 }
 
-/* 3.9.1 item 196: duração de anime vem do MyAnimeList
+/* 3.9.2 item 196: duração de anime vem do MyAnimeList
    (fonte principal, decisão do Sizau); Kitsu só quando o
    MAL não informa. Série/filme seguem TMDB. */
 function malDurationForItem(item) {
@@ -2116,7 +2131,7 @@ function isMissingTableError(error) {
    anime; detalhe da TMDB p/ série/filme). Se as colunas já
    existirem, grava de volta para não buscar de novo. */
 const itemMetaTried = new Set();
-const malDurationTried = new Set(); // 3.9.1 item 196
+const malDurationTried = new Set(); // 3.9.2 item 196
 async function ensureItemDurations(items) {
   const list = items || [];
   const needsMeta = (item) => {
@@ -2189,7 +2204,7 @@ async function ensureItemDurations(items) {
   }
   if (missing.length) { saveDurationCache(); saveSeasonCountsCache(); }
 
-  /* 3.9.1 item 196: duração do MAL p/ todo anime da lista
+  /* 3.9.2 item 196: duração do MAL p/ todo anime da lista
      (assistido ou Quero ver), em lotes educados — no máximo
      24 por chamada, 3 de cada vez, cache no aparelho; as
      próximas aberturas continuam de onde parou. Sem duração
@@ -2892,13 +2907,16 @@ function updateAuthUI() {
     if (sessionRestored && !info && !levelSummaryCache.has(user.id) && !levelSummaryPending.has(user.id)) {
       ensureLevelInfos([user.id]).then(() => updateAuthUI()).catch(() => {});
     }
+    // 209: Sair mora no menu ☰; topo fica leve.
     button.textContent = "Sair";
     button.className = "btn btn--ghost btn--small";
+    button.hidden = true;
   } else {
     chip.hidden = true;
     chip.replaceChildren();
     button.textContent = "Entrar";
     button.className = "btn btn--amber btn--small";
+    button.hidden = false;
   }
   const bell = document.getElementById("notificacoes-btn");
   if (bell) bell.hidden = !user;
@@ -3782,6 +3800,7 @@ async function onSignedIn(welcomeMessage) {
   restartPresence(); // agora conta como usuário logado
   await loadMyProfile().catch(() => {});
   await loadMyItems().catch(() => {});
+  schedulePremiereCheck();
   await loadFriendships(true).catch(() => {});
   refreshNotifications().catch(() => {});
   rankingLoaded = false; // colocação própria depende de quem logou
@@ -4019,6 +4038,7 @@ async function restoreSessionInner() {
   if (fromHash) showToast("✦ E-mail confirmado! Você já está dentro do ANIMSTAR.");
   await loadMyProfile().catch(() => {});
   await loadMyItems().catch(() => {});
+  schedulePremiereCheck();
   await loadFriendships(true).catch(() => {});
   refreshCardButtons();
   // Se a pessoa abriu um link direto (detalhes/lista/perfil/
@@ -9693,12 +9713,14 @@ async function fetchPopularesUnseen(mediaType) {
   }
   const collected = [];
   const seen = new Set();
-  for (let page = 1; page <= 10 && collected.length < 18; page += 1) {
+  for (let page = 1; page <= 15 && collected.length < 18; page += 1) {
     const json = await tmdbFetch(`${mediaType.tmdbPath}/popular`,
       { page: String(page) });
     const results = Array.isArray(json.results) ? json.results : [];
     if (!results.length) break;
-    for (const entry of filterJapaneseAnimation(filterTmdbVitrine(results))) {
+    const pool = mediaType.id === "series"
+      ? filterTalkNewsReality(results) : results;
+    for (const entry of filterJapaneseAnimation(filterTmdbVitrine(pool))) {
       if (inList(entry) || seen.has(String(entry.id))) continue;
       seen.add(String(entry.id));
       collected.push(entry);
@@ -9709,9 +9731,16 @@ async function fetchPopularesUnseen(mediaType) {
   return collected;
 }
 
+/* 202: duas cargas da mesma fileira ao mesmo tempo (abertura
+   + atualização automática) anexavam os cards duas vezes.
+   Só a carga mais recente de cada fileira pode desenhar. */
+const loadSectionTokens = new Map();
 async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = activeMedia(), populares = false, titleId = null }) {
   const grid = document.getElementById(gridId);
   const state = document.getElementById(stateId);
+  const token = (loadSectionTokens.get(gridId) || 0) + 1;
+  loadSectionTokens.set(gridId, token);
+  const stale = () => loadSectionTokens.get(gridId) !== token;
   grid.replaceChildren();
   setLoading(state, mediaType);
   try {
@@ -9729,6 +9758,7 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
       }
     }
     if (!items) items = await mediaType.fetchItems(params);
+    if (stale()) return;
     state.replaceChildren();
     if (!items.length) {
       setEmpty(state, emptyMessage);
@@ -9737,10 +9767,12 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
     const fragment = document.createDocumentFragment();
     dedupeCatalogEntries(items, mediaType)
       .forEach((item) => fragment.appendChild(createCard(item, mediaType)));
-    grid.appendChild(fragment);
+    if (stale()) return;
+    grid.replaceChildren(fragment);
     applyPendingScroll();
     if (typeof refreshRowArrows === "function") refreshRowArrows(grid);
   } catch (error) {
+    if (stale()) return;
     console.error(`ANIMSTAR: falha ao carregar ${mediaType.label.toLowerCase()}`, error);
     setError(state, () => loadSection({ gridId, stateId, params, emptyMessage, mediaType, populares, titleId }), mediaType);
   }
@@ -12348,6 +12380,14 @@ function handleAuthRouteWithoutUser(message = "Entre ou crie sua conta grátis p
 
 function initRoute() {
   const route = parseRoute(window.location.hash);
+  // 204: home lembra o último tipo escolhido na barra.
+  if (route.name === "home"
+      && !/^#\/(series|filmes)/.test(window.location.hash)) {
+    try {
+      const saved = localStorage.getItem("animstar.homeType");
+      if (MEDIA_TYPES[saved]) route.mediaType = saved;
+    } catch { /* sem memória: animes */ }
+  }
   if (route.name === "home") {
     history.replaceState({ animstar: true, depth: 0, scrollY: 0 }, "", "#/");
     renderRoute(route, { scroll: false });
@@ -14852,7 +14892,7 @@ const HELP_CONTENT = {
       ["🎮 Jogos e ⭐ Calçada da Fama",
         "A aba Jogos junta os joguinhos: o Crossover — feche a corrente de um ator até outro escolhendo títulos e atores do elenco, no menor caminho, no modo Diário (um par por dia) ou no Infinito (toda hora), valendo pontos — e as Palavras Cruzadas, uma grade nova todo dia para cada tema (Anime, Série e Filme), só pela diversão, sem pontos. Do lado fica a Calçada da Fama, com os recordistas de séries, filmes, animes e do Crossover (só quem ligou “Aparecer no ranking”)."],
       ["✨ Pra você e 📅 Calendário da semana",
-        "Logado, a home mostra “Pra você”: só temporadas de fato já lançadas dos gêneros que você mais assiste e avalia bem — mini-temporada, especial e temporada que ainda nem lançou ficam fora; se você terminou a 1ª temporada, a 2ª pode aparecer como continuação — e a 2ª nunca aparece ao lado da 1ª para quem ainda não assistiu a 1ª: continuação só depois de assistir a anterior. Sem repetir o que já está na sua lista. No menu ☰, o Calendário da semana mostra, de segunda a domingo, os episódios novos dos títulos em Assistindo, Quero ver e Dropado — anime com dia/horário do MyAnimeList em horário de Brasília, série pela TMDB. Quem só volta depois fica em “Voltam depois”. Sem data na fonte, sem data inventada. A nota dos animes é a do MyAnimeList; a de séries e filmes, a da TMDB — a fonte aparece do lado da nota."],
+        "Logado, a home mostra “Pra você”: só temporadas de fato já lançadas dos gêneros que você mais assiste e avalia bem — mini-temporada, especial e temporada que ainda nem lançou ficam fora; se você terminou a 1ª temporada, a 2ª pode aparecer como continuação — e a 2ª nunca aparece ao lado da 1ª para quem ainda não assistiu a 1ª: continuação só depois de assistir a anterior. Sem repetir o que já está na sua lista. No menu ☰, o Calendário da semana mostra, de segunda a domingo, os episódios novos dos títulos em Assistindo, Quero ver e Dropado — anime com dia/horário do MyAnimeList em horário de Brasília, série pela TMDB. Quem só volta depois fica em “Voltam depois”. Estreia de hoje do Quero ver e episódio novo de hoje do Assistindo avisam no sininho, uma vez por título/dia. Sem data na fonte, sem data inventada. A nota dos animes é a do MyAnimeList; a de séries e filmes, a da TMDB — a fonte aparece do lado da nota."],
       ["🔔 Notificações",
         "O sininho no topo avisa dentro do app: novo seguidor, amizade formada, resposta e curtida nos seus comentários, desafio de Crossover, episódio novo de título da sua lista, indicação de amigo (você decide se coloca no Quero ver), subida de nível e medalha nova. Toque numa notificação para ir direto ao lugar."],
       ["🎲 Roleta do Quero ver",
@@ -21453,7 +21493,9 @@ function notificationText(notification, actor) {
     case "crossover_challenge":
       return `🎮 ${name} te desafiou no Crossover!`;
     case "episode_new":
-      return `📺 Episódio novo de “${payload.title || "um título da sua lista"}” hoje!`;
+      return payload.kind === "premiere"
+        ? `🎬 “${payload.title || "Um título da sua lista"}” estreia hoje!`
+        : `📺 Episódio novo de “${payload.title || "um título da sua lista"}” hoje!`;
     case "recommendation":
       return `🎁 ${name} te indicou “${payload.title || "um título"}”. Quer colocar na sua lista?`;
     case "level_up":
@@ -21883,10 +21925,7 @@ async function loadForYou(mediaType) {
     // de quem terminou a temporada anterior.
     const picks = [...continuations, ...rest].slice(0, 12);
     if (!picks.length) { section.hidden = true; return; }
-    document.getElementById("pra-voce-note").textContent =
-      continuations.length
-        ? "continuações do que você terminou e títulos dos gêneros que você mais assiste"
-        : `porque você assiste muito ${topGenres.join(", ").toLowerCase()}`;
+    // 206: sem caixinha de explicação no Pra você.
     const grid = document.getElementById("pra-voce-grid");
     grid.replaceChildren();
     const fragment = document.createDocumentFragment();
@@ -21944,7 +21983,14 @@ async function calendarInfoFor(item) {
       if (airing && mal?.broadcast) {
         return { kind: "weekly", weekday: mal.broadcast.weekday,
           time: mal.broadcast.time,
+          premiere: attrs.startDate === today || mal?.startDate === today,
+          date: (attrs.startDate === today || mal?.startDate === today)
+            ? today : null,
           label: `Episódio novo · ${mal.broadcast.label} (horário de Brasília)` };
+      }
+      if (attrs.startDate === today || mal?.startDate === today) {
+        return { kind: "weekly", weekday: weekdayIndexOfDateKey(today),
+          time: null, date: today, premiere: true, label: "Estreia hoje" };
       }
       if (attrs.startDate && attrs.startDate > today) {
         return { kind: "later", date: attrs.startDate, label: "Estreia" };
@@ -21973,11 +22019,18 @@ async function calendarInfoFor(item) {
         return { kind: "weekly",
           weekday: weekdayIndexOfDateKey(next.air_date), time: null,
           date: next.air_date,
+          premiere: data.first_air_date === today
+            || (next.season_number === 1 && next.episode_number === 1
+              && next.air_date === today),
           label: `Episódio novo (T${next.season_number} E${next.episode_number})` };
       }
       if (next?.air_date && next.air_date > today) {
         return { kind: "later", date: next.air_date,
           label: `Próximo episódio (T${next.season_number} E${next.episode_number})` };
+      }
+      if (data.first_air_date === today) {
+        return { kind: "weekly", weekday: weekdayIndexOfDateKey(today),
+          time: null, date: today, premiere: true, label: "Estreia hoje" };
       }
       if (data.first_air_date && data.first_air_date > today) {
         return { kind: "later", date: data.first_air_date,
@@ -21995,7 +22048,8 @@ async function calendarInfoFor(item) {
         && data.release_date <= addDaysToDateKey(today, 6)) {
       return { kind: "weekly",
         weekday: weekdayIndexOfDateKey(data.release_date), time: null,
-        date: data.release_date, label: "Estreia do filme" };
+        date: data.release_date, premiere: data.release_date === today,
+        label: "Estreia do filme" };
     }
     if (data.release_date && data.release_date > today) {
       return { kind: "later", date: data.release_date,
@@ -22015,26 +22069,77 @@ async function notifyEpisodeNewToday(rows) {
   if (!currentUser()) return;
   const today = localDateKey(new Date());
   const todayWeekday = weekdayIndexOfDateKey(today);
-  const due = rows.filter(({ info }) => info?.kind === "weekly"
+  // 205 Estreia hoje: Quero ver estreando hoje + Assistindo
+  // com episódio novo hoje. Dropado/Já assisti fora.
+  const due = rows.filter(({ item, info }) => info?.kind === "weekly"
     && (info.date === today
-      || (!info.date && info.weekday === todayWeekday)));
-  for (const { item } of due.slice(0, 20)) {
+      || (!info.date && info.weekday === todayWeekday))
+    && ((item.status === "want" && info.premiere)
+      || item.status === "watching"));
+  for (const { item, info } of due.slice(0, 20)) {
+    const kind = item.status === "want" ? "premiere" : "episode";
     const guardKey = `animstar.episode-reminder.${item.media_type}.${item.external_id}.${today}`;
     try {
       if (localStorage.getItem(guardKey)) continue;
       localStorage.setItem(guardKey, "1");
     } catch { /* segue sem trava local; o banco deduplica */ }
+    const body = {
+      p_media_type: item.media_type,
+      p_source: item.source,
+      p_external_id: String(item.external_id),
+      p_title: item.title_snapshot,
+      p_date: today,
+    };
+    // SQL 205 guarda o tipo (estreia x episódio); sem ele,
+    // cai na chamada antiga e o aviso sai genérico.
     restFetch("/rest/v1/rpc/notify_episode_new", {
-      method: "POST",
-      body: {
-        p_media_type: item.media_type,
-        p_source: item.source,
-        p_external_id: String(item.external_id),
-        p_title: item.title_snapshot,
-        p_date: today,
-      },
-    }).then(() => refreshNotifications()).catch(() => {});
+      method: "POST", body: { ...body, p_kind: kind },
+    }).catch(() => restFetch("/rest/v1/rpc/notify_episode_new", {
+      method: "POST", body,
+    })).then(() => refreshNotifications()).catch(() => {});
   }
+}
+
+/* 205: checa estreias/episódios de hoje ao entrar, sem
+   precisar abrir o calendário. Uma vez por dia por aparelho
+   (trava local) + dedupe no banco por título/data. */
+let premiereCheckDone = false;
+function schedulePremiereCheck() {
+  // Só com a home aberta e ociosa: nunca competir com a
+  // Minha lista/catálogo (performance é regra da casa).
+  setTimeout(() => {
+    if (currentView !== "home" || document.hidden) {
+      schedulePremiereCheck();
+      return;
+    }
+    checkPremieresToday().catch(() => {});
+  }, 8000);
+}
+async function checkPremieresToday() {
+  if (premiereCheckDone || !currentUser()) return;
+  premiereCheckDone = true;
+  const today = localDateKey(new Date());
+  try {
+    if (localStorage.getItem(`animstar.premiere-check.${today}`)) return;
+    localStorage.setItem(`animstar.premiere-check.${today}`, "1");
+  } catch { /* sem trava: dedupe do banco segura */ }
+  if (!myItemsLoaded) await loadMyItems().catch(() => {});
+  const releaseCache = loadReleaseDateCache();
+  const wanted = [...myItems.values()]
+    .filter((item) => item.status === "watching"
+      || (item.status === "want" && (() => {
+        const cached = releaseCache[`${item.source}:${item.external_id}`]?.date;
+        return !cached || cached >= today;
+      })()))
+    .slice(0, 80);
+  if (!wanted.length) return;
+  // Em lotes pequenos, sem competir com a abertura da home.
+  const results = [];
+  for (let i = 0; i < wanted.length; i += 6) {
+    results.push(...await Promise.all(wanted.slice(i, i + 6)
+      .map(async (item) => ({ item, info: await calendarInfoFor(item) }))));
+  }
+  notifyEpisodeNewToday(results.filter((r) => r.info));
 }
 
 async function showCalendarView({ scroll = true } = {}) {

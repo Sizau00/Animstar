@@ -3120,3 +3120,31 @@ body.is-logged-in .catalog-type-tabs,.catalog-type-tabs{display:flex!important;m
 @media(min-width:820px){.update-notice{bottom:1.2rem}}
 .update-notice__dismiss{flex:none;border:0;background:none;color:var(--muted);
   font-size:1.2rem;line-height:1;cursor:pointer;padding:.2rem}
+
+/* ===== 3.9.2 (itens 202-209) ===== */
+/* 204 barra de tipos na home p/ todo mundo, abaixo da busca */
+body.is-logged-in .media-tabs{display:flex!important}
+#inicio .media-tabs{margin:.8rem auto .2rem;max-width:30rem}
+body.is-logged-in #inicio .media-tabs{margin:.8rem 0 .2rem;width:100%}
+/* 208 ajuda menor, no canto, sem tampar card (alvo 40px) */
+.help-fab{width:2.5rem;height:2.5rem;font-size:1.1rem;
+  right:max(.6rem,env(safe-area-inset-right));opacity:.94}
+@media(max-width:560px){.help-fab{width:2.5rem;height:2.5rem;font-size:1.1rem}}
+/* 207 cards menores no celular, título inteiro (3 linhas) */
+@media(max-width:640px){
+  #pra-voce-grid,#temporada-grid,#populares-grid,#proxima-grid,
+  #series-alta-grid,#series-populares-grid,#filmes-alta-grid,
+  #filmes-cinema-grid,.detail__similar-row{grid-auto-columns:112px;gap:.6rem}
+  #catalogo-grid,#temporada-completa-grid,.search-group .grid{
+    grid-template-columns:repeat(4,minmax(0,1fr));gap:.55rem}
+  #pra-voce-grid .card__title,#temporada-grid .card__title,
+  #populares-grid .card__title,#proxima-grid .card__title,
+  #series-alta-grid .card__title,#series-populares-grid .card__title,
+  #filmes-alta-grid .card__title,#filmes-cinema-grid .card__title,
+  #catalogo-grid .card__title,#temporada-completa-grid .card__title,
+  .search-group .card__title{font-size:.76rem;line-height:1.25}
+  #catalogo-grid .card__body,#temporada-completa-grid .card__body,
+  .search-group .card__body{padding:.45rem .45rem .55rem}
+  #catalogo-grid .card__meta,#temporada-completa-grid .card__meta,
+  .search-group .card__meta{font-size:.66rem}
+}
