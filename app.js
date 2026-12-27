@@ -61,7 +61,7 @@ const MAL_CONFIG = {
 /* Versão do site: fonte única p/ o rodapé discreto.
    Ao subir versão nova, trocar aqui + ?v= no index.html +
    CACHE_NAME no sw.js (tudo com o nome que o Sizau der). */
-const ANIMSTAR_VERSION = "3.9.2";
+const ANIMSTAR_VERSION = "3.9.3";
 function renderFooterVersion() {
   const el = document.getElementById("footer-version");
   if (el) el.textContent = `ANIMSTAR ${ANIMSTAR_VERSION}`;
@@ -461,7 +461,12 @@ const MEDIA_TYPES = {
           seasonLabelId: "temporada-nome",
           season: current,
           seasonLabel: `${current.name} de ${current.year}`,
-          params: seasonParams(current),
+          // 214: novidades = lançados recentemente primeiro.
+          // Busca 20 (teto da Kitsu) já por estreia mais nova
+          // e ordena no aparelho (futuro não passa na frente).
+          recentFirst: true,
+          params: { ...seasonParams(current), sort: "-startDate",
+            "page[limit]": "20" },
           emptyMessage: "Ainda não há animes cadastrados para esta temporada.",
         },
         {
@@ -827,6 +832,260 @@ function seasonParams(season) {
     sort: "-userCount",
     "page[limit]": String(PAGE_LIMIT),
   };
+}
+
+/* ============================================================
+   3.9.3 item 215 — busca organizada por relevância.
+   A fonte (Kitsu/TMDB) devolve também título que só encosta
+   no nome; aqui só fica o realmente parecido com o nome
+   buscado, exato primeiro. Normaliza acento/pontuação/caixa,
+   compara por palavra (exata, começo da palavra, contida e
+   erro de 1 letra em palavra comprida) e corta abaixo do
+   limiar. Nome parcial continua achando ("mushoku",
+   "breaking", "mr robot" -> "Mr. Robot").
+   ============================================================ */
+// SEARCH_RELEVANCE_PURE_START
+function normalizeSearchText(value) {
+  return String(value || "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/&/g, " e ")
+    .replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
+}
+const SEARCH_STOPWORDS = new Set([
+  "the", "a", "an", "o", "os", "as", "um", "uma", "de", "do",
+  "da", "dos", "das", "no", "na", "nos", "nas", "e", "and",
+]);
+const SEARCH_TOKEN_ALIASES = {
+  mr: ["mr", "mister"], mister: ["mister", "mr"],
+  dr: ["dr", "doctor", "doutor"], doctor: ["doctor", "dr"],
+  st: ["st", "saint"], vs: ["vs", "versus"],
+};
+function searchTokens(value, { keepStopwords = false } = {}) {
+  const tokens = normalizeSearchText(value).split(" ").filter(Boolean);
+  const kept = keepStopwords
+    ? tokens : tokens.filter((t) => !SEARCH_STOPWORDS.has(t));
+  return kept.length ? kept : tokens;
+}
+function searchEditDistance(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return 99;
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    let prev = row[0]; row[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cur = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1,
+        prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+  }
+  return row[b.length];
+}
+/* Qualidade de uma palavra buscada contra as do título:
+   100 exata · 86 começo da palavra · 72 contida · 64 erro
+   de digitação · 0 nada. */
+function searchTokenScore(queryToken, titleTokens) {
+  const variants = SEARCH_TOKEN_ALIASES[queryToken] || [queryToken];
+  let best = 0;
+  for (const variant of variants) {
+    for (const token of titleTokens) {
+      if (token === variant) return 100;
+      if (variant.length === 1 && token.startsWith(variant)) {
+        best = Math.max(best, 70);
+      } else if (variant.length >= 2 && token.startsWith(variant)) {
+        best = Math.max(best, 86 - Math.min(10, token.length - variant.length));
+      } else if (variant.length >= 3 && token.includes(variant)) {
+        best = Math.max(best, 72);
+      } else if (variant.length >= 5
+          && searchEditDistance(variant, token)
+            <= (variant.length >= 9 ? 2 : 1)) {
+        best = Math.max(best, 64);
+      }
+    }
+  }
+  return best;
+}
+/* Nota 0-1000 de um título (ou lista de nomes alternativos)
+   para a busca; 0 = não é parecido com o nome, fica fora. */
+function searchRelevanceScore(query, titles) {
+  const phrase = normalizeSearchText(query);
+  const qTokens = searchTokens(query);
+  if (!phrase || !qTokens.length) return 0;
+  let best = 0;
+  (Array.isArray(titles) ? titles : [titles]).forEach((rawTitle) => {
+    const title = normalizeSearchText(rawTitle);
+    if (!title) return;
+    const tTokens = searchTokens(rawTitle);
+    let score = 0;
+    if (title === phrase) score = 1000;
+    else if (title.startsWith(`${phrase} `)) score = 920;
+    else if (phrase.startsWith(`${title} `) && title.length >= 3) score = 880;
+    else if (` ${title} `.includes(` ${phrase} `)) score = 850;
+    else {
+      const perToken = qTokens.map((t) => searchTokenScore(t, tTokens));
+      if (perToken.every((s) => s > 0)) {
+        const avg = perToken.reduce((sum, s) => sum + s, 0) / perToken.length;
+        // Todas as palavras batem: quanto mais do título a
+        // busca cobre, mais no topo (exato já saiu acima).
+        const coverage = Math.min(1, qTokens.length / Math.max(1, tTokens.length));
+        score = 560 + avg * 2.4 + coverage * 30;
+        // Palavras na mesma ordem do título: bônus pequeno.
+        let at = -1; let ordered = true;
+        qTokens.forEach((t) => {
+          const variants = SEARCH_TOKEN_ALIASES[t] || [t];
+          const next = tTokens.findIndex((token, i) => i > at
+            && variants.some((v) => token === v || token.startsWith(v)));
+          if (next < 0) ordered = false; else at = next;
+        });
+        if (ordered && qTokens.length > 1) score += 25;
+      } else if (qTokens.length === 1 && perToken[0] > 0) {
+        score = 500 + perToken[0] * 3;
+      }
+      // Busca de várias palavras com palavra faltando no
+      // título = outro título (ex.: "mr robot" x "Robot"):
+      // fica fora, sem mistura bagunçada.
+    }
+    // Título curtinho ganha desempate natural ("Breaking Bad"
+    // antes de "Breaking Bad: ..."), sem passar do exato.
+    if (score > 0 && score < 1000) {
+      score -= Math.min(15, Math.max(0, title.length - phrase.length));
+    }
+    best = Math.max(best, score);
+  });
+  return best >= 620 ? Math.round(best) : 0;
+}
+/* Filtra + ordena entradas da fonte pela relevância do nome.
+   titlesOf/popularityOf leem cada formato (Kitsu/TMDB/pessoa). */
+function rankSearchEntries(query, entries, titlesOf, popularityOf) {
+  return (entries || [])
+    .map((entry, index) => ({
+      entry, index,
+      score: searchRelevanceScore(query, titlesOf(entry)),
+      popularity: Number(popularityOf?.(entry)) || 0,
+    }))
+    .filter((row) => row.score > 0)
+    // Faixas de 50 pontos: dentro da faixa manda a
+    // popularidade (a 1ª temporada não perde p/ a 2ª só
+    // porque o título dela é mais curto); exato (1000)
+    // continua sozinho no topo.
+    .sort((a, b) => Math.floor(b.score / 50) - Math.floor(a.score / 50)
+      || b.popularity - a.popularity
+      || b.score - a.score || a.index - b.index)
+    .map((row) => row.entry);
+}
+/* Variantes p/ erro de digitação ("mr robbot", "mushokku"):
+   apagar uma letra (letra dobrada primeiro: robbot->robot,
+   mushokku->mushoku) e trocar vizinhas. Só entra em ação
+   quando a busca normal rende pouco na fonte — a fonte pode
+   nem devolver o título certo p/ a grafia errada. */
+function searchTypoVariants(query, max = 6) {
+  const tokens = normalizeSearchText(query).split(" ").filter(Boolean);
+  const variants = [];
+  const seen = new Set([tokens.join(" ")]);
+  const push = (nextTokens) => {
+    const variant = nextTokens.join(" ");
+    if (variant && !seen.has(variant) && variants.length < max) {
+      seen.add(variant); variants.push(variant);
+    }
+  };
+  const edits = [];
+  tokens.forEach((token, ti) => {
+    if (token.length < 5) return;
+    for (let i = 0; i < token.length; i += 1) {
+      const doubled = token[i] === token[i - 1] || token[i] === token[i + 1];
+      edits.push({ ti, priority: doubled ? 0 : 1,
+        word: token.slice(0, i) + token.slice(i + 1) });
+    }
+    for (let i = 0; i + 1 < token.length; i += 1) {
+      edits.push({ ti, priority: 2,
+        word: token.slice(0, i) + token[i + 1] + token[i] + token.slice(i + 2) });
+    }
+  });
+  edits.sort((a, b) => a.priority - b.priority)
+    .forEach(({ ti, word }) => {
+      const next = [...tokens]; next[ti] = word; push(next);
+    });
+  return variants;
+}
+// SEARCH_RELEVANCE_PURE_END
+
+/* Nomes pelos quais uma entrada pode ser achada na busca. */
+function searchTitlesOf(entry, mediaType) {
+  if (mediaType.source === "tmdb") {
+    return [entry.name, entry.title,
+      entry.original_name, entry.original_title].filter(Boolean);
+  }
+  const titles = entry.attributes?.titles || {};
+  return [entry.attributes?.canonicalTitle, titles.en, titles.en_jp,
+    titles.ja_jp, titles.zh_cn, titles.ko_kr,
+    ...(entry.attributes?.abbreviatedTitles || [])].filter(Boolean);
+}
+function searchPopularityOf(entry, mediaType) {
+  return mediaType.source === "tmdb"
+    ? Number(entry.popularity) || 0
+    : Number(entry.attributes?.userCount) || 0;
+}
+function rankCatalogSearch(query, entries, mediaType) {
+  return rankSearchEntries(query, entries,
+    (entry) => searchTitlesOf(entry, mediaType),
+    (entry) => searchPopularityOf(entry, mediaType));
+}
+/* 215 no app todo: TODA busca de título passa por aqui
+   (global, sugestões, catálogo, favoritos) — busca um lote
+   maior na fonte, filtra/ordena por relevância do nome e,
+   se render pouco (grafia errada a fonte pode nem devolver
+   o certo), tenta as variantes de digitação e reordena
+   tudo contra o que a pessoa digitou. */
+async function fetchRankedCatalogSearch(mediaType, query,
+  { limit = 9, pool = 20, variantCap = 6, typoThreshold = 2 } = {}) {
+  const paramsFor = (term) => (mediaType.id === "anime"
+    ? { ...mediaType.buildSearchParams(term),
+        "page[limit]": String(Math.min(20, pool)) }
+    : { ...mediaType.buildSearchParams(term), limit: pool });
+  const first = await mediaType.fetchItems(paramsFor(query));
+  let ranked = rankCatalogSearch(query, first || [], mediaType);
+  if (ranked.length < typoThreshold) {
+    const variants = searchTypoVariants(query, variantCap);
+    if (variants.length) {
+      const settled = await Promise.allSettled(variants.map(
+        (variant) => mediaType.fetchItems(paramsFor(variant))));
+      const seen = new Set((first || []).map((e) => String(e.id)));
+      const extra = [];
+      settled.forEach((result) => {
+        if (result.status !== "fulfilled") return;
+        (result.value || []).forEach((entry) => {
+          if (!seen.has(String(entry.id))) {
+            seen.add(String(entry.id)); extra.push(entry);
+          }
+        });
+      });
+      if (extra.length) {
+        ranked = rankCatalogSearch(query,
+          [...(first || []), ...extra], mediaType);
+      }
+    }
+  }
+  return ranked.slice(0, limit);
+}
+
+/* 3.9.3 item 214 — lançados recentemente primeiro: já
+   lançados por data (novo -> velho), depois sem data, e os
+   futuros por estreia mais próxima. */
+// RECENT_PURE_START
+function sortRecentFirst(entries, dateOf, todayKey) {
+  const rank = (date) => (!date ? 1 : date <= todayKey ? 0 : 2);
+  return [...(entries || [])].sort((a, b) => {
+    const da = dateOf(a) || ""; const db = dateOf(b) || "";
+    if (rank(da) !== rank(db)) return rank(da) - rank(db);
+    if (rank(da) === 0) return db.localeCompare(da);
+    if (rank(da) === 2) return da.localeCompare(db);
+    return 0;
+  });
+}
+// RECENT_PURE_END
+function entryReleaseDate(entry, mediaType) {
+  return mediaType.source === "tmdb"
+    ? (entry.first_air_date || entry.release_date || null)
+    : (entry.attributes?.startDate || null);
 }
 
 /* ---------- Formatação ---------- */
@@ -2505,8 +2764,14 @@ function createPosterWrap({ title, candidates = [], onOpen = null, large = false
   let index = 0;
   let refreshed = false;
 
+  // Trocar a capa não pode apagar o chip de nota que o card
+  // pendura no wrap depois (ele sumia na capa gerada).
+  function replaceCover(node) {
+    const keep = [...wrap.querySelectorAll(".card__rating-chip")];
+    wrap.replaceChildren(node, ...keep);
+  }
   function showGenerated() {
-    wrap.replaceChildren(generatedCover(title));
+    replaceCover(generatedCover(title));
   }
   function tryNext() {
     if (index >= urls.length) {
@@ -2555,7 +2820,7 @@ function createPosterWrap({ title, candidates = [], onOpen = null, large = false
       if (ageRating?.label) attachAgeBadge(wrap, ageRating);
     }, { once: true });
     img.src = urls[index];
-    wrap.replaceChildren(img);
+    replaceCover(img);
   }
   tryNext();
   if (ageRating?.label) attachAgeBadge(wrap, ageRating);
@@ -5770,15 +6035,20 @@ function updateListFilterCounts(all) {
   const toggle = document.getElementById("list-filters-toggle");
   if (toggle) toggle.textContent = active ? `Filtros · ${active}` : "Filtros";
 }
-function listItemMatchesQuery(item, query) {
-  if (!query) return true;
+/* 215: busca da Minha lista com a mesma relevância do app
+   todo (título original/traduzido e etiquetas), tolerante
+   a erro de digitação, exato primeiro. */
+function listItemSearchScore(item, query) {
+  if (!query) return 1;
   const variants = titleVariantsFor(item.source, item.external_id);
-  const haystack = normalizeSortTitle([
+  return searchRelevanceScore(query, [
     displayTitleForItem(item), item.title_snapshot,
     variants?.original, variants?.translated,
     ...tagsForItem(item),
-  ].filter(Boolean).join(" "));
-  return query.split(" ").every((word) => haystack.includes(word));
+  ].filter(Boolean));
+}
+function listItemMatchesQuery(item, query) {
+  return listItemSearchScore(item, query) > 0;
 }
 function renderMyList() {
   resetExpandedObserver();
@@ -5807,7 +6077,8 @@ function renderMyList() {
   ].join("#");
   const visible = listVisibleCache.key === visibleKey
     ? listVisibleCache.visible
-    : sortListItemsAlphabetical(all.filter((item) =>
+    : (() => {
+      const ordered = sortListItemsAlphabetical(all.filter((item) =>
     (listTypeFilter === "all" || item.media_type === listTypeFilter) &&
     (listFilter === "all" || item.status === listFilter) &&
     (listRatingFilter === 0
@@ -5823,6 +6094,13 @@ function renderMyList() {
     listItemMatchesQuery(item, query)),
     (item) => displayTitleForItem(item),
     (item) => knownSortHintForItem(item, seasonLabelCache));
+      // Buscando: mais relevante primeiro (exato no topo);
+      // sem busca, a ordem alfabética de sempre.
+      if (!query) return ordered;
+      const scores = new Map(ordered.map((item) =>
+        [item, listItemSearchScore(item, query)]));
+      return ordered.sort((a, b) => scores.get(b) - scores.get(a));
+    })();
   listVisibleCache = { key: visibleKey, visible };
   count.textContent = all.length
     ? `${all.length} ${all.length === 1 ? "item" : "itens"} na sua constelação`
@@ -9735,7 +10013,7 @@ async function fetchPopularesUnseen(mediaType) {
    + atualização automática) anexavam os cards duas vezes.
    Só a carga mais recente de cada fileira pode desenhar. */
 const loadSectionTokens = new Map();
-async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = activeMedia(), populares = false, titleId = null }) {
+async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = activeMedia(), populares = false, titleId = null, recentFirst = false }) {
   const grid = document.getElementById(gridId);
   const state = document.getElementById(stateId);
   const token = (loadSectionTokens.get(gridId) || 0) + 1;
@@ -9759,6 +10037,13 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
     }
     if (!items) items = await mediaType.fetchItems(params);
     if (stale()) return;
+    // 214: fileira de novidades ordenada por lançamento
+    // recente (só ela; em alta/populares seguem como são).
+    if (recentFirst) {
+      items = sortRecentFirst(items,
+        (entry) => entryReleaseDate(entry, mediaType),
+        localDateKey(new Date())).slice(0, PAGE_LIMIT);
+    }
     state.replaceChildren();
     if (!items.length) {
       setEmpty(state, emptyMessage);
@@ -9774,8 +10059,195 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
   } catch (error) {
     if (stale()) return;
     console.error(`ANIMSTAR: falha ao carregar ${mediaType.label.toLowerCase()}`, error);
-    setError(state, () => loadSection({ gridId, stateId, params, emptyMessage, mediaType, populares, titleId }), mediaType);
+    setError(state, () => loadSection({ gridId, stateId, params, emptyMessage, mediaType, populares, titleId, recentFirst }), mediaType);
   }
+}
+
+/* ============================================================
+   3.9.3 itens 210-212 — som gerado no aparelho (WebAudio,
+   nenhum áudio de fora): clique de roleta desacelerando e
+   sininho de conquista. Botão 🔊/🔇 no modal do sorteio
+   guarda a preferência; movimento reduzido = sem giro nem
+   confete. Som só nasce de gesto da pessoa (regra do
+   navegador): o contexto abre no primeiro toque/clique.
+   ============================================================ */
+const SOUND_KEY = "animstar.sound.v1";
+function soundEnabled() {
+  try { return localStorage.getItem(SOUND_KEY) !== "off"; }
+  catch { return true; }
+}
+function setSoundEnabled(on) {
+  try { localStorage.setItem(SOUND_KEY, on ? "on" : "off"); }
+  catch { /* preferência só nesta visita */ }
+  syncSoundToggle();
+}
+function syncSoundToggle() {
+  const btn = document.getElementById("surprise-sound");
+  if (!btn) return;
+  const on = soundEnabled();
+  btn.textContent = on ? "🔊" : "🔇";
+  btn.setAttribute("aria-pressed", String(on));
+  btn.setAttribute("aria-label",
+    on ? "Desligar som da roleta" : "Ligar som da roleta");
+}
+let audioCtx = null;
+function ensureAudio() {
+  if (!soundEnabled()) return null;
+  try {
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return null;
+    if (!audioCtx) audioCtx = new Ctor();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    return audioCtx;
+  } catch { return null; }
+}
+function playTone(freq, { at = 0, dur = 0.12, type = "sine", gain = 0.08 } = {}) {
+  const ctx = ensureAudio();
+  if (!ctx) return;
+  const start = ctx.currentTime + at;
+  const osc = ctx.createOscillator();
+  const amp = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, start);
+  amp.gain.setValueAtTime(0, start);
+  amp.gain.linearRampToValueAtTime(gain, start + 0.012);
+  amp.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+  osc.connect(amp).connect(ctx.destination);
+  osc.start(start); osc.stop(start + dur + 0.05);
+}
+/* Clique curto de roleta (o "tec" da lingueta). */
+function playRouletteClick() {
+  const ctx = ensureAudio();
+  if (!ctx) return;
+  const start = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const amp = ctx.createGain();
+  osc.type = "square";
+  osc.frequency.setValueAtTime(2100, start);
+  osc.frequency.exponentialRampToValueAtTime(900, start + 0.03);
+  amp.gain.setValueAtTime(0.045, start);
+  amp.gain.exponentialRampToValueAtTime(0.0001, start + 0.04);
+  osc.connect(amp).connect(ctx.destination);
+  osc.start(start); osc.stop(start + 0.06);
+}
+/* 212: sininho de estrela da conquista/nível. */
+function playAchievementChime() {
+  if (!soundEnabled()) return;
+  [1318.5, 1568, 2093, 2637].forEach((freq, i) =>
+    playTone(freq, { at: i * 0.09, dur: 0.42, type: "sine", gain: 0.07 }));
+  playTone(3951, { at: 0.36, dur: 0.5, type: "triangle", gain: 0.035 });
+}
+function playRouletteLand() {
+  if (!soundEnabled()) return;
+  [1046.5, 1318.5, 1568].forEach((freq, i) =>
+    playTone(freq, { at: i * 0.08, dur: 0.34, type: "triangle", gain: 0.07 }));
+}
+const prefersReducedMotion = () =>
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* Confete de estrelas dentro do modal (só enfeite:
+   pointer-events none, some sozinho). */
+function starConfetti(host) {
+  if (!host || prefersReducedMotion()) return;
+  host.querySelector(".star-confetti")?.remove();
+  const box = document.createElement("div");
+  box.className = "star-confetti";
+  box.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < 36; i += 1) {
+    const star = document.createElement("span");
+    star.textContent = i % 4 === 0 ? "★" : "✦";
+    star.style.left = `${Math.random() * 100}%`;
+    star.style.animationDelay = `${(Math.random() * 0.35).toFixed(2)}s`;
+    star.style.fontSize = `${11 + Math.random() * 18}px`;
+    if (i % 3 === 0) star.style.color = "#67e8f9";
+    box.appendChild(star);
+  }
+  host.appendChild(box);
+  setTimeout(() => box.remove(), 2400);
+}
+
+/* 210/211: faixa girando de verdade. items = [{title, poster}]
+   e chosenIndex aponta o sorteado DENTRO de items; a faixa
+   repete os candidatos, desacelera (ease-out) e para com o
+   sorteado no centro, clicando a cada capa que passa —
+   o clique desacelera junto porque nasce da posição real.
+   Resolve true ao pousar, false se cancelarem no meio. */
+let rouletteSpinCancel = null;
+function spinRouletteStrip(content, items, chosenIndex, { duration = 3400 } = {}) {
+  return new Promise((resolve) => {
+    if (prefersReducedMotion() || items.length < 2) { resolve(true); return; }
+    const pool = items.length >= 6 ? items
+      : Array.from({ length: 12 }, (_, i) => items[i % items.length]);
+    const chosen = items[chosenIndex] || items[0];
+    const sequence = [];
+    const totalSteps = 30;
+    for (let i = 0; i < totalSteps; i += 1) {
+      sequence.push(pool[Math.floor(Math.random() * pool.length)]);
+    }
+    sequence.push(chosen);
+    const wrap = document.createElement("div");
+    wrap.className = "roulette-spin";
+    wrap.setAttribute("aria-hidden", "true");
+    const marker = document.createElement("div");
+    marker.className = "roulette-spin__marker";
+    marker.textContent = "▼";
+    const track = document.createElement("div");
+    track.className = "roulette-spin__track";
+    sequence.forEach((item, i) => {
+      const cell = document.createElement("div");
+      cell.className = "roulette-spin__item"
+        + (i === sequence.length - 1 ? " is-chosen" : "");
+      if (item.poster) {
+        const img = document.createElement("img");
+        img.src = item.poster; img.alt = ""; img.loading = "eager";
+        cell.appendChild(img);
+      } else {
+        const fallback = document.createElement("span");
+        fallback.className = "roulette-spin__fallback";
+        fallback.textContent = "✦";
+        cell.appendChild(fallback);
+      }
+      const label = document.createElement("span");
+      label.className = "roulette-spin__label";
+      label.textContent = item.title;
+      cell.appendChild(label);
+      track.appendChild(cell);
+    });
+    wrap.append(marker, track);
+    content.replaceChildren(wrap);
+    const step = 104; // largura da capa + respiro (ver CSS)
+    const viewport = wrap.clientWidth || 320;
+    const center = (index) => (viewport - 96) / 2 - index * step;
+    const from = center(1);
+    const to = center(sequence.length - 1);
+    track.style.transform = `translateX(${from}px)`;
+    ensureAudio();
+    let raf = 0; let done = false; let lastIndex = 1;
+    const started = performance.now();
+    const finish = (landed) => {
+      if (done) return;
+      done = true;
+      cancelAnimationFrame(raf);
+      if (rouletteSpinCancel === cancel) rouletteSpinCancel = null;
+      resolve(landed);
+    };
+    const cancel = () => finish(false);
+    rouletteSpinCancel = cancel;
+    const frame = (now) => {
+      const t = Math.min(1, (now - started) / duration);
+      const eased = 1 - Math.pow(1 - t, 4); // desacelera no fim
+      const x = from + (to - from) * eased;
+      track.style.transform = `translateX(${x}px)`;
+      const index = Math.round(((viewport - 96) / 2 - x) / step);
+      if (index !== lastIndex) { lastIndex = index; playRouletteClick(); }
+      if (t < 1) raf = requestAnimationFrame(frame);
+      else { playRouletteLand(); finish(true); }
+    };
+    raf = requestAnimationFrame(frame);
+  });
+}
+function cancelRouletteSpin() {
+  if (rouletteSpinCancel) rouletteSpinCancel();
 }
 
 /* ---------- Sorteio "Me surpreenda" (v17, item 42) ----------
@@ -10024,7 +10496,26 @@ async function drawSurprise() {
       withoutLast.length ? withoutLast : available, affinity);
     if (!chosen) throw new Error("sorteio sem candidatos");
     lastSurpriseKey = chosen.key;
+    // 210: roleta girando com som até pousar no sorteado.
+    document.getElementById("surprise-title").textContent =
+      "Girando a roleta…";
+    const stripItems = (withoutLast.length ? withoutLast : available)
+      .slice(0, 24).map((candidate) => ({
+        title: candidate.snapshot.title,
+        poster: candidate.snapshot.posterCandidates?.[0] || null,
+        key: candidate.key,
+      }));
+    if (!stripItems.some((item) => item.key === chosen.key)) {
+      stripItems.push({ title: chosen.snapshot.title,
+        poster: chosen.snapshot.posterCandidates?.[0] || null,
+        key: chosen.key });
+    }
+    const landed = await spinRouletteStrip(
+      document.getElementById("surprise-content"), stripItems,
+      stripItems.findIndex((item) => item.key === chosen.key));
+    if (!landed || token !== surpriseToken || activeModal !== "surprise") return;
     renderSurpriseResult(chosen, mediaType, affinity);
+    starConfetti(document.querySelector("#surprise-modal .modal"));
   } catch (error) {
     console.error("ANIMSTAR: falha no sorteio", error);
     if (token === surpriseToken && activeModal === "surprise") {
@@ -10056,16 +10547,13 @@ function openRoulette() {
   content.replaceChildren();
   const stage = document.createElement("p");
   stage.className = "roulette-stage"; stage.setAttribute("aria-live", "polite");
-  content.appendChild(stage);
-  clearInterval(rouletteTimer);
-  let ticks = 0;
-  const totalTicks = 18;
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const picked = want[Math.floor(Math.random() * want.length)];
   const finish = () => {
-    const picked = want[Math.floor(Math.random() * want.length)];
     const mediaType = MEDIA_TYPES[picked.media_type] || MEDIA_TYPES.anime;
     title.textContent = "🎉 Caiu este!";
+    content.replaceChildren(stage);
     stage.textContent = picked.title_snapshot;
+    starConfetti(document.querySelector("#surprise-modal .modal"));
     const actions = document.createElement("div");
     actions.className = "profile-box__actions";
     const open = document.createElement("button");
@@ -10089,12 +10577,16 @@ function openRoulette() {
     actions.append(open, again);
     content.appendChild(actions);
   };
-  if (reduced || want.length === 1) { finish(); return; }
-  rouletteTimer = setInterval(() => {
-    stage.textContent = want[Math.floor(Math.random() * want.length)].title_snapshot;
-    ticks += 1;
-    if (ticks >= totalTicks) { clearInterval(rouletteTimer); finish(); }
-  }, 90);
+  // 211: mesmo giro + som do Me surpreenda.
+  if (want.length === 1) { finish(); return; }
+  const token = ++surpriseToken;
+  spinRouletteStrip(content, want.map((item) => ({
+    title: item.title_snapshot, poster: item.poster_url || null,
+  })), want.indexOf(picked)).then((landed) => {
+    if (landed && token === surpriseToken && activeModal === "surprise") {
+      finish();
+    }
+  });
 }
 
 function openSurprise() {
@@ -10105,11 +10597,22 @@ function openSurprise() {
 
 function closeSurprise() {
   clearInterval(rouletteTimer);
+  cancelRouletteSpin();
   surpriseToken += 1;
   closeModal("surprise");
 }
 
 function setupSurprise() {
+  syncSoundToggle();
+  document.getElementById("surprise-sound")?.addEventListener("click", () => {
+    setSoundEnabled(!soundEnabled());
+    if (soundEnabled()) playRouletteClick();
+  });
+  // Som nasce de gesto: abre o contexto no 1º toque/clique
+  // (vale p/ roleta e p/ sininho de conquista, item 212).
+  const unlock = () => ensureAudio();
+  document.addEventListener("pointerdown", unlock, { once: true });
+  document.addEventListener("keydown", unlock, { once: true });
   document.getElementById("surprise-btn").addEventListener("click", openSurprise);
   document.getElementById("roleta-btn")?.addEventListener("click", openRoulette);
   document.getElementById("surprise-close").addEventListener("click", closeSurprise);
@@ -11129,13 +11632,35 @@ function personPhotoUrl(person, size = "w185") {
     ? `https://image.tmdb.org/t/p/${size}${person.profilePath}` : null;
 }
 async function fetchTmdbPeople(query) {
-  const json = await tmdbFetch("search/person", {
-    query, include_adult: "false",
-  });
-  return (Array.isArray(json.results) ? json.results : [])
-    .map(normalizeTmdbPerson).filter(Boolean)
-    .sort((a, b) => b.popularity - a.popularity)
-    .slice(0, 6);
+  // 215: pessoa só entra se o nome bate (com tolerância a
+  // erro de digitação); exato primeiro, popularidade desempata.
+  const fetchPeople = async (term) => {
+    const json = await tmdbFetch("search/person", {
+      query: term, include_adult: "false",
+    });
+    return (Array.isArray(json.results) ? json.results : [])
+      .map(normalizeTmdbPerson).filter(Boolean);
+  };
+  const rank = (people) => rankSearchEntries(query, people,
+    (person) => [person.name], (person) => person.popularity);
+  const first = await fetchPeople(query);
+  let ranked = rank(first);
+  if (ranked.length < 1) {
+    const variants = searchTypoVariants(query, 4);
+    if (variants.length) {
+      const settled = await Promise.allSettled(variants.map(fetchPeople));
+      const seen = new Set(first.map((person) => person.id));
+      const extra = [];
+      settled.forEach((result) => {
+        if (result.status !== "fulfilled") return;
+        result.value.forEach((person) => {
+          if (!seen.has(person.id)) { seen.add(person.id); extra.push(person); }
+        });
+      });
+      if (extra.length) ranked = rank([...first, ...extra]);
+    }
+  }
+  return ranked.slice(0, 6);
 }
 async function fetchTmdbPerson(personId) {
   const key = String(personId);
@@ -11253,12 +11778,11 @@ function titleSuggestionButton(entry, mediaType) {
 async function fetchSearchSuggestions(query) {
   const key = query.toLocaleLowerCase("pt-BR");
   if (searchSuggestionCache.has(key)) return searchSuggestionCache.get(key);
-  const jobs = Object.values(MEDIA_TYPES).map(async (type) => {
-    const params = type.id === "anime"
-      ? { ...type.buildSearchParams(query), "page[limit]": "4" }
-      : { ...type.buildSearchParams(query), limit: 4 };
-    return { type, entries: await type.fetchItems(params) };
-  });
+  const jobs = Object.values(MEDIA_TYPES).map(async (type) => ({
+    type,
+    entries: await fetchRankedCatalogSearch(type, query,
+      { limit: 4, pool: 12, variantCap: 4, typoThreshold: 1 }),
+  }));
   const settled = await Promise.allSettled([...jobs, fetchTmdbPeople(query)]);
   const result = {
     groups: settled.slice(0, 3)
@@ -11290,7 +11814,12 @@ function setupSearchAutocomplete(input, box) {
         if (mine !== token || input.value.trim() !== query) return;
         box.replaceChildren();
         let any = false;
-        groups.forEach(({ type, entries }) => {
+        [...groups].sort((a, b) =>
+          Math.max(0, ...(b.entries || []).map((e) =>
+            searchRelevanceScore(query, searchTitlesOf(e, b.type))))
+          - Math.max(0, ...(a.entries || []).map((e) =>
+            searchRelevanceScore(query, searchTitlesOf(e, a.type)))))
+          .forEach(({ type, entries }) => {
           if (!entries?.length) return;
           any = true;
           const head = document.createElement("p");
@@ -11597,7 +12126,14 @@ function renderSearchResults() {
   let total = 0;
   let filteredTotal = 0;
   let anyLoading = false;
-  Object.values(MEDIA_TYPES).forEach((mediaType) => {
+  // 215: grupo com o resultado mais relevante primeiro
+  // (exato no topo da tela), grupos rotulados como sempre.
+  const groupScore = (mediaType) => Math.max(0,
+    ...((groups[mediaType.id]?.entries) || []).map((entry) =>
+      searchRelevanceScore(query, searchTitlesOf(entry, mediaType))));
+  [...Object.values(MEDIA_TYPES)]
+    .sort((a, b) => groupScore(b) - groupScore(a))
+    .forEach((mediaType) => {
     const group = groups[mediaType.id];
     if (!group) return;
     if (group.status === "loading") { anyLoading = true; return; }
@@ -11714,12 +12250,8 @@ async function showSearchResults(query, { scroll = true, mediaTypeId = "all" } =
   renderSearchPeople(query);
   await Promise.allSettled(types.map(async (mediaType) => {
     try {
-      const params = mode === "all"
-        ? (mediaType.id === "anime"
-          ? { ...mediaType.buildSearchParams(query), "page[limit]": "9" }
-          : { ...mediaType.buildSearchParams(query), limit: 9 })
-        : mediaType.buildSearchParams(query);
-      const entries = await mediaType.fetchItems(params);
+      const entries = await fetchRankedCatalogSearch(mediaType, query,
+        { limit: mode === "all" ? 9 : 18, pool: 20 });
       if (lastSearchKey !== searchKey) return;
       searchState.groups[mediaType.id] =
         { entries: entries || [], status: "done" };
@@ -13478,6 +14010,10 @@ async function checkAchievements() {
     };
     saveAchievementSeen(all);
     if (!newLevel && !newMedals.length) return;
+    // 212: sininho de estrela (uma vez, mesmo com várias
+    // medalhas); a base da primeira vez já retornou em
+    // silêncio acima, então medalha antiga não toca.
+    playAchievementChime();
     if (newLevel) celebrateLevelUp(newLevel);
     newMedals.forEach((medal) => queueMedalToast(medal));
     try {
@@ -14061,22 +14597,43 @@ function renderFriendsSearchResults() {
 async function searchPeople(term) {
   const clean = term.replace(/[%*(),\\"]/g, " ").trim();
   if (clean.length < 2) return [];
-  try {
-    const rows = await publicRestFetch("/rest/v1/rpc/search_people", {
-      method: "POST", body: { search_term: clean },
-    });
-    if (Array.isArray(rows)) {
-      rows.forEach((row) => friendProfiles.set(row.id, row));
-      return rows.filter((row) => !blockedByMe.has(row.id));
+  // 215: mesma relevância (@ exato primeiro, erro de
+  // digitação tolerado) sobre o que o banco devolve; se
+  // render pouco, tenta as variantes no banco também.
+  const rank = (rows) => rankSearchEntries(clean, rows || [],
+    (row) => [row.username, row.display_name], () => 0)
+    .filter((row) => !blockedByMe.has(row.id));
+  const fetchRows = async (value) => {
+    try {
+      const rows = await publicRestFetch("/rest/v1/rpc/search_people", {
+        method: "POST", body: { search_term: value },
+      });
+      if (Array.isArray(rows)) return rows;
+    } catch { /* pré-SQL v14: busca antiga abaixo */ }
+    const encoded = encodeURIComponent(value);
+    return await fetchProfilesQuery(
+      `or=(username.ilike.*${encoded}*,display_name.ilike.*${encoded}*)`
+      + "&order=username.asc&limit=20") || [];
+  };
+  const first = await fetchRows(clean);
+  let ranked = rank(first);
+  if (ranked.length < 1) {
+    const variants = searchTypoVariants(clean, 4);
+    if (variants.length) {
+      const settled = await Promise.allSettled(variants.map(fetchRows));
+      const seen = new Set(first.map((row) => row.id));
+      const extra = [];
+      settled.forEach((result) => {
+        if (result.status !== "fulfilled") return;
+        result.value.forEach((row) => {
+          if (!seen.has(row.id)) { seen.add(row.id); extra.push(row); }
+        });
+      });
+      if (extra.length) ranked = rank([...first, ...extra]);
     }
-  } catch { /* pré-SQL v14: busca antiga abaixo */ }
-  const encoded = encodeURIComponent(clean);
-  const rows = await fetchProfilesQuery(
-    `or=(username.ilike.*${encoded}*,display_name.ilike.*${encoded}*)`
-    + "&order=username.asc&limit=20"
-  );
-  (rows || []).forEach((row) => friendProfiles.set(row.id, row));
-  return (rows || []).filter((row) => !blockedByMe.has(row.id));
+  }
+  ranked.forEach((row) => friendProfiles.set(row.id, row));
+  return ranked;
 }
 
 async function showFriendsView({ scroll = true } = {}) {
@@ -14876,7 +15433,7 @@ const HELP_CONTENT = {
       ["🎭 Atores e atrizes",
         "Enquanto você digita na busca, aparece uma prévia agrupada com títulos e pessoas de nome parecido — toque para abrir a página. Nos resultados, as pessoas também aparecem, e no elenco de um filme ou série, tocar na foto abre a página da pessoa."],
       ["Busca em tudo",
-        "A busca procura em animes, séries, filmes e pessoas de uma vez, com os resultados agrupados por tipo. Dá para filtrar rápido por ano, nota mínima e “Só minha lista”. Animação ocidental (ex.: Homem-Aranha no Aranhaverso) é filme; anime é o que está no catálogo de animes. Tocar na logo ANIMSTAR volta para a inicial e recarrega as informações."],
+        "A busca procura em animes, séries, filmes e pessoas de uma vez, com os resultados agrupados por tipo e o nome mais parecido primeiro — só entra o que realmente combina com o nome, e errar uma letra (ex.: “mr robbot”) ainda acha. Vale no app todo: busca, catálogo, Minha lista, favoritos e pessoas. Dá para filtrar rápido por ano, nota mínima e “Só minha lista”. Animação ocidental (ex.: Homem-Aranha no Aranhaverso) é filme; anime é o que está no catálogo de animes. Tocar na logo ANIMSTAR volta para a inicial e recarrega as informações."],
       ["De onde vêm os dados",
         "Animes vêm da Kitsu; séries e filmes, da TMDB, já com sinopse em português. Toque numa capa para ver detalhes, adicionar à lista e comentar."],
       ["Menu lateral e catálogo completo",
@@ -14886,7 +15443,7 @@ const HELP_CONTENT = {
       ["🕐 Buscas recentes e 📲 instalar o app",
         "Suas 4 buscas mais recentes ficam embaixo da caixa de busca, num toque para repetir — guardadas só neste aparelho, com botão para limpar. Busca nova empurra a mais antiga para fora, e repetir uma busca traz ela de volta para o começo. No celular, o cartão “ANIMSTAR na tela inicial” instala o aplicativo (no iPhone: Compartilhar → Adicionar à Tela de Início); o × esconde o convite por 30 dias."],
       ["🎲 Me surpreenda",
-        "O botão abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. O sorteio respeita a ordem das temporadas: 1ª temporada para quem ainda não assistiu, 2ª só depois de concluir a 1ª, e assim por diante — nunca pula temporada. Visitante sorteia por popularidade e nota, só começo de história."],
+        "O botão abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. O sorteio respeita a ordem das temporadas: 1ª temporada para quem ainda não assistiu, 2ª só depois de concluir a 1ª, e assim por diante — nunca pula temporada. Visitante sorteia por popularidade e nota, só começo de história. A roleta gira com barulhinho de cliques desacelerando até pousar no título; o botão 🔊/🔇 na janelinha liga e desliga o som (vale também para o sininho de conquista)."],
       ["🏆 Ranking ANIMSTAR",
         "Na página inicial fica o top 5 em tempo assistido — mas só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém aparece sem escolher. Se você ligou, embaixo do top 5 aparece a sua colocação, mesmo fora dos cinco primeiros. Toque numa pessoa para abrir o perfil dela."],
       ["🎮 Jogos e ⭐ Calçada da Fama",
@@ -14896,7 +15453,7 @@ const HELP_CONTENT = {
       ["🔔 Notificações",
         "O sininho no topo avisa dentro do app: novo seguidor, amizade formada, resposta e curtida nos seus comentários, desafio de Crossover, episódio novo de título da sua lista, indicação de amigo (você decide se coloca no Quero ver), subida de nível e medalha nova. Toque numa notificação para ir direto ao lugar."],
       ["🎲 Roleta do Quero ver",
-        "Não sabe o que assistir? A roleta gira entre os títulos guardados em “Quero ver” e cai em um. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
+        "Não sabe o que assistir? A roleta gira de verdade entre os títulos guardados em “Quero ver”, com cliques desacelerando, e cai em um. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
       ["⏳ Tempo do Quero ver",
         "No topo da Minha lista, o selinho dourado soma quanto tempo de maratona te espera no Quero ver: episódios × duração de cada título — anime pela duração do MyAnimeList (Kitsu só quando o MAL não informa), filme pela duração dele. Título sem duração ou sem total de episódios na fonte fica fora da conta e aparece como “+N sem duração conhecida” — nada é inventado."],
       ["Voltar do celular",
@@ -14950,7 +15507,7 @@ const HELP_CONTENT = {
       ["Datas de início e fim",
         "Em “+ mais informações” dá para informar quando você começou e terminou cada título. Isso ajuda as Estatísticas a colocarem o tempo nos períodos certos, principalmente quando você marca muitos episódios de uma vez."],
       ["🎲 Roleta do Quero ver",
-        "Não sabe o que assistir? A roleta gira entre os títulos guardados em “Quero ver” e cai em um. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
+        "Não sabe o que assistir? A roleta gira de verdade entre os títulos guardados em “Quero ver”, com cliques desacelerando, e cai em um. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
       ["Voltar do celular",
         "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
     ],
@@ -15002,9 +15559,9 @@ const HELP_CONTENT = {
       ["🛡️ Moderação e privacidade",
         "Só o dono do site é o moderador — ninguém mais. No perfil dele fica a aba de moderação, com denúncias e comentários públicos para apagar, além de remover capa, bio ou foto ofensiva e suspender conta abusiva. Mas o moderador NÃO vê sua lista privada, seu e-mail, sua senha nem suas notificações — o banco bloqueia isso até para ele."],
       ["Amigos, backup e excluir conta",
-        "Na tela Amigos (menu ☰) você busca pessoas pelo nome ou @, segue e segue de volta e vê quem está online. Em Configurações dá para baixar um backup da sua lista (JSON/CSV) e, se um dia quiser, excluir a conta para sempre — com senha e confirmação, apagando perfil, lista, comentários, favoritos e pontos. Ao subir de nível, chovem estrelas na tela; medalha nova aparece como conquista no canto — e os dois caem também no sininho."],
+        "Na tela Amigos (menu ☰) você busca pessoas pelo nome ou @, segue e segue de volta e vê quem está online. Em Configurações dá para baixar um backup da sua lista (JSON/CSV) e, se um dia quiser, excluir a conta para sempre — com senha e confirmação, apagando perfil, lista, comentários, favoritos e pontos. Ao subir de nível, chovem estrelas na tela; medalha nova aparece como conquista no canto, com um sininho de estrela — e os dois caem também no sininho. O som desliga no botão 🔊/🔇 da roleta."],
       ["🃏 Card do perfil",
-        "O botão “Compartilhar meu card” gera uma imagem bonita com sua foto, @, nível, horas assistidas, medalhas e favoritos — para mandar no WhatsApp ou baixar. Só entra no card o que já é público no seu perfil."],
+        "O botão “Compartilhar meu card” gera uma imagem bonita com sua foto, @, nível, horas assistidas, medalhas e favoritos — para mandar no WhatsApp ou baixar. Dentro dele, “🎬 Card animado” gera um vídeo curtinho em pé, com as capas se mexendo, pronto para stories (se o aparelho não gravar vídeo, fica a imagem). Só entra no card o que já é público no seu perfil."],
     ],
   },
   settings: {
@@ -16837,7 +17394,7 @@ function renderFavoriteCandidates(term, catalogCandidates = null) {
   const content = document.getElementById("favorites-content");
   const note = document.getElementById("favorites-note");
   content.replaceChildren();
-  const clean = String(term || "").trim().toLowerCase();
+  const clean = String(term || "").trim();
   let candidates;
   if (catalogCandidates) {
     candidates = catalogCandidates;
@@ -16845,10 +17402,12 @@ function renderFavoriteCandidates(term, catalogCandidates = null) {
       ? "Resultados do catálogo — toque para colocar na vaga."
       : "Nada encontrado no catálogo com esse nome. Confira a escrita ou troque o tipo.";
   } else {
-    candidates = [...myItems.values()]
-      .filter((item) => !clean
-        || item.title_snapshot.toLowerCase().includes(clean))
-      .sort((a, b) => a.title_snapshot.localeCompare(b.title_snapshot, "pt-BR"))
+    candidates = (clean
+      ? rankSearchEntries(clean, [...myItems.values()],
+          (item) => [displayTitleForItem(item), item.title_snapshot],
+          () => 0)
+      : [...myItems.values()].sort((a, b) =>
+          a.title_snapshot.localeCompare(b.title_snapshot, "pt-BR")))
       .slice(0, 60)
       .map((item) => ({
         mediaTypeId: item.media_type,
@@ -16885,9 +17444,10 @@ async function searchFavoriteCatalog() {
   loading.textContent = `Buscando “${term}” em ${mediaType.label.toLowerCase()}…`;
   content.appendChild(loading);
   try {
-    const entries = await mediaType.fetchItems(mediaType.buildSearchParams(term));
+    const entries = await fetchRankedCatalogSearch(mediaType, term,
+      { limit: 24, pool: 20 });
     renderFavoriteCandidates(term,
-      (entries || []).slice(0, 24).map((entry) => ({
+      (entries || []).map((entry) => ({
         mediaTypeId: mediaType.id,
         snapshot: entrySnapshot(entry, mediaType),
       })));
@@ -19001,6 +19561,7 @@ function normalizeCrossoverTitle(raw) {
     id: Number(raw.id),
     mediaType,
     name: String(name),
+    originalName: raw.original_title || raw.original_name || null,
     year: /^\d{4}/.test(date) ? date.slice(0, 4) : null,
     posterPath: raw.poster_path || null,
     popularity: Number(raw.popularity) || 0,
@@ -20288,14 +20849,38 @@ function buildCrossoverTitleStep(state) {
     loading.textContent = "Buscando na TMDB…";
     results.appendChild(loading);
     try {
-      const json = await tmdbFetch("search/multi", {
-        query, include_adult: "false",
-      });
-      const titles = (Array.isArray(json.results) ? json.results : [])
-        .map(normalizeCrossoverTitle)
-        .filter(Boolean)
-        .sort((a, b) => b.popularity - a.popularity)
-        .slice(0, 8);
+      // 215: mesma relevância (exato primeiro, erro de
+      // digitação tolerado) na busca de título do Crossover.
+      const fetchTitles = async (term) => {
+        const json = await tmdbFetch("search/multi", {
+          query: term, include_adult: "false",
+        });
+        return (Array.isArray(json.results) ? json.results : [])
+          .map(normalizeCrossoverTitle).filter(Boolean);
+      };
+      const rankTitles = (rows) => rankSearchEntries(query, rows,
+        (title) => [title.name, title.originalName],
+        (title) => title.popularity);
+      const firstTitles = await fetchTitles(query);
+      let titles = rankTitles(firstTitles);
+      if (titles.length < 2) {
+        const variants = searchTypoVariants(query, 4);
+        if (variants.length) {
+          const settled = await Promise.allSettled(
+            variants.map(fetchTitles));
+          const seen = new Set(firstTitles.map((t) => `${t.mediaType}:${t.id}`));
+          const extra = [];
+          settled.forEach((result) => {
+            if (result.status !== "fulfilled") return;
+            result.value.forEach((title) => {
+              const key = `${title.mediaType}:${title.id}`;
+              if (!seen.has(key)) { seen.add(key); extra.push(title); }
+            });
+          });
+          if (extra.length) titles = rankTitles([...firstTitles, ...extra]);
+        }
+      }
+      titles = titles.slice(0, 8);
       results.replaceChildren();
       if (!titles.length) {
         const note = document.createElement("p");
@@ -20422,9 +21007,11 @@ function buildCrossoverCastStep(state) {
     .map((item) => item.person.id));
   const paint = (filter = "") => {
     grid.replaceChildren();
-    const term = filter.trim().toLowerCase();
-    const cast = (state.pendingCast || [])
-      .filter((person) => !term || person.name.toLowerCase().includes(term))
+    const term = filter.trim();
+    const cast = (term
+      ? rankSearchEntries(term, state.pendingCast || [],
+          (person) => [person.name], () => 0)
+      : (state.pendingCast || []))
       .slice(0, 30);
     if (!cast.length) {
       const note = document.createElement("p");
@@ -23527,7 +24114,8 @@ async function resolveFavoritePoster(fav) {
   }
   return null;
 }
-async function buildProfileCardCanvas() {
+/* Dados do card (parado e animado usam os mesmos). */
+async function collectProfileCardData() {
   const items = [...myItems.values()];
   const stats = achievementStatsFromItems(
     items, myActivities, myProfile?.created_at || currentUser()?.created_at);
@@ -23542,7 +24130,17 @@ async function buildProfileCardCanvas() {
     : [];
   const featured = featuredIds.map((id) => medalById(id)).filter(Boolean);
   const medals = (featured.length ? featured : result.earnedMedals).slice(0, 3);
-
+  const favs = favorites.slice(0, 5);
+  const [avatarImg, favImages] = await Promise.all([
+    loadCardImage(myProfile?.avatar_url),
+    Promise.all(favs.map(resolveFavoritePoster)),
+  ]);
+  return { items, stats, level, hours, medals, favs, favImages, avatarImg,
+    name: profileDisplayName(), username: myProfile?.username || "animstar" };
+}
+async function buildProfileCardCanvas() {
+  const { items, stats, level, hours, medals, favs, favImages, avatarImg } =
+    await collectProfileCardData();
   const canvas = document.createElement("canvas");
   canvas.width = 800;
   canvas.height = 1000;
@@ -23601,7 +24199,6 @@ async function buildProfileCardCanvas() {
   ctx.fillText("✦ ANIMSTAR", 400, 92);
 
   // Avatar circular (foto ou inicial).
-  const avatarImg = await loadCardImage(myProfile?.avatar_url);
   ctx.save();
   ctx.beginPath();
   ctx.arc(400, 238, 86, 0, Math.PI * 2);
@@ -23656,13 +24253,11 @@ async function buildProfileCardCanvas() {
   ctx.fillStyle = "#f4f6ff";
   ctx.font = "850 30px system-ui, sans-serif";
   ctx.fillText("⭐ Favoritos", 400, favY);
-  const favs = favorites.slice(0, 5);
   if (favs.length) {
     const posterW = 118;
     const posterH = 165;
     const totalW = favs.length * posterW + (favs.length - 1) * 16;
     let x = (800 - totalW) / 2;
-    const favImages = await Promise.all(favs.map(resolveFavoritePoster));
     for (let i = 0; i < favs.length; i += 1) {
       const img = favImages[i];
       ctx.save();
@@ -23702,6 +24297,193 @@ async function buildProfileCardCanvas() {
   ctx.font = "650 25px system-ui, sans-serif";
   ctx.fillText("animstar.animstar.workers.dev", 400, 952);
   return canvas;
+}
+/* 213: card animado p/ stories (720x1280, ~4s): capas dos
+   favoritos balançando, estrelas piscando, nome/nível
+   entrando. Grava do canvas (captureStream + MediaRecorder)
+   em mp4 quando o aparelho sabe, senão webm; sem suporte,
+   volta honesto p/ imagem parada que já está na tela. */
+function animatedCardMime() {
+  if (typeof MediaRecorder === "undefined") return null;
+  const candidates = [
+    "video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4",
+    "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm",
+  ];
+  return candidates.find((mime) => {
+    try { return MediaRecorder.isTypeSupported(mime); }
+    catch { return false; }
+  }) || null;
+}
+async function buildAnimatedProfileCard(onProgress) {
+  const mime = animatedCardMime();
+  const probe = document.createElement("canvas");
+  if (!mime || typeof probe.captureStream !== "function"
+      || prefersReducedMotion()) return null;
+  const data = await collectProfileCardData();
+  const W = 720; const H = 1280; const DURATION = 4000;
+  const canvas = document.createElement("canvas");
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  // Estrelas fixas (mesmas em todo frame), só o brilho muda.
+  let seed = 42;
+  const rand = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  const stars = Array.from({ length: 150 }, () => ({
+    x: rand() * W, y: rand() * H, r: 0.8 + rand() * 2.2,
+    phase: rand() * Math.PI * 2,
+  }));
+  const easeOut = (t) => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);
+  const fit = (text, weight, size, maxWidth) => {
+    let s2 = size;
+    ctx.font = `${weight} ${s2}px system-ui, sans-serif`;
+    while (ctx.measureText(text).width > maxWidth && s2 > 16) {
+      s2 -= 1; ctx.font = `${weight} ${s2}px system-ui, sans-serif`;
+    }
+    return text;
+  };
+  const draw = (elapsed) => {
+    const t = elapsed / DURATION;
+    const bg = ctx.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, "#141d45"); bg.addColorStop(0.55, "#0d1433");
+    bg.addColorStop(1, "#070b1f");
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    const glow = (x, y, r, color) => {
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, color); g.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    };
+    glow(600 + Math.sin(elapsed / 900) * 40, 130, 380, "rgba(139,92,246,0.5)");
+    glow(90, 1120 + Math.cos(elapsed / 1100) * 36, 380, "rgba(34,211,238,0.35)");
+    ctx.fillStyle = "#ffffff";
+    stars.forEach((star) => {
+      ctx.globalAlpha = 0.3 + 0.65
+        * (0.5 + 0.5 * Math.sin(elapsed / 420 + star.phase));
+      ctx.beginPath(); ctx.arc(star.x, star.y, star.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = "rgba(167,139,250,0.65)"; ctx.lineWidth = 3;
+    ctx.strokeRect(16, 16, W - 32, H - 32);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#fbbf24";
+    ctx.font = "900 46px system-ui, sans-serif";
+    ctx.fillText("✦ ANIMSTAR", W / 2, 104);
+    // Avatar com anel pulsante.
+    const ring = 92 + Math.sin(elapsed / 380) * 4;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(W / 2, 282, 88, 0, Math.PI * 2); ctx.clip();
+    if (data.avatarImg) {
+      ctx.drawImage(data.avatarImg, W / 2 - 88, 194, 176, 176);
+    } else {
+      const ag = ctx.createLinearGradient(W / 2 - 88, 194, W / 2 + 88, 370);
+      ag.addColorStop(0, "#8b5cf6"); ag.addColorStop(1, "#0ea5e9");
+      ctx.fillStyle = ag; ctx.fillRect(W / 2 - 88, 194, 176, 176);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "900 96px system-ui, sans-serif";
+      ctx.fillText((data.name.charAt(0) || "✦").toUpperCase(), W / 2, 318);
+    }
+    ctx.restore();
+    ctx.strokeStyle = "#fbbf24"; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(W / 2, 282, ring, 0, Math.PI * 2); ctx.stroke();
+    // Nome/@/nível entram deslizando no começo.
+    const enter = easeOut(t / 0.22);
+    ctx.globalAlpha = enter;
+    const slide = (1 - enter) * 36;
+    ctx.fillStyle = "#f4f6ff";
+    fit(data.name.slice(0, 26), 850, 50, 620);
+    ctx.fillText(data.name.slice(0, 26), W / 2, 452 + slide);
+    ctx.fillStyle = "#67e8f9"; ctx.font = "700 34px system-ui, sans-serif";
+    ctx.fillText(`@${data.username}`, W / 2, 502 + slide);
+    ctx.fillStyle = "#fde68a"; ctx.font = "800 36px system-ui, sans-serif";
+    ctx.fillText(`${data.level.icon} ${data.level.name} · nível ${data.level.number}`,
+      W / 2, 562 + slide);
+    ctx.fillStyle = "#c3cbf0"; ctx.font = "700 30px system-ui, sans-serif";
+    ctx.fillText(`${data.hours.toLocaleString("pt-BR")}h assistidas`
+      + ` · ${data.stats.completed} concluídos`
+      + ` · ${data.stats.totalTitles} na lista`, W / 2, 618 + slide);
+    ctx.globalAlpha = 1;
+    if (data.medals.length) {
+      ctx.font = "46px system-ui, sans-serif";
+      ctx.fillText(data.medals.map((m) => m.icon).join("  "), W / 2, 692);
+    }
+    // Favoritos: capas balançando, uma atrás da outra.
+    ctx.fillStyle = "#f4f6ff"; ctx.font = "850 32px system-ui, sans-serif";
+    ctx.fillText("⭐ Favoritos", W / 2, 782);
+    if (data.favs.length) {
+      const posterW = 118; const posterH = 165;
+      const totalW = data.favs.length * posterW
+        + (data.favs.length - 1) * 14;
+      let x = (W - totalW) / 2;
+      data.favs.forEach((fav, i) => {
+        const bob = Math.sin(elapsed / 460 + i * 0.9) * 9;
+        const rise = (1 - easeOut((t - 0.12 - i * 0.05) / 0.25)) * 70;
+        const y = 812 + bob + rise;
+        ctx.save();
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(x, y, posterW, posterH, 12);
+        else ctx.rect(x, y, posterW, posterH);
+        ctx.clip();
+        const img = data.favImages[i];
+        if (img) ctx.drawImage(img, x, y, posterW, posterH);
+        else {
+          const fg = ctx.createLinearGradient(x, y, x, y + posterH);
+          fg.addColorStop(0, "#312e81"); fg.addColorStop(1, "#0ea5e9");
+          ctx.fillStyle = fg; ctx.fillRect(x, y, posterW, posterH);
+          ctx.fillStyle = "#ffffff"; ctx.font = "40px system-ui, sans-serif";
+          ctx.fillText("✦", x + posterW / 2, y + 96);
+        }
+        ctx.restore();
+        x += posterW + 14;
+      });
+      ctx.fillStyle = "#c3cbf0";
+      fit(data.favs.map((f) => f.title_snapshot).join(" · "), 650, 24, 640);
+      ctx.fillText(data.favs.map((f) => f.title_snapshot).join(" · "),
+        W / 2, 1046);
+    }
+    // Chuva de estrelas no finalzinho.
+    if (t > 0.78) {
+      ctx.fillStyle = "#fde68a";
+      stars.slice(0, 40).forEach((star, i) => {
+        const fall = ((t - 0.78) / 0.22) * (180 + (i % 5) * 60);
+        ctx.globalAlpha = Math.max(0, 1 - (t - 0.78) / 0.22);
+        ctx.font = `${16 + (i % 4) * 7}px system-ui, sans-serif`;
+        ctx.fillText(i % 4 === 0 ? "★" : "✦",
+          star.x, ((star.y + fall) % H));
+      });
+      ctx.globalAlpha = 1;
+    }
+    ctx.fillStyle = "#8f9bd6"; ctx.font = "650 26px system-ui, sans-serif";
+    ctx.fillText("animstar.animstar.workers.dev", W / 2, 1216);
+  };
+  draw(0);
+  const stream = canvas.captureStream(30);
+  const recorder = new MediaRecorder(stream,
+    { mimeType: mime, videoBitsPerSecond: 5_000_000 });
+  const chunks = [];
+  recorder.addEventListener("dataavailable", (event) => {
+    if (event.data?.size) chunks.push(event.data);
+  });
+  const stopped = new Promise((resolve) =>
+    recorder.addEventListener("stop", resolve, { once: true }));
+  recorder.start(200);
+  const started = performance.now();
+  await new Promise((resolve) => {
+    const frame = (now) => {
+      const elapsed = now - started;
+      draw(Math.min(elapsed, DURATION));
+      onProgress?.(Math.min(1, elapsed / DURATION));
+      if (elapsed < DURATION) requestAnimationFrame(frame);
+      else resolve();
+    };
+    requestAnimationFrame(frame);
+  });
+  recorder.stop();
+  await stopped;
+  const blob = new Blob(chunks, { type: mime.split(";")[0] });
+  if (!blob.size) return null;
+  return { blob, ext: mime.includes("mp4") ? "mp4" : "webm" };
 }
 async function openProfileCard() {
   if (!currentUser()) {
@@ -23777,15 +24559,88 @@ async function openProfileCard() {
         if (error?.name !== "AbortError") downloadBtn.click();
       }
     });
+    // 213: card animado (vídeo p/ stories) ao lado do parado.
+    const animatedBtn = document.createElement("button");
+    animatedBtn.type = "button";
+    animatedBtn.className = "btn btn--ghost";
+    animatedBtn.textContent = "🎬 Card animado";
+    let videoUrl = null;
+    animatedBtn.addEventListener("click", async () => {
+      animatedBtn.disabled = true;
+      animatedBtn.textContent = "🎬 Gerando vídeo…";
+      try {
+        const video = await buildAnimatedProfileCard((progress) => {
+          animatedBtn.textContent =
+            `🎬 Gerando vídeo… ${Math.round(progress * 100)}%`;
+        });
+        if (!video) {
+          showToast(prefersReducedMotion()
+            ? "Movimento reduzido ligado: fica o card parado. 🃏"
+            : "Este aparelho não grava o card animado — fica a imagem. 🃏");
+          return;
+        }
+        if (videoUrl) URL.revokeObjectURL(videoUrl);
+        videoUrl = URL.createObjectURL(video.blob);
+        const videoName =
+          `animstar-${myProfile?.username || "perfil"}.${video.ext}`;
+        modal.querySelector(".profile-card-video")?.remove();
+        modal.querySelector(".profile-card-video-actions")?.remove();
+        const player = document.createElement("video");
+        player.className = "profile-card-video";
+        player.src = videoUrl;
+        player.autoplay = true; player.loop = true;
+        player.muted = true; player.playsInline = true;
+        player.controls = true;
+        player.setAttribute("aria-label", "Card animado do seu perfil");
+        const videoActions = document.createElement("div");
+        videoActions.className =
+          "profile-card-actions profile-card-video-actions";
+        const shareVideo = document.createElement("button");
+        shareVideo.type = "button";
+        shareVideo.className = "btn btn--amber";
+        shareVideo.textContent = "📤 Compartilhar vídeo";
+        const downloadVideo = document.createElement("button");
+        downloadVideo.type = "button";
+        downloadVideo.className = "btn btn--cyan";
+        downloadVideo.textContent = "⬇️ Baixar vídeo";
+        downloadVideo.addEventListener("click", () => {
+          const a = document.createElement("a");
+          a.href = videoUrl; a.download = videoName; a.click();
+        });
+        shareVideo.addEventListener("click", async () => {
+          const file = new File([video.blob], videoName,
+            { type: video.blob.type });
+          try {
+            if (navigator.canShare?.({ files: [file] })) {
+              await navigator.share({ files: [file],
+                title: "Meu card ANIMSTAR",
+                text: "✦ Minha constelação no ANIMSTAR" });
+            } else downloadVideo.click();
+          } catch (error) {
+            if (error?.name !== "AbortError") downloadVideo.click();
+          }
+        });
+        videoActions.append(shareVideo, downloadVideo);
+        img.after(player, videoActions);
+        player.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } catch (error) {
+        console.error("ANIMSTAR: falha no card animado", error);
+        showToast("Não consegui gerar o vídeo agora — fica a imagem. 🃏");
+      } finally {
+        animatedBtn.disabled = false;
+        animatedBtn.textContent = "🎬 Card animado";
+      }
+    });
     const dismiss = () => {
       backdrop.remove();
       URL.revokeObjectURL(url);
+      if (videoUrl) URL.revokeObjectURL(videoUrl);
     };
     close.addEventListener("click", dismiss);
     backdrop.addEventListener("click", (event) => {
       if (event.target === backdrop) dismiss();
     });
-    actions.append(shareBtn, downloadBtn);
+    actions.append(shareBtn, downloadBtn, animatedBtn);
     modal.append(close, title, img, actions);
     backdrop.appendChild(modal);
     document.body.appendChild(backdrop);

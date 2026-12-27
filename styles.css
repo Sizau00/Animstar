@@ -3148,3 +3148,45 @@ body.is-logged-in #inicio .media-tabs{margin:.8rem 0 .2rem;width:100%}
   #catalogo-grid .card__meta,#temporada-completa-grid .card__meta,
   .search-group .card__meta{font-size:.66rem}
 }
+
+/* ===== 3.9.3 (itens 210-215) ===== */
+/* 210/211 faixa da roleta: capas passando, sorteado no centro */
+.modal--surprise{position:relative;overflow:hidden}
+.surprise-sound{position:absolute;top:.7rem;right:3.2rem;width:2.2rem;height:2.2rem;
+  border-radius:999px;border:1px solid var(--border);cursor:pointer;
+  background:rgba(124,140,255,.12);color:var(--text);font-size:1rem;line-height:1}
+.surprise-sound:hover{border-color:rgba(251,191,36,.7)}
+.roulette-spin{position:relative;overflow:hidden;border-radius:16px;
+  padding:1.1rem 0 .9rem;background:rgba(7,11,31,.55);
+  border:1px solid rgba(251,191,36,.35)}
+.roulette-spin__marker{position:absolute;top:.25rem;left:50%;
+  transform:translateX(-50%);color:var(--amber);font-size:1.05rem;z-index:2;
+  text-shadow:0 0 12px rgba(251,191,36,.8);pointer-events:none}
+.roulette-spin::before,.roulette-spin::after{content:"";position:absolute;
+  top:0;bottom:0;width:3.2rem;z-index:1;pointer-events:none}
+.roulette-spin::before{left:0;background:linear-gradient(90deg,rgba(7,11,31,.92),transparent)}
+.roulette-spin::after{right:0;background:linear-gradient(-90deg,rgba(7,11,31,.92),transparent)}
+.roulette-spin__track{display:flex;gap:8px;will-change:transform;width:max-content}
+.roulette-spin__item{flex:0 0 96px;width:96px;text-align:center}
+.roulette-spin__item img,.roulette-spin__fallback{display:block;width:96px;height:134px;
+  object-fit:cover;border-radius:12px;background:linear-gradient(160deg,#312e81,#0ea5e9)}
+.roulette-spin__fallback{display:grid;place-items:center;color:#fff;font-size:2rem}
+.roulette-spin__item.is-chosen img,.roulette-spin__item.is-chosen .roulette-spin__fallback{
+  outline:3px solid var(--amber);outline-offset:2px;
+  box-shadow:0 0 24px rgba(251,191,36,.55)}
+.roulette-spin__label{display:block;margin-top:.45rem;font-size:.78rem;font-weight:800;
+  line-height:1.2;max-height:2.4em;overflow:hidden;color:var(--text)}
+/* confete de estrelas (enfeite, nunca rouba clique) */
+.star-confetti{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:3}
+.star-confetti span{position:absolute;top:-8%;color:#fde68a;pointer-events:none;
+  animation:star-confetti-fall 1.9s ease-in forwards}
+@keyframes star-confetti-fall{
+  0%{transform:translateY(0) rotate(0);opacity:0}
+  12%{opacity:1}
+  100%{transform:translateY(560px) rotate(300deg);opacity:0}}
+/* 213 prévia do card animado */
+.profile-card-video{display:block;width:min(100%,17rem);aspect-ratio:9/16;
+  margin:1rem auto 0;border-radius:16px;background:#070b1f;object-fit:cover}
+@media (prefers-reduced-motion: reduce){
+  .star-confetti{display:none}
+}
