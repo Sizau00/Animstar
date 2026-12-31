@@ -61,7 +61,7 @@ const MAL_CONFIG = {
 /* Versão do site: fonte única p/ o rodapé discreto.
    Ao subir versão nova, trocar aqui + ?v= no index.html +
    CACHE_NAME no sw.js (tudo com o nome que o Sizau der). */
-const ANIMSTAR_VERSION = "3.9.3";
+const ANIMSTAR_VERSION = "3.9.4";
 function renderFooterVersion() {
   const el = document.getElementById("footer-version");
   if (el) el.textContent = `ANIMSTAR ${ANIMSTAR_VERSION}`;
@@ -835,7 +835,7 @@ function seasonParams(season) {
 }
 
 /* ============================================================
-   3.9.3 item 215 — busca organizada por relevância.
+   3.9.4 item 215 — busca organizada por relevância.
    A fonte (Kitsu/TMDB) devolve também título que só encosta
    no nome; aqui só fica o realmente parecido com o nome
    buscado, exato primeiro. Normaliza acento/pontuação/caixa,
@@ -1067,7 +1067,7 @@ async function fetchRankedCatalogSearch(mediaType, query,
   return ranked.slice(0, limit);
 }
 
-/* 3.9.3 item 214 — lançados recentemente primeiro: já
+/* 3.9.4 item 214 — lançados recentemente primeiro: já
    lançados por data (novo -> velho), depois sem data, e os
    futuros por estreia mais próxima. */
 // RECENT_PURE_START
@@ -2382,7 +2382,7 @@ function isMissingTableError(error) {
   const message = String(error?.message || "");
   return error?.code === "PGRST205" || error?.code === "42P01" ||
     error?.code === "PGRST202" ||
-    (error?.status === 404 && /comments|comment_likes|watch_activity|friendships|profile_favorites|set_profile_favorite|move_profile_favorite|watch_time_ranking|follows|crossover_scores|crossover_daily_results|hall_of_fame|my_ranking_position|profile_social_counts|record_crossover_result|my_crossover_record|notifications|user_blocks|comment_reports|delete_my_account|search_people|notify_crossover_challenge|user_list_item_tags|set_list_item_tags|relation|table|schema cache/i.test(message));
+    (error?.status === 404 && /comments|comment_likes|watch_activity|friendships|profile_favorites|set_profile_favorite|move_profile_favorite|watch_time_ranking|follows|crossover_scores|crossover_daily_results|hall_of_fame|my_ranking_position|profile_social_counts|record_crossover_result|my_crossover_record|notifications|user_blocks|comment_reports|title_data_reports|delete_my_account|search_people|notify_crossover_challenge|user_list_item_tags|set_list_item_tags|relation|table|schema cache/i.test(message));
 }
 
 /* Garante duração (e, p/ série, episódios por temporada) dos
@@ -2598,7 +2598,7 @@ function posterCandidatesFromAttrs(attrs, { largeFirst = false } = {}) {
   const urls = largeFirst
     ? [poster.large, poster.original, poster.medium, poster.small,
        poster.tiny, cover.large, cover.small, cover.original]
-    : [poster.medium, poster.small, poster.large, poster.tiny, poster.original,
+    : [poster.small, poster.medium, poster.tiny, poster.large, poster.original,
        cover.large, cover.small, cover.tiny, cover.original];
   return [...new Set(urls.filter(Boolean))];
 }
@@ -2881,7 +2881,7 @@ let listGenreFilter = "all";
 let listTagFilter = "all"; // 3.3 item 148: etiqueta escolhida ("all" = todas)
 let listSearchQuery = "";
 let listCompactMode = (() => { try { return localStorage.getItem("animstar.listCompact.v1") === "1"; } catch { return false; } })();
-const LIST_BATCH_SIZE = 48;
+const LIST_BATCH_SIZE = 24; // 220: lote menor = primeira pintura mais leve
 let listShownCount = LIST_BATCH_SIZE;
 let listMoreObserver = null;
 let listEnrichSignature = "";
@@ -3123,6 +3123,63 @@ function createAvatar(sizeClass = "") {
   return createAvatarFor(myProfile, profileDisplayName(), sizeClass);
 }
 
+
+/* 221/223 — faixa da home: visitante (proposta + conta
+   grátis + 3 destaques) x logado (estreia hoje, jogo do
+   dia, roleta, sequência). Sem texto de explicação longo. */
+let homeTodayTitles = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem("animstar.homeToday.v1") || "null");
+    return saved?.date === localDateKey(new Date()) ? saved.titles : null;
+  } catch { return null; }
+})();
+function renderHomeStrip() {
+  const box = document.getElementById("home-strip");
+  if (!box) return;
+  box.replaceChildren();
+  const user = currentUser();
+  const chip = (label, onClick, cls = "") => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = `home-strip__chip ${cls}`.trim();
+    b.textContent = label; b.addEventListener("click", onClick);
+    return b;
+  };
+  if (!user) {
+    const title = document.createElement("p");
+    title.className = "home-strip__title";
+    title.textContent = "Organize seus animes, séries e filmes";
+    const row = document.createElement("div");
+    row.className = "home-strip__row";
+    row.append(
+      chip("✦ Criar conta grátis", () => openAuthModal("signup"), "is-cta"),
+      chip("📋 Minha lista", () => openAuthModal("signup",
+        "Crie sua conta grátis para montar sua lista.")),
+      chip("⬇ Importar em 1 min", () => openAuthModal("signup",
+        "Crie sua conta grátis e importe sua lista do MyAnimeList ou Letterboxd.")),
+      chip("🎮 Jogo do dia", () => navigateTo({ name: "games" })),
+    );
+    box.append(title, row);
+  } else {
+    const row = document.createElement("div");
+    row.className = "home-strip__row";
+    if (homeTodayTitles?.length) {
+      row.appendChild(chip(
+        `⭐ Estreia hoje: ${homeTodayTitles[0]}${homeTodayTitles.length > 1 ? ` +${homeTodayTitles.length - 1}` : ""}`,
+        () => navigateTo({ name: "calendar" }), "is-cta"));
+    }
+    let streak = 0;
+    try { streak = streakFromDays(gamesStreakDays(), cwTodayKey()).streak; } catch { /* ok */ }
+    row.append(
+      chip("🎮 Jogo do dia", () => navigateTo({ name: "games" })),
+      chip("🎲 Roleta do Quero ver", () => openRoulette()),
+      chip(streak > 0 ? `🔥 ${streak} ${streak === 1 ? "dia" : "dias"} seguidos` : "🔥 Comece sua sequência",
+        () => navigateTo({ name: "games" })),
+    );
+    box.appendChild(row);
+  }
+  box.hidden = false;
+}
+
 function updateAuthUI() {
   const user = currentUser();
   document.body.classList.toggle("is-logged-in", Boolean(user));
@@ -3188,6 +3245,7 @@ function updateAuthUI() {
   if (!user) updateNotificationBadges(0);
   const drawerLabel = document.getElementById("drawer-auth-label");
   if (drawerLabel) drawerLabel.textContent = user ? "Sair" : "Entrar";
+  renderHomeStrip();
 }
 
 /* ---------- Perfil (public.profiles) ---------- */
@@ -4168,6 +4226,7 @@ async function signOut() {
     /* mesmo se a rede falhar, a sessão local é apagada */
   }
   saveSession(null);
+  clearMyItemsCache();
   myProfile = null;
   myItems = new Map();
   myItemsLoaded = false;
@@ -4301,6 +4360,7 @@ async function restoreSessionInner() {
   updateAuthUI();
   startPresence(); // identidade já conhecida: logado ou visitante
   if (fromHash) showToast("✦ E-mail confirmado! Você já está dentro do ANIMSTAR.");
+  if (hydrateMyItemsCache()) { refreshCardButtons(); renderHomeStrip(); }
   await loadMyProfile().catch(() => {});
   await loadMyItems().catch(() => {});
   schedulePremiereCheck();
@@ -4326,6 +4386,38 @@ async function restoreSessionInner() {
 }
 
 /* ---------- Lista pessoal: carregar e desenhar ---------- */
+/* 220: cache da lista no aparelho — abre rápido com a cópia
+   local e atualiza por trás quando a rede responde. Só dados
+   da própria conta neste aparelho; sair limpa o cache. */
+const MY_ITEMS_CACHE_KEY = "animstar.myItemsCache.v1";
+let myItemsCacheTimer = null;
+function persistMyItemsCache() {
+  if (!currentUser()) return;
+  clearTimeout(myItemsCacheTimer);
+  myItemsCacheTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(MY_ITEMS_CACHE_KEY, JSON.stringify({
+        userId: currentUser().id, at: Date.now(),
+        rows: [...myItems.values()],
+      }));
+    } catch { /* lista grande demais p/ cache: segue sem */ }
+  }, 800);
+}
+function hydrateMyItemsCache() {
+  if (!currentUser() || myItemsLoaded) return false;
+  try {
+    const cached = JSON.parse(localStorage.getItem(MY_ITEMS_CACHE_KEY) || "null");
+    if (!cached || cached.userId !== currentUser().id
+        || !Array.isArray(cached.rows) || !cached.rows.length) return false;
+    myItems = new Map(cached.rows.map((row) =>
+      [itemKey(row.media_type, row.source, row.external_id), row]));
+    myItemsLoaded = true; // provisório: loadMyItems confirma por trás
+    return true;
+  } catch { return false; }
+}
+function clearMyItemsCache() {
+  try { localStorage.removeItem(MY_ITEMS_CACHE_KEY); } catch { /* ok */ }
+}
 async function loadMyItems() {
   if (!currentUser()) return;
   try {
@@ -4336,6 +4428,7 @@ async function loadMyItems() {
       (rows || []).map((row) => [itemKey(row.media_type, row.source, row.external_id), row])
     );
     myItemsLoaded = true;
+    persistMyItemsCache();
     // select=* traz a coluna nova quando o SQL v2 já rodou.
     if ((rows || []).some((row) => "episode_duration_minutes" in row)) {
       durationColumnAvailable = true;
@@ -4386,7 +4479,7 @@ function refreshCardButtons() {
 function updateCardButton({ button, snapshot, mediaType }) {
   const saved = myItems.get(itemKey(mediaType.id, mediaType.source, snapshot.externalId));
   if (saved) {
-    button.textContent = `✓ Na minha lista · ${STATUS_LABELS[saved.status] || saved.status}`;
+    button.textContent = `✓ ${STATUS_LABELS[saved.status] || saved.status}`;
     button.classList.add("is-added");
     button.setAttribute("aria-label", `${snapshot.title} já está na sua lista. Abrir minha lista.`);
   } else {
@@ -8103,6 +8196,38 @@ function renderDetailListArea() {
   heading.textContent = "✦ Na minha lista";
   area.appendChild(heading);
   if (currentUser()) area.appendChild(buildRecommendBox(snapshot, mediaType));
+  { // 222: reportar erro de dado em 1 toque (+ motivo opcional)
+    const reportBtn = document.createElement("button");
+    reportBtn.type = "button";
+    reportBtn.className = "btn btn--ghost btn--small detail__report-data";
+    reportBtn.textContent = "⚑ Reportar erro";
+    reportBtn.addEventListener("click", async () => {
+      if (!currentUser()) {
+        openAuthModal("login", "Entre na sua conta para reportar um erro.");
+        return;
+      }
+      const reason = window.prompt(
+        "O que está errado neste título? (data, episódios, temporada, duplicado…)", "");
+      if (reason === null) return;
+      reportBtn.disabled = true;
+      try {
+        await restFetch("/rest/v1/title_data_reports", {
+          method: "POST",
+          body: { reporter_id: currentUser().id, media_type: mediaType.id,
+            source: mediaType.source, external_id: String(snapshot.externalId),
+            title: snapshot.title, reason: reason.trim().slice(0, 300) || null },
+        });
+        showToast("⚑ Erro reportado. Obrigado!");
+      } catch (error) {
+        showToast(/duplicate|23505/i.test(`${error.message} ${error.code}`)
+          ? "Você já reportou este título. ✦"
+          : isMissingTableError(error)
+            ? "Quase lá: falta rodar o SQL do item 222 no Supabase."
+            : "Não consegui enviar agora. Tente de novo.");
+      } finally { reportBtn.disabled = false; }
+    });
+    area.appendChild(reportBtn);
+  }
 
   const saved = myItems.get(itemKey(mediaType.id, mediaType.source, snapshot.externalId));
   if (!currentUser()) {
@@ -9753,6 +9878,7 @@ function entrySnapshot(entry, mediaType) {
       titleVariants: tmdbVariants,
       poster,
       posterCandidates: [
+        tmdbPosterUrl(entry.poster_path, "w185"), // 220: capa leve no card
         poster,
         tmdbPosterUrl(entry.poster_path, "w500"),
         tmdbPosterUrl(entry.backdrop_path, "w780"),
@@ -10064,7 +10190,7 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
 }
 
 /* ============================================================
-   3.9.3 itens 210-212 — som gerado no aparelho (WebAudio,
+   3.9.4 itens 210-212 — som gerado no aparelho (WebAudio,
    nenhum áudio de fora): clique de roleta desacelerando e
    sininho de conquista. Botão 🔊/🔇 no modal do sorteio
    guarda a preferência; movimento reduzido = sem giro nem
@@ -10528,18 +10654,68 @@ async function drawSurprise() {
 /* Roleta do "Quero ver" (item 88): gira entre os títulos que
    a pessoa guardou para depois e cai em um. */
 let rouletteTimer = null;
-function openRoulette() {
-  const want = [...myItems.values()].filter((item) => item.status === "want");
+/* 217: completa datas de lançamento que faltam no cache
+   (Kitsu em lote de 20; TMDB em paralelo pequeno), p/ a
+   roleta não sortear estreia futura sem data conhecida. */
+async function ensureReleaseDates217(items) {
+  const cache = loadReleaseDateCache();
+  const missing = items.filter((i) =>
+    !cache[`${i.source}:${i.external_id}`]?.date).slice(0, 120);
+  if (!missing.length) return;
+  const animeIds = missing.filter((i) => i.media_type === "anime")
+    .map((i) => String(i.external_id));
+  for (let i = 0; i < animeIds.length; i += 20) {
+    try {
+      const ids = animeIds.slice(i, i + 20);
+      const r = await fetch(`${KITSU_API}?filter[id]=${ids.join(",")}&page[limit]=20&fields[anime]=startDate`,
+        { headers: { Accept: "application/vnd.api+json" } });
+      if (!r.ok) continue;
+      const j = await r.json();
+      (j.data || []).forEach((row) => {
+        cache[`kitsu:${row.id}`] = { at: Date.now(), date: row.attributes?.startDate || null };
+      });
+    } catch { /* sem rede: vale o cache que houver */ }
+  }
+  const tmdb = missing.filter((i) => i.media_type !== "anime");
+  let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(6, tmdb.length) }, async () => {
+    while (cursor < tmdb.length) {
+      const item = tmdb[cursor++];
+      try {
+        const data = await tmdbFetch(`${item.media_type === "movie" ? "movie" : "tv"}/${encodeURIComponent(item.external_id)}`);
+        cache[`${item.source}:${item.external_id}`] =
+          { at: Date.now(), date: data.release_date || data.first_air_date || null };
+      } catch { /* idem */ }
+    }
+  }));
+  saveReleaseDateCache(cache);
+}
+async function openRoulette() {
   openModal("surprise");
+  await ensureReleaseDates217([...myItems.values()].filter((i) => i.status === "want"));
+  // 217: só já lançados (anime/filme/série). Data futura conhecida
+  // fica fora; sem data conhecida entra (não inventar exclusão) —
+  // a data vem do cache de lançamento já existente no aparelho.
+  const today217 = localDateKey(new Date());
+  const dateCache217 = loadReleaseDateCache();
+  const wantAll = [...myItems.values()].filter((item) => item.status === "want");
+  const want = wantAll.filter((item) => {
+    const known = dateCache217[`${item.source}:${item.external_id}`]?.date;
+    return !known || known <= today217;
+  });
+  const futureCount217 = wantAll.length - want.length;
   const title = document.getElementById("surprise-title");
   const content = document.getElementById("surprise-content");
   document.querySelector("#surprise-modal .modal__eyebrow").textContent = "🎲 Roleta do Quero ver";
   if (!want.length) {
-    title.textContent = "Sua roleta está vazia";
+    title.textContent = futureCount217
+      ? "Só tem estreia futura aqui" : "Sua roleta está vazia";
     content.replaceChildren();
     const note = document.createElement("p");
     note.className = "comments__note";
-    note.textContent = "Guarde títulos em “Quero ver” e a roleta sorteia um deles para você assistir.";
+    note.textContent = futureCount217
+      ? "Os títulos do seu Quero ver ainda não lançaram — a roleta só sorteia o que já saiu."
+      : "Guarde títulos em “Quero ver” e a roleta sorteia um deles para você assistir.";
     content.appendChild(note);
     return;
   }
@@ -11022,7 +11198,8 @@ function updateDrawerActive() {
 function openDrawer() {
   updateDrawerActive();
   openModal("drawer");
-  setTimeout(() => document.getElementById("drawer-search-input").focus({ preventScroll: true }), 60);
+  // 216: abrir o menu NÃO foca a busca (teclado só ao tocar nela).
+  if (document.activeElement?.blur) document.activeElement.blur();
 }
 function closeDrawer() {
   closeModal("drawer");
@@ -21809,7 +21986,44 @@ async function renderAdminReports() {
   try {
     rows = await restFetch(
       "/rest/v1/comment_reports?select=*&status=eq.pending&order=created_at.desc&limit=50");
-  } catch { return; }
+  } catch { rows = []; }
+  // 222: erros de dado reportados (degrada sem o SQL novo)
+  try {
+    const dataRows = await restFetch(
+      "/rest/v1/title_data_reports?select=*&status=eq.pending&order=created_at.desc&limit=50");
+    if (Array.isArray(dataRows) && dataRows.length) {
+      const wrapD = document.createElement("div");
+      wrapD.className = "profile-box";
+      const tD = document.createElement("h3");
+      tD.className = "profile-box__title";
+      tD.textContent = `⚑ Erros de dado (${dataRows.length})`;
+      wrapD.appendChild(tD);
+      dataRows.forEach((report) => {
+        const item = document.createElement("div");
+        item.className = "report-item";
+        const text = document.createElement("p");
+        text.className = "profile-box__note";
+        text.textContent = `${report.title || report.external_id} (${report.media_type})`
+          + `${report.reason ? `: “${report.reason}”` : ""}`
+          + ` · ${formatCommentDate(report.created_at)}`;
+        const done = document.createElement("button");
+        done.type = "button";
+        done.className = "btn btn--ghost btn--small";
+        done.textContent = "Resolvido";
+        done.addEventListener("click", async () => {
+          try {
+            await restFetch(`/rest/v1/title_data_reports?id=eq.${report.id}`, {
+              method: "PATCH", body: { status: "resolved" },
+              prefer: "return=representation" });
+            renderAdminReports();
+          } catch { showToast("Não consegui resolver agora."); }
+        });
+        item.append(text, done);
+        wrapD.appendChild(item);
+      });
+      box.appendChild(wrapD);
+    }
+  } catch { /* sem SQL 222 ainda */ }
   if (!Array.isArray(rows) || !rows.length) return;
   const wrap = document.createElement("div");
   wrap.className = "profile-box";
@@ -22612,8 +22826,14 @@ async function calendarInfoFor(item) {
           label: `Episódio novo (T${next.season_number} E${next.episode_number})` };
       }
       if (next?.air_date && next.air_date > today) {
-        return { kind: "later", date: next.air_date,
-          label: `Próximo episódio (T${next.season_number} E${next.episode_number})` };
+        // 218: episódio semanal comum não repete nas futuras;
+        // só estreia de temporada (E1) é data única.
+        if (next.episode_number === 1) {
+          return { kind: "later", date: next.air_date,
+            label: `Estreia da temporada ${next.season_number}` };
+        }
+        return { kind: "airing", date: null,
+          label: `Em exibição — próximo episódio ${formatDate(next.air_date)}` };
       }
       if (data.first_air_date === today) {
         return { kind: "weekly", weekday: weekdayIndexOfDateKey(today),
@@ -22726,7 +22946,18 @@ async function checkPremieresToday() {
     results.push(...await Promise.all(wanted.slice(i, i + 6)
       .map(async (item) => ({ item, info: await calendarInfoFor(item) }))));
   }
-  notifyEpisodeNewToday(results.filter((r) => r.info));
+  const rows223 = results.filter((r) => r.info);
+  notifyEpisodeNewToday(rows223);
+  const todayW = weekdayIndexOfDateKey(today);
+  homeTodayTitles = rows223.filter(({ item, info }) =>
+    info.kind === "weekly" && (info.date === today
+      || (!info.date && info.weekday === todayW))
+    && ((item.status === "want" && info.premiere)
+      || item.status === "watching"))
+    .map(({ item }) => item.title_snapshot);
+  try { localStorage.setItem("animstar.homeToday.v1",
+    JSON.stringify({ date: today, titles: homeTodayTitles })); } catch { /* ok */ }
+  renderHomeStrip();
 }
 
 async function showCalendarView({ scroll = true } = {}) {
@@ -22748,9 +22979,12 @@ async function showCalendarView({ scroll = true } = {}) {
   const wanted = [...myItems.values()]
     .filter((item) => ["watching", "want", "dropped"].includes(item.status))
     .slice(0, 80);
-  const results = await Promise.all(wanted.map(async (item) => ({
-    item, info: await calendarInfoFor(item),
-  })));
+  const results = [];
+  for (let i = 0; i < wanted.length; i += 12) {
+    results.push(...await Promise.all(wanted.slice(i, i + 12)
+      .map(async (item) => ({ item, info: await calendarInfoFor(item) }))));
+    if (currentView !== "calendar") return;
+  }
   if (currentView !== "calendar") return;
   notifyEpisodeNewToday(results.filter((r) => r.info));
   box.replaceChildren();
@@ -22759,7 +22993,15 @@ async function showCalendarView({ scroll = true } = {}) {
   const todayWeekday = weekdayIndexOfDateKey(today);
   const monday = addDaysToDateKey(today, -todayWeekday);
   const weekly = results.filter((r) => r.info?.kind === "weekly");
+  const weeklyKeys218 = new Set(weekly.map((r) =>
+    itemKey(r.item.media_type, r.item.source, r.item.external_id)));
+  const seenLater218 = new Set();
   const later = results.filter((r) => r.info?.kind === "later")
+    .filter((r) => { // 218: sem repetir título nem quem já está na semana
+      const k = itemKey(r.item.media_type, r.item.source, r.item.external_id);
+      if (weeklyKeys218.has(k) || seenLater218.has(k)) return false;
+      seenLater218.add(k); return true;
+    })
     .sort((a, b) => String(a.info.date || "9999")
       .localeCompare(String(b.info.date || "9999")));
   const airing = results.filter((r) => r.info?.kind === "airing");
@@ -22819,21 +23061,28 @@ async function showCalendarView({ scroll = true } = {}) {
     const rows = weekly.filter((r) => r.info.weekday === day)
       .sort((a, b) => String(a.info.time || "99")
         .localeCompare(String(b.info.time || "99")));
-    if (!rows.length) continue;
     const dateKey = addDaysToDateKey(monday, day);
     const heading = groupTitle(
       `${day === todayWeekday ? "⭐ Hoje · " : ""}`
       + `${MAL_WEEKDAYS_PT[day]} (${formatDate(dateKey)})`);
     if (day === todayWeekday) heading.classList.add("calendar-today");
-    box.append(heading, renderRows(rows,
-      (info) => info.time || WEEKDAY_PT_SHORT[day]));
+    box.appendChild(heading);
+    if (rows.length) {
+      box.appendChild(renderRows(rows,
+        (info) => info.time || WEEKDAY_PT_SHORT[day]));
+    } else { // 218: semana inteira visível, seg a dom
+      const empty = document.createElement("p");
+      empty.className = "calendar-empty";
+      empty.textContent = "—";
+      box.appendChild(empty);
+    }
   }
   if (airing.length) {
     box.append(groupTitle("Em exibição agora"),
       renderRows(airing, () => "no ar"));
   }
   if (later.length) {
-    box.append(groupTitle("🔭 Voltam depois"),
+    box.append(groupTitle("🔭 Estreias que vêm aí"),
       renderRows(later, (info) => info.date ? formatDate(info.date) : "sem data"));
   }
   const sourceNote = document.createElement("p");
@@ -24916,6 +25165,7 @@ function init() {
   setTimeout(() => startPresence(), 4000);
 
   // Restaura a sessão salva (se houver) e carrega a lista do usuário.
+  setTimeout(() => document.getElementById("splash")?.classList.add("is-done"), 650);
   restoreSession().catch((error) =>
     console.error("ANIMSTAR: falha ao restaurar sessão", error)
   );

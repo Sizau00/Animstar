@@ -1,4 +1,4 @@
-/* Service worker do ANIMSTAR 3.9.3 (itens 210-215).
+/* Service worker do ANIMSTAR 3.9.4 (itens 210-215).
  *
  * Guarda SÓ a casca do site (página, CSS, JS, ícones e imagens
  * do fundo) para o app abrir rápido e funcionar como aplicativo.
@@ -12,12 +12,12 @@
  * uma versão nova do site, troque o número em CACHE_NAME. */
 "use strict";
 
-const CACHE_NAME = "animstar-3.9.3";
+const CACHE_NAME = "animstar-3.9.4";
 const SHELL = [
   "./",
   "index.html",
-  "styles.css?v=3.9.3",
-  "app.js?v=3.9.3",
+  "styles.css?v=3.9.4",
+  "app.js?v=3.9.4",
   "manifest.webmanifest",
   "icons/icon-192.png",
   "icons/icon-512.png",

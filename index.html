@@ -13,9 +13,13 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ANIMSTAR">
-  <link rel="stylesheet" href="styles.css?v=3.9.3">
+  <link rel="stylesheet" href="styles.css?v=3.9.4">
 </head>
 <body data-media-type="anime">
+  <div class="splash" id="splash" aria-hidden="true">
+    <img src="icons/icon-192.png" alt="" width="96" height="96">
+    <p class="splash__name">ANIM<em>STAR</em></p>
+  </div>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
@@ -163,6 +167,8 @@
         <button type="button" class="media-tab" data-media-type="movie" aria-pressed="false">Filmes</button>
       </div>
 
+      <!-- 221/223: visitante entende em 5s; logado vê o dia. -->
+      <div class="home-strip" id="home-strip" hidden></div>
       <!-- v29 item 127: buscas recentes guardadas só neste
            aparelho (localStorage), num toque para repetir. -->
       <div class="search-history" id="search-history" hidden>
@@ -891,7 +897,7 @@
     </p>
     <!-- Versão atual (pedido do Sizau): texto preenchido pelo
          app.js a partir de ANIMSTAR_VERSION, p/ nunca dessincronizar. -->
-    <p class="footer__version" id="footer-version">ANIMSTAR 3.9.3</p>
+    <p class="footer__version" id="footer-version">ANIMSTAR 3.9.4</p>
   </footer>
 
   <!-- Modal de entrar / criar conta -->
@@ -1042,6 +1048,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="app.js?v=3.9.3"></script>
+  <script src="app.js?v=3.9.4"></script>
 </body>
 </html>

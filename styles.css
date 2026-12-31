@@ -3190,3 +3190,49 @@ body.is-logged-in #inicio .media-tabs{margin:.8rem 0 .2rem;width:100%}
 @media (prefers-reduced-motion: reduce){
   .star-confetti{display:none}
 }
+
+/* ===== 3.9.4 itens 216-224 ===== */
+/* 219: selinho pequeno de status (sem balão gigante) */
+.card__add.is-added {
+  align-self: flex-start; width: auto; max-width: 100%;
+  padding: 0.28rem 0.7rem; font-size: 0.82rem; line-height: 1.25;
+  border-radius: 999px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 220: cards fora da tela não custam pintura */
+.card { content-visibility: auto; contain-intrinsic-size: auto 340px; }
+/* 221/223: faixa da home */
+.home-strip { margin: 0.9rem auto 0; max-width: 880px; text-align: center; }
+.home-strip__title {
+  font-size: clamp(1.15rem, 4.5vw, 1.6rem); font-weight: 800;
+  margin: 0 0 0.6rem; color: #fff;
+}
+.home-strip__row {
+  display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: center;
+}
+.home-strip__chip {
+  border: 1px solid rgba(124,140,255,.45); cursor: pointer;
+  background: rgba(35,46,99,.72); color: #e9e4ff;
+  border-radius: 999px; padding: 0.55rem 1rem; font: inherit;
+  font-weight: 700; font-size: 0.95rem;
+}
+.home-strip__chip:hover { border-color: rgba(103,232,249,.8); }
+.home-strip__chip.is-cta {
+  background: linear-gradient(92deg, #f59e0b, #fbbf24); color: #231303;
+  border-color: transparent;
+}
+/* 218: dia sem episódio na semana */
+.calendar-empty { margin: 0.1rem 0 0.7rem; color: var(--muted, #9aa7d8); }
+/* 224: tela de abertura */
+.splash {
+  position: fixed; inset: 0; z-index: 999; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 0.8rem; background: #070b1f;
+  transition: opacity .45s ease;
+}
+.splash img { border-radius: 24px; box-shadow: 0 18px 50px rgba(0,0,0,.55); }
+.splash__name { font-size: 1.7rem; font-weight: 900; letter-spacing: .04em; color: #fff; margin: 0; }
+.splash__name em { color: #fbbf24; font-style: normal; }
+.splash.is-done { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .splash { transition: none; } }
+.detail__report-data { margin: 0.4rem 0 0.2rem; }
