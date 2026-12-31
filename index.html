@@ -16,8 +16,11 @@
   <link rel="stylesheet" href="styles.css?v=3.9.4">
 </head>
 <body data-media-type="anime">
+  <!-- Splash nova (ícone com órbita + ANIMSTAR). A do Android
+       em PWA instalado não dá pra suprimir; fundo/ícone/nome
+       casados com o manifest pra transição parecer uma só. -->
   <div class="splash" id="splash" aria-hidden="true">
-    <img src="icons/icon-192.png" alt="" width="96" height="96">
+    <img src="icons/icon-512.png" alt="" width="128" height="128">
     <p class="splash__name">ANIM<em>STAR</em></p>
   </div>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -251,10 +254,10 @@
       </div>
       <div class="list-filters" id="list-filters" role="group" aria-label="Filtrar por status">
         <button type="button" class="list-filter is-active" data-status-filter="all" aria-pressed="true">Todos <span class="list-filter__count" aria-hidden="true"></span></button>
-        <button type="button" class="list-filter" data-status-filter="watching" aria-pressed="false">Assistindo <span class="list-filter__count" aria-hidden="true"></span></button>
-        <button type="button" class="list-filter" data-status-filter="want" aria-pressed="false">Quero ver <span class="list-filter__count" aria-hidden="true"></span></button>
-        <button type="button" class="list-filter" data-status-filter="completed" aria-pressed="false">Já assisti <span class="list-filter__count" aria-hidden="true"></span></button>
-        <button type="button" class="list-filter" data-status-filter="dropped" aria-pressed="false">Dropado <span class="list-filter__count" aria-hidden="true"></span></button>
+        <button type="button" class="list-filter" data-status-filter="watching" aria-pressed="false">▶ Assistindo <span class="list-filter__count" aria-hidden="true"></span></button>
+        <button type="button" class="list-filter" data-status-filter="want" aria-pressed="false">🔖 Quero ver <span class="list-filter__count" aria-hidden="true"></span></button>
+        <button type="button" class="list-filter" data-status-filter="completed" aria-pressed="false">✓ Já assisti <span class="list-filter__count" aria-hidden="true"></span></button>
+        <button type="button" class="list-filter" data-status-filter="dropped" aria-pressed="false">💤 Dropado <span class="list-filter__count" aria-hidden="true"></span></button>
       </div>
       <div class="list-filters list-filters--selects">
         <label class="season-nav__field"><span>Nota mínima</span>

@@ -73,6 +73,16 @@ const STATUS_LABELS = {
   completed: "Já assisti",
   dropped: "Dropado",
 };
+// Ícones de status (pedido dele 2026-12-31): play p/ Assistindo,
+// marcador p/ Quero ver, selo ✓ p/ Já assisti, 💤 p/ Dropado.
+const STATUS_ICONS = {
+  watching: "▶",
+  want: "🔖",
+  completed: "✓",
+  dropped: "💤",
+};
+const statusLabelWithIcon = (status) =>
+  `${STATUS_ICONS[status] || "✓"} ${STATUS_LABELS[status] || status}`;
 
 
 /* ============================================================
@@ -627,6 +637,7 @@ function syncMediaTypeUI() {
   // Fundo animado acompanha a aba aberta (v17, item 43; imagens
   // do Sizau na v19). Só as imagens da aba aberta são carregadas.
   document.body.dataset.mediaType = type.id;
+  renderHomeStrip(); // estreia hoje acompanha a aba aberta
   document
     .querySelectorAll(`.sky-scene--${type.id} img[data-src]`)
     .forEach((img) => {
@@ -3127,10 +3138,12 @@ function createAvatar(sizeClass = "") {
 /* 221/223 — faixa da home: visitante (proposta + conta
    grátis + 3 destaques) x logado (estreia hoje, jogo do
    dia, roleta, sequência). Sem texto de explicação longo. */
+// Estreia hoje POR ABA: { anime: [], series: [], movie: [] }
 let homeTodayTitles = (() => {
   try {
-    const saved = JSON.parse(localStorage.getItem("animstar.homeToday.v1") || "null");
-    return saved?.date === localDateKey(new Date()) ? saved.titles : null;
+    const saved = JSON.parse(localStorage.getItem("animstar.homeToday.v2") || "null");
+    return saved?.date === localDateKey(new Date()) && saved.titles
+      ? saved.titles : null;
   } catch { return null; }
 })();
 function renderHomeStrip() {
@@ -3162,9 +3175,11 @@ function renderHomeStrip() {
   } else {
     const row = document.createElement("div");
     row.className = "home-strip__row";
-    if (homeTodayTitles?.length) {
+    // Só a estreia da aba aberta; nada na aba = faixa some.
+    const todayHere = homeTodayTitles?.[activeMediaType] || [];
+    if (todayHere.length) {
       row.appendChild(chip(
-        `⭐ Estreia hoje: ${homeTodayTitles[0]}${homeTodayTitles.length > 1 ? ` +${homeTodayTitles.length - 1}` : ""}`,
+        `⭐ Estreia hoje: ${todayHere[0]}${todayHere.length > 1 ? ` +${todayHere.length - 1}` : ""}`,
         () => navigateTo({ name: "calendar" }), "is-cta"));
     }
     let streak = 0;
@@ -3172,9 +3187,14 @@ function renderHomeStrip() {
     row.append(
       chip("🎮 Jogo do dia", () => navigateTo({ name: "games" })),
       chip("🎲 Roleta do Quero ver", () => openRoulette()),
-      chip(streak > 0 ? `🔥 ${streak} ${streak === 1 ? "dia" : "dias"} seguidos` : "🔥 Comece sua sequência",
-        () => navigateTo({ name: "games" })),
     );
+    // Sem sequência = sem chip ("Comece sua sequência" fora);
+    // no celular o foguinho nem aparece (CSS esconde a classe).
+    if (streak > 0) {
+      row.appendChild(chip(
+        `🔥 ${streak} ${streak === 1 ? "dia" : "dias"} seguidos`,
+        () => navigateTo({ name: "games" }), "home-strip__chip--streak"));
+    }
     box.appendChild(row);
   }
   box.hidden = false;
@@ -4479,7 +4499,7 @@ function refreshCardButtons() {
 function updateCardButton({ button, snapshot, mediaType }) {
   const saved = myItems.get(itemKey(mediaType.id, mediaType.source, snapshot.externalId));
   if (saved) {
-    button.textContent = `✓ ${STATUS_LABELS[saved.status] || saved.status}`;
+    button.textContent = statusLabelWithIcon(saved.status);
     button.classList.add("is-added");
     button.setAttribute("aria-label", `${snapshot.title} já está na sua lista. Abrir minha lista.`);
   } else {
@@ -6536,7 +6556,7 @@ function createListControls(item) {
   mediaType.statuses.forEach((value) => {
     const option = document.createElement("option");
     option.value = value;
-    option.textContent = STATUS_LABELS[value];
+    option.textContent = statusLabelWithIcon(value);
     option.selected = value === item.status;
     statusSelect.appendChild(option);
   });
@@ -7036,7 +7056,7 @@ function createListCard(item) {
   badgeRow.className = "card__meta";
   const badge = document.createElement("span");
   badge.className = "status-badge";
-  badge.textContent = STATUS_LABELS[item.status] || item.status;
+  badge.textContent = statusLabelWithIcon(item.status);
   badgeRow.appendChild(badge);
   const typeBadge = document.createElement("span");
   typeBadge.className = "card__type-badge";
@@ -8270,7 +8290,7 @@ function renderDetailListArea() {
         choices.push(["completed-now", "✓ Assisti agora"]);
         choices.push(["completed-past", "✓ Já assisti faz tempo"]);
       } else {
-        choices.push([status, STATUS_LABELS[status]]);
+        choices.push([status, statusLabelWithIcon(status)]);
       }
     });
     choices.forEach(([choice, label]) => {
@@ -8345,7 +8365,7 @@ function renderDetailListArea() {
   const progress = progressText(saved);
   const watchMinutes = itemWatchMinutes(saved);
   summary.textContent =
-    `${STATUS_LABELS[saved.status] || saved.status}` +
+    `${statusLabelWithIcon(saved.status)}` +
     (progress ? ` · ${progress}` : "") +
     (watchMinutes ? ` · ⏱ ${formatWatchTime(watchMinutes)} assistidos (estimativa)` : "") +
     (saved.rating !== null && saved.rating !== undefined
@@ -10241,7 +10261,9 @@ function playTone(freq, { at = 0, dur = 0.12, type = "sine", gain = 0.08 } = {})
   osc.connect(amp).connect(ctx.destination);
   osc.start(start); osc.stop(start + dur + 0.05);
 }
-/* Clique curto de roleta (o "tec" da lingueta). */
+/* Clique curto de roleta (o "tec" da lingueta).
+   Volume subido 2026-12-31 (ele achou baixo): ganho 0.045 ->
+   0.11, ainda longe de distorcer; mute continua valendo. */
 function playRouletteClick() {
   const ctx = ensureAudio();
   if (!ctx) return;
@@ -10251,7 +10273,7 @@ function playRouletteClick() {
   osc.type = "square";
   osc.frequency.setValueAtTime(2100, start);
   osc.frequency.exponentialRampToValueAtTime(900, start + 0.03);
-  amp.gain.setValueAtTime(0.045, start);
+  amp.gain.setValueAtTime(0.11, start);
   amp.gain.exponentialRampToValueAtTime(0.0001, start + 0.04);
   osc.connect(amp).connect(ctx.destination);
   osc.start(start); osc.stop(start + 0.06);
@@ -10266,7 +10288,7 @@ function playAchievementChime() {
 function playRouletteLand() {
   if (!soundEnabled()) return;
   [1046.5, 1318.5, 1568].forEach((freq, i) =>
-    playTone(freq, { at: i * 0.08, dur: 0.34, type: "triangle", gain: 0.07 }));
+    playTone(freq, { at: i * 0.08, dur: 0.34, type: "triangle", gain: 0.1 }));
 }
 const prefersReducedMotion = () =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -10292,40 +10314,39 @@ function starConfetti(host) {
   setTimeout(() => box.remove(), 2400);
 }
 
-/* 210/211: faixa girando de verdade. items = [{title, poster}]
-   e chosenIndex aponta o sorteado DENTRO de items; a faixa
-   repete os candidatos, desacelera (ease-out) e para com o
-   sorteado no centro, clicando a cada capa que passa —
-   o clique desacelera junto porque nasce da posição real.
-   Resolve true ao pousar, false se cancelarem no meio. */
+/* 210/211 + correção 2026-12-31: roleta MANUAL. Nada gira
+   sozinho ao abrir: a pessoa arrasta (mouse ou dedo) ou usa a
+   roda do mouse, a faixa segue com inércia, clica ao passar
+   cada capa e para onde cair — o título no centro ao parar
+   é o resultado. Setas + Enter funcionam no teclado.
+   Resolve o índice sorteado em items, ou -1 se cancelarem. */
 let rouletteSpinCancel = null;
-function spinRouletteStrip(content, items, chosenIndex, { duration = 3400 } = {}) {
+function manualRouletteStrip(content, items) {
   return new Promise((resolve) => {
-    if (prefersReducedMotion() || items.length < 2) { resolve(true); return; }
-    const pool = items.length >= 6 ? items
-      : Array.from({ length: 12 }, (_, i) => items[i % items.length]);
-    const chosen = items[chosenIndex] || items[0];
-    const sequence = [];
-    const totalSteps = 30;
-    for (let i = 0; i < totalSteps; i += 1) {
-      sequence.push(pool[Math.floor(Math.random() * pool.length)]);
-    }
-    sequence.push(chosen);
+    if (items.length < 2) { resolve(items.length ? 0 : -1); return; }
+    // Pool embaralhado repetido: dá pra arrastar pros dois lados.
+    const shuffled = items.map((item, idx) => ({ ...item, idx }))
+      .sort(() => Math.random() - 0.5);
+    const cycles = Math.max(8, Math.ceil(72 / shuffled.length));
+    const sequence = Array.from({ length: cycles }, () => shuffled).flat();
     const wrap = document.createElement("div");
     wrap.className = "roulette-spin";
-    wrap.setAttribute("aria-hidden", "true");
+    wrap.tabIndex = 0;
+    wrap.setAttribute("role", "slider");
+    wrap.setAttribute("aria-label", "Roleta: arraste para girar e solte para parar");
     const marker = document.createElement("div");
     marker.className = "roulette-spin__marker";
     marker.textContent = "▼";
     const track = document.createElement("div");
     track.className = "roulette-spin__track";
-    sequence.forEach((item, i) => {
+    sequence.forEach((item) => {
       const cell = document.createElement("div");
-      cell.className = "roulette-spin__item"
-        + (i === sequence.length - 1 ? " is-chosen" : "");
+      cell.className = "roulette-spin__item";
+      cell.dataset.idx = String(item.idx);
       if (item.poster) {
         const img = document.createElement("img");
         img.src = item.poster; img.alt = ""; img.loading = "eager";
+        img.draggable = false;
         cell.appendChild(img);
       } else {
         const fallback = document.createElement("span");
@@ -10343,33 +10364,115 @@ function spinRouletteStrip(content, items, chosenIndex, { duration = 3400 } = {}
     content.replaceChildren(wrap);
     const step = 104; // largura da capa + respiro (ver CSS)
     const viewport = wrap.clientWidth || 320;
-    const center = (index) => (viewport - 96) / 2 - index * step;
-    const from = center(1);
-    const to = center(sequence.length - 1);
-    track.style.transform = `translateX(${from}px)`;
-    ensureAudio();
-    let raf = 0; let done = false; let lastIndex = 1;
-    const started = performance.now();
-    const finish = (landed) => {
-      if (done) return;
-      done = true;
-      cancelAnimationFrame(raf);
-      if (rouletteSpinCancel === cancel) rouletteSpinCancel = null;
-      resolve(landed);
-    };
-    const cancel = () => finish(false);
-    rouletteSpinCancel = cancel;
-    const frame = (now) => {
-      const t = Math.min(1, (now - started) / duration);
-      const eased = 1 - Math.pow(1 - t, 4); // desacelera no fim
-      const x = from + (to - from) * eased;
+    const centerX = (index) => (viewport - 96) / 2 - index * step;
+    let pos = Math.floor(sequence.length / 2);
+    let x = centerX(pos);
+    let velocity = 0; // px/ms
+    let dragging = false;
+    let interacted = false;
+    let raf = 0; let done = false; let lastIndex = pos;
+    let settleTimer = 0;
+    const apply = () => {
       track.style.transform = `translateX(${x}px)`;
       const index = Math.round(((viewport - 96) / 2 - x) / step);
       if (index !== lastIndex) { lastIndex = index; playRouletteClick(); }
-      if (t < 1) raf = requestAnimationFrame(frame);
-      else { playRouletteLand(); finish(true); }
     };
-    raf = requestAnimationFrame(frame);
+    apply();
+    const finish = (landedIndex) => {
+      if (done) return;
+      done = true;
+      cancelAnimationFrame(raf);
+      clearTimeout(settleTimer);
+      if (rouletteSpinCancel === cancel) rouletteSpinCancel = null;
+      resolve(landedIndex);
+    };
+    const cancel = () => finish(-1);
+    rouletteSpinCancel = cancel;
+    const clampX = () => {
+      const min = centerX(sequence.length - 2);
+      const max = centerX(1);
+      if (x < min) { x = min; velocity = 0; }
+      if (x > max) { x = max; velocity = 0; }
+    };
+    const snapAndFinish = () => {
+      const index = Math.min(sequence.length - 2, Math.max(1,
+        Math.round(((viewport - 96) / 2 - x) / step)));
+      const target = centerX(index);
+      const from = x; const started = performance.now();
+      const anim = (now) => {
+        if (done) return;
+        const t = Math.min(1, (now - started) / 220);
+        x = from + (target - from) * (1 - Math.pow(1 - t, 3));
+        apply();
+        if (t < 1) raf = requestAnimationFrame(anim);
+        else {
+          track.children[index]?.classList.add("is-chosen");
+          playRouletteLand();
+          setTimeout(() => finish(sequence[index].idx), 350);
+        }
+      };
+      raf = requestAnimationFrame(anim);
+    };
+    const inertia = () => {
+      let last = performance.now();
+      const frame = (now) => {
+        if (done || dragging) return;
+        const dt = Math.min(50, now - last); last = now;
+        x += velocity * dt;
+        velocity *= Math.pow(0.94, dt / 16.7); // atrito
+        clampX(); apply();
+        if (Math.abs(velocity) > 0.02) raf = requestAnimationFrame(frame);
+        else if (interacted) snapAndFinish();
+      };
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(frame);
+    };
+    let lastPointerX = 0; let lastPointerT = 0;
+    wrap.addEventListener("pointerdown", (event) => {
+      dragging = true; interacted = true;
+      velocity = 0;
+      cancelAnimationFrame(raf); clearTimeout(settleTimer);
+      lastPointerX = event.clientX; lastPointerT = performance.now();
+      wrap.setPointerCapture?.(event.pointerId);
+      ensureAudio();
+      event.preventDefault();
+    });
+    wrap.addEventListener("pointermove", (event) => {
+      if (!dragging) return;
+      const now = performance.now();
+      const dx = event.clientX - lastPointerX;
+      const dt = Math.max(1, now - lastPointerT);
+      x += dx; clampX(); apply();
+      velocity = 0.7 * velocity + 0.3 * (dx / dt);
+      lastPointerX = event.clientX; lastPointerT = now;
+    });
+    const release = () => {
+      if (!dragging) return;
+      dragging = false;
+      // Soltou parado: para onde está. Soltou com força: inércia.
+      if (Math.abs(velocity) > 0.05 && !prefersReducedMotion()) inertia();
+      else snapAndFinish();
+    };
+    wrap.addEventListener("pointerup", release);
+    wrap.addEventListener("pointercancel", release);
+    wrap.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      interacted = true; ensureAudio();
+      velocity -= (event.deltaY + event.deltaX) * 0.004;
+      clearTimeout(settleTimer);
+      inertia();
+    }, { passive: false });
+    wrap.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault(); interacted = true; ensureAudio();
+        x += event.key === "ArrowLeft" ? step : -step;
+        clampX(); apply();
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(snapAndFinish, 900);
+      } else if (event.key === "Enter" && interacted) {
+        event.preventDefault(); snapAndFinish();
+      }
+    });
   });
 }
 function cancelRouletteSpin() {
@@ -10599,7 +10702,10 @@ async function drawSurprise() {
     }
     const pool = await fetchSurprisePool(mediaType, affinity);
     if (token !== surpriseToken || activeModal !== "surprise") return;
-    let available = pool.filter((candidate) => !myItems.has(candidate.key));
+    const todaySurprise217 = localDateKey(new Date());
+    let available = pool.filter((candidate) => !myItems.has(candidate.key)
+      && isProvenReleased217({ date: candidate.snapshot.releaseDate,
+        status: candidate.snapshot.status }, todaySurprise217));
     if (mediaType.id === "anime") {
       // 3.3 item 142: o sorteio respeita a ordem das
       // temporadas — 1ª para quem não assistiu, 2ª só com a
@@ -10618,28 +10724,21 @@ async function drawSurprise() {
       if (token !== surpriseToken || activeModal !== "surprise") return;
     }
     const withoutLast = available.filter((candidate) => candidate.key !== lastSurpriseKey);
-    const chosen = pickWeightedSurprise(
-      withoutLast.length ? withoutLast : available, affinity);
-    if (!chosen) throw new Error("sorteio sem candidatos");
-    lastSurpriseKey = chosen.key;
-    // 210: roleta girando com som até pousar no sorteado.
+    const stripPool = (withoutLast.length ? withoutLast : available).slice(0, 24);
+    if (!stripPool.length) throw new Error("sorteio sem candidatos");
+    // Roleta manual: quem gira é a pessoa, arrastando.
     document.getElementById("surprise-title").textContent =
-      "Girando a roleta…";
-    const stripItems = (withoutLast.length ? withoutLast : available)
-      .slice(0, 24).map((candidate) => ({
+      "Arraste a roleta 🎲";
+    const landedIdx = await manualRouletteStrip(
+      document.getElementById("surprise-content"),
+      stripPool.map((candidate) => ({
         title: candidate.snapshot.title,
         poster: candidate.snapshot.posterCandidates?.[0] || null,
         key: candidate.key,
-      }));
-    if (!stripItems.some((item) => item.key === chosen.key)) {
-      stripItems.push({ title: chosen.snapshot.title,
-        poster: chosen.snapshot.posterCandidates?.[0] || null,
-        key: chosen.key });
-    }
-    const landed = await spinRouletteStrip(
-      document.getElementById("surprise-content"), stripItems,
-      stripItems.findIndex((item) => item.key === chosen.key));
-    if (!landed || token !== surpriseToken || activeModal !== "surprise") return;
+      })));
+    if (landedIdx < 0 || token !== surpriseToken || activeModal !== "surprise") return;
+    const chosen = stripPool[landedIdx];
+    lastSurpriseKey = chosen.key;
     renderSurpriseResult(chosen, mediaType, affinity);
     starConfetti(document.querySelector("#surprise-modal .modal"));
   } catch (error) {
@@ -10654,27 +10753,56 @@ async function drawSurprise() {
 /* Roleta do "Quero ver" (item 88): gira entre os títulos que
    a pessoa guardou para depois e cai em um. */
 let rouletteTimer = null;
-/* 217: completa datas de lançamento que faltam no cache
-   (Kitsu em lote de 20; TMDB em paralelo pequeno), p/ a
-   roleta não sortear estreia futura sem data conhecida. */
+/* 217 (corrigido 2026-12-31): a roleta só exibe E sorteia
+   título com lançamento COMPROVADO. Causa do bug: temporada
+   anunciada sem startDate (ex.: 5ª de Tate no Yuusha) entrava
+   pela regra antiga "sem data entra". Agora sem data só entra
+   com status de já lançado (current/finished/Ended/Returning
+   Series/Released), episódio já exibido ou progresso da própria
+   pessoa naquele título. episodeCount anunciado NÃO comprova
+   lançamento. Sem prova = fora da faixa e do sorteio. */
+// ROULETTE_RELEASED_PURE_START
+function isProvenReleased217(meta, todayKey) {
+  if (!meta || !todayKey) return false;
+  const date = String(meta.date || "").slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date <= todayKey;
+  const last = String(meta.lastEpisodeDate || "").slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(last) && last <= todayKey) return true;
+  if ((Number(meta.watchedEpisodes) || 0) > 0) return true;
+  const status = String(meta.status || "").trim().toLowerCase();
+  return ["current", "finished", "ended", "returning series",
+    "released"].includes(status);
+}
+// ROULETTE_RELEASED_PURE_END
 async function ensureReleaseDates217(items) {
+  const today = localDateKey(new Date());
   const cache = loadReleaseDateCache();
-  const missing = items.filter((i) =>
-    !cache[`${i.source}:${i.external_id}`]?.date).slice(0, 120);
-  if (!missing.length) return;
+  const metaOf = (item) => {
+    const cached = cache[`${item.source}:${item.external_id}`] || {};
+    return { ...cached,
+      watchedEpisodes: typeof episodesWatched === "function"
+        ? episodesWatched(item) : (Number(item.current_episode) || 0) };
+  };
+  // Só consulta quem ainda não tem lançamento comprovado;
+  // comprovado não "deslança". Sem teto de itens: teto deixaria
+  // título sem prova entrar/excluir errado no fim da lista.
+  const missing = items.filter((i) => !isProvenReleased217(metaOf(i), today));
   const animeIds = missing.filter((i) => i.media_type === "anime")
     .map((i) => String(i.external_id));
   for (let i = 0; i < animeIds.length; i += 20) {
     try {
       const ids = animeIds.slice(i, i + 20);
-      const r = await fetch(`${KITSU_API}?filter[id]=${ids.join(",")}&page[limit]=20&fields[anime]=startDate`,
+      const r = await fetch(`${KITSU_API}?filter[id]=${ids.join(",")}&page[limit]=20&fields[anime]=startDate,status,episodeCount`,
         { headers: { Accept: "application/vnd.api+json" } });
       if (!r.ok) continue;
       const j = await r.json();
       (j.data || []).forEach((row) => {
-        cache[`kitsu:${row.id}`] = { at: Date.now(), date: row.attributes?.startDate || null };
+        cache[`kitsu:${row.id}`] = { at: Date.now(),
+          date: row.attributes?.startDate || null,
+          status: row.attributes?.status || null,
+          episodeCount: row.attributes?.episodeCount || null };
       });
-    } catch { /* sem rede: vale o cache que houver */ }
+    } catch { /* sem rede: sem prova, fica fora (não inventar) */ }
   }
   const tmdb = missing.filter((i) => i.media_type !== "anime");
   let cursor = 0;
@@ -10684,46 +10812,47 @@ async function ensureReleaseDates217(items) {
       try {
         const data = await tmdbFetch(`${item.media_type === "movie" ? "movie" : "tv"}/${encodeURIComponent(item.external_id)}`);
         cache[`${item.source}:${item.external_id}`] =
-          { at: Date.now(), date: data.release_date || data.first_air_date || null };
+          { at: Date.now(),
+            date: data.release_date || data.first_air_date || null,
+            status: data.status || null,
+            lastEpisodeDate: data.last_episode_to_air?.air_date || null,
+            episodeCount: data.number_of_episodes || null };
       } catch { /* idem */ }
     }
   }));
   saveReleaseDateCache(cache);
+  return new Map(items.map((item) => [
+    `${item.source}:${item.external_id}`,
+    isProvenReleased217(metaOf(item), today)]));
 }
 async function openRoulette() {
   openModal("surprise");
-  await ensureReleaseDates217([...myItems.values()].filter((i) => i.status === "want"));
-  // 217: só já lançados (anime/filme/série). Data futura conhecida
-  // fica fora; sem data conhecida entra (não inventar exclusão) —
-  // a data vem do cache de lançamento já existente no aparelho.
-  const today217 = localDateKey(new Date());
-  const dateCache217 = loadReleaseDateCache();
   const wantAll = [...myItems.values()].filter((item) => item.status === "want");
-  const want = wantAll.filter((item) => {
-    const known = dateCache217[`${item.source}:${item.external_id}`]?.date;
-    return !known || known <= today217;
-  });
-  const futureCount217 = wantAll.length - want.length;
+  const released217 = await ensureReleaseDates217(wantAll);
+  // Faixa decorativa e vencedor usam o MESMO pool comprovado.
+  const want = wantAll.filter((item) =>
+    released217.get(`${item.source}:${item.external_id}`));
+  const futureCount217 = wantAll.length - want.length; // futuros + sem estreia confirmada
   const title = document.getElementById("surprise-title");
   const content = document.getElementById("surprise-content");
   document.querySelector("#surprise-modal .modal__eyebrow").textContent = "🎲 Roleta do Quero ver";
   if (!want.length) {
     title.textContent = futureCount217
-      ? "Só tem estreia futura aqui" : "Sua roleta está vazia";
+      ? "Nada já lançado aqui" : "Sua roleta está vazia";
     content.replaceChildren();
     const note = document.createElement("p");
     note.className = "comments__note";
     note.textContent = futureCount217
-      ? "Os títulos do seu Quero ver ainda não lançaram — a roleta só sorteia o que já saiu."
+      ? "A roleta só sorteia o que já saiu — estreia futura ou sem estreia confirmada fica fora."
       : "Guarde títulos em “Quero ver” e a roleta sorteia um deles para você assistir.";
     content.appendChild(note);
     return;
   }
-  title.textContent = "Girando a roleta…";
+  title.textContent = "Arraste a roleta 🎲";
   content.replaceChildren();
   const stage = document.createElement("p");
   stage.className = "roulette-stage"; stage.setAttribute("aria-live", "polite");
-  const picked = want[Math.floor(Math.random() * want.length)];
+  let picked = want[0];
   const finish = () => {
     const mediaType = MEDIA_TYPES[picked.media_type] || MEDIA_TYPES.anime;
     title.textContent = "🎉 Caiu este!";
@@ -10748,18 +10877,19 @@ async function openRoulette() {
     });
     const again = document.createElement("button");
     again.type = "button"; again.className = "btn btn--ghost btn--small";
-    again.textContent = "🎲 Girar de novo";
+    again.textContent = "🎲 Rodar de novo";
     again.addEventListener("click", openRoulette);
     actions.append(open, again);
     content.appendChild(actions);
   };
-  // 211: mesmo giro + som do Me surpreenda.
+  // 211: mesma roleta manual do Me surpreenda.
   if (want.length === 1) { finish(); return; }
   const token = ++surpriseToken;
-  spinRouletteStrip(content, want.map((item) => ({
+  manualRouletteStrip(content, want.map((item) => ({
     title: item.title_snapshot, poster: item.poster_url || null,
-  })), want.indexOf(picked)).then((landed) => {
-    if (landed && token === surpriseToken && activeModal === "surprise") {
+  }))).then((landedIdx) => {
+    if (landedIdx >= 0 && token === surpriseToken && activeModal === "surprise") {
+      picked = want[landedIdx];
       finish();
     }
   });
@@ -15620,7 +15750,7 @@ const HELP_CONTENT = {
       ["🕐 Buscas recentes e 📲 instalar o app",
         "Suas 4 buscas mais recentes ficam embaixo da caixa de busca, num toque para repetir — guardadas só neste aparelho, com botão para limpar. Busca nova empurra a mais antiga para fora, e repetir uma busca traz ela de volta para o começo. No celular, o cartão “ANIMSTAR na tela inicial” instala o aplicativo (no iPhone: Compartilhar → Adicionar à Tela de Início); o × esconde o convite por 30 dias."],
       ["🎲 Me surpreenda",
-        "O botão abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. O sorteio respeita a ordem das temporadas: 1ª temporada para quem ainda não assistiu, 2ª só depois de concluir a 1ª, e assim por diante — nunca pula temporada. Visitante sorteia por popularidade e nota, só começo de história. A roleta gira com barulhinho de cliques desacelerando até pousar no título; o botão 🔊/🔇 na janelinha liga e desliga o som (vale também para o sininho de conquista)."],
+        "O botão abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. O sorteio respeita a ordem das temporadas: 1ª temporada para quem ainda não assistiu, 2ª só depois de concluir a 1ª, e assim por diante — nunca pula temporada. Visitante sorteia por popularidade e nota, só começo de história. A roleta é manual: arraste as capas, ela gira com barulhinho de cliques e para onde cair; o botão 🔊/🔇 na janelinha liga e desliga o som (vale também para o sininho de conquista)."],
       ["🏆 Ranking ANIMSTAR",
         "Na página inicial fica o top 5 em tempo assistido — mas só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém aparece sem escolher. Se você ligou, embaixo do top 5 aparece a sua colocação, mesmo fora dos cinco primeiros. Toque numa pessoa para abrir o perfil dela."],
       ["🎮 Jogos e ⭐ Calçada da Fama",
@@ -15630,7 +15760,7 @@ const HELP_CONTENT = {
       ["🔔 Notificações",
         "O sininho no topo avisa dentro do app: novo seguidor, amizade formada, resposta e curtida nos seus comentários, desafio de Crossover, episódio novo de título da sua lista, indicação de amigo (você decide se coloca no Quero ver), subida de nível e medalha nova. Toque numa notificação para ir direto ao lugar."],
       ["🎲 Roleta do Quero ver",
-        "Não sabe o que assistir? A roleta gira de verdade entre os títulos guardados em “Quero ver”, com cliques desacelerando, e cai em um. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
+        "Não sabe o que assistir? A roleta é manual: você arrasta as capas do “Quero ver” (ou usa a roda do mouse), ela gira com cliques e para onde cair. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
       ["⏳ Tempo do Quero ver",
         "No topo da Minha lista, o selinho dourado soma quanto tempo de maratona te espera no Quero ver: episódios × duração de cada título — anime pela duração do MyAnimeList (Kitsu só quando o MAL não informa), filme pela duração dele. Título sem duração ou sem total de episódios na fonte fica fora da conta e aparece como “+N sem duração conhecida” — nada é inventado."],
       ["Voltar do celular",
@@ -15684,7 +15814,7 @@ const HELP_CONTENT = {
       ["Datas de início e fim",
         "Em “+ mais informações” dá para informar quando você começou e terminou cada título. Isso ajuda as Estatísticas a colocarem o tempo nos períodos certos, principalmente quando você marca muitos episódios de uma vez."],
       ["🎲 Roleta do Quero ver",
-        "Não sabe o que assistir? A roleta gira de verdade entre os títulos guardados em “Quero ver”, com cliques desacelerando, e cai em um. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
+        "Não sabe o que assistir? A roleta é manual: você arrasta as capas do “Quero ver” (ou usa a roda do mouse), ela gira com cliques e para onde cair. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
       ["Voltar do celular",
         "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
     ],
@@ -16945,7 +17075,7 @@ async function renderStats() {
     button.className = "stats-folder-btn";
     button.setAttribute("aria-expanded", "false");
     const name = document.createElement("span");
-    name.textContent = label;
+    name.textContent = statusLabelWithIcon(status);
     const count = document.createElement("strong");
     count.textContent = `${folderItems.length} ${folderItems.length === 1 ? "título" : "títulos"} ▾`;
     button.append(name, count);
@@ -22949,13 +23079,16 @@ async function checkPremieresToday() {
   const rows223 = results.filter((r) => r.info);
   notifyEpisodeNewToday(rows223);
   const todayW = weekdayIndexOfDateKey(today);
-  homeTodayTitles = rows223.filter(({ item, info }) =>
+  homeTodayTitles = { anime: [], series: [], movie: [] };
+  rows223.filter(({ item, info }) =>
     info.kind === "weekly" && (info.date === today
       || (!info.date && info.weekday === todayW))
     && ((item.status === "want" && info.premiere)
       || item.status === "watching"))
-    .map(({ item }) => item.title_snapshot);
-  try { localStorage.setItem("animstar.homeToday.v1",
+    .forEach(({ item }) => {
+      (homeTodayTitles[item.media_type] ||= []).push(item.title_snapshot);
+    });
+  try { localStorage.setItem("animstar.homeToday.v2",
     JSON.stringify({ date: today, titles: homeTodayTitles })); } catch { /* ok */ }
   renderHomeStrip();
 }
@@ -23024,7 +23157,7 @@ async function showCalendarView({ scroll = true } = {}) {
       name.textContent = item.title_snapshot;
       const label = document.createElement("span");
       label.className = "calendar-item__label";
-      label.textContent = `${info.label} · ${STATUS_LABELS[item.status]}`;
+      label.textContent = `${info.label} · ${statusLabelWithIcon(item.status)}`;
       texts.append(name, label);
       button.append(when, texts);
       button.addEventListener("click", () =>
@@ -23056,26 +23189,28 @@ async function showCalendarView({ scroll = true } = {}) {
     box.appendChild(note);
   }
 
-  // Grade da semana: segunda a domingo, hoje destacado.
+  // Semana seg–dom, hoje destacado — mas dia sem nada NÃO
+  // aparece (pedido dele 2026-12-31, foto do calendário):
+  // só dias com lançamento, inclusive hoje vazio some.
+  if (wanted.length && !weekly.length && (later.length || airing.length)) {
+    const note = document.createElement("p");
+    note.className = "comments__note";
+    note.textContent = "Nada nesta semana. ✦";
+    box.appendChild(note);
+  }
   for (let day = 0; day < 7; day += 1) {
     const rows = weekly.filter((r) => r.info.weekday === day)
       .sort((a, b) => String(a.info.time || "99")
         .localeCompare(String(b.info.time || "99")));
+    if (!rows.length) continue;
     const dateKey = addDaysToDateKey(monday, day);
     const heading = groupTitle(
       `${day === todayWeekday ? "⭐ Hoje · " : ""}`
       + `${MAL_WEEKDAYS_PT[day]} (${formatDate(dateKey)})`);
     if (day === todayWeekday) heading.classList.add("calendar-today");
     box.appendChild(heading);
-    if (rows.length) {
-      box.appendChild(renderRows(rows,
-        (info) => info.time || WEEKDAY_PT_SHORT[day]));
-    } else { // 218: semana inteira visível, seg a dom
-      const empty = document.createElement("p");
-      empty.className = "calendar-empty";
-      empty.textContent = "—";
-      box.appendChild(empty);
-    }
+    box.appendChild(renderRows(rows,
+      (info) => info.time || WEEKDAY_PT_SHORT[day]));
   }
   if (airing.length) {
     box.append(groupTitle("Em exibição agora"),
@@ -25165,7 +25300,9 @@ function init() {
   setTimeout(() => startPresence(), 4000);
 
   // Restaura a sessão salva (se houver) e carrega a lista do usuário.
-  setTimeout(() => document.getElementById("splash")?.classList.add("is-done"), 650);
+  // Splash nova sai rápido, sem segurar a entrada.
+  setTimeout(() => document.getElementById("splash")?.classList.add("is-done"), 450);
+  setTimeout(() => document.getElementById("splash")?.remove(), 950);
   restoreSession().catch((error) =>
     console.error("ANIMSTAR: falha ao restaurar sessão", error)
   );
