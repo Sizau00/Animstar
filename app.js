@@ -25259,15 +25259,16 @@ async function collectProfileCardData() {
   const featured = featuredIds.map((id) => medalById(id)).filter(Boolean);
   const medals = (featured.length ? featured : result.earnedMedals).slice(0, 3);
   const favs = favorites.slice(0, 5);
-  const [avatarImg, favImages] = await Promise.all([
+  const [avatarImg, favImages, logoImg] = await Promise.all([
     loadCardImage(myProfile?.avatar_url),
     Promise.all(favs.map(resolveFavoritePoster)),
+    loadCardImage("icons/icon-512.png"),
   ]);
-  return { items, stats, level, hours, medals, favs, favImages, avatarImg,
+  return { items, stats, level, hours, medals, favs, favImages, avatarImg, logoImg,
     name: profileDisplayName(), username: myProfile?.username || "animstar" };
 }
 async function buildProfileCardCanvas() {
-  const { items, stats, level, hours, medals, favs, favImages, avatarImg } =
+  const { items, stats, level, hours, medals, favs, favImages, avatarImg, logoImg } =
     await collectProfileCardData();
   const canvas = document.createElement("canvas");
   canvas.width = 800;
@@ -25324,7 +25325,8 @@ async function buildProfileCardCanvas() {
   };
   ctx.fillStyle = "#fbbf24";
   ctx.font = "900 44px system-ui, sans-serif";
-  ctx.fillText("✦ ANIMSTAR", 400, 92);
+  if (logoImg) ctx.drawImage(logoImg, 196, 38, 56, 56);
+  ctx.fillText("ANIMSTAR", 428, 92);
 
   // Avatar circular (foto ou inicial).
   ctx.save();
@@ -25497,7 +25499,8 @@ async function buildAnimatedProfileCard(onProgress) {
     ctx.textAlign = "center";
     ctx.fillStyle = "#fbbf24";
     ctx.font = "900 46px system-ui, sans-serif";
-    ctx.fillText("✦ ANIMSTAR", W / 2, 104);
+    if (data.logoImg) ctx.drawImage(data.logoImg, W / 2 - 196, 48, 58, 58);
+    ctx.fillText("ANIMSTAR", W / 2 + 30, 104);
     // Avatar com anel pulsante.
     const ring = 92 + Math.sin(elapsed / 380) * 4;
     ctx.save();
