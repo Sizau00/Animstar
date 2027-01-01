@@ -2512,7 +2512,17 @@ function isMissingTableError(error) {
    existirem, grava de volta para não buscar de novo. */
 const itemMetaTried = new Set();
 const malDurationTried = new Set(); // 3.9.2 item 196
-async function ensureItemDurations(items) {
+const backfillTried = new Set();
+let ensureDurationsRunning = null;
+function ensureItemDurations(items) {
+  // Chamadas simultâneas (lista/perfil/estatísticas) dividem o
+  // mesmo trabalho em vez de repetir rede e PATCHs.
+  if (ensureDurationsRunning) return ensureDurationsRunning;
+  ensureDurationsRunning = ensureItemDurationsInner(items)
+    .finally(() => { ensureDurationsRunning = null; });
+  return ensureDurationsRunning;
+}
+async function ensureItemDurationsInner(items) {
   const list = items || [];
   const needsMeta = (item) => {
     const watched = episodesWatched(item) > 0 || item.status === "completed";
@@ -2623,9 +2633,12 @@ async function ensureItemDurations(items) {
       }
     }));
 
-  // Backfill silencioso no banco (só colunas que já existem).
+  // Backfill silencioso no banco (só colunas que já existem):
+  // 4 PATCHs por vez e cada assinatura uma vez por visita —
+  // sequencial, com lista grande, travava a abertura da tela.
   if (currentUser() && (durationColumnAvailable !== false
       || seasonCountsColumnAvailable !== false || genresColumnAvailable !== false)) {
+    const patches = [];
     for (const item of list) {
       if (!item.id) continue;
       const patch = {};
@@ -2651,40 +2664,34 @@ async function ensureItemDurations(items) {
         if (!item.age_rating && itemAgeRating(item)) patch.age_rating = itemAgeRating(item).label;
       }
       if (!Object.keys(patch).length) continue;
-      try {
-        await restFetch(`/rest/v1/user_list_items?id=eq.${item.id}`, {
-          method: "PATCH",
-          body: patch,
-        });
-        Object.assign(item, patch);
-        if ("episode_duration_minutes" in patch) durationColumnAvailable = true;
-        if ("season_counts" in patch) seasonCountsColumnAvailable = true;
-        if ("genres" in patch || "age_rating" in patch) genresColumnAvailable = true;
-      } catch (error) {
-        if (isMissingColumnError(error)) {
-          // SQL v2/v5 ainda não rodou: o cache segura tudo.
-          if (/season_counts/.test(String(error?.message || ""))) seasonCountsColumnAvailable = false;
-          else if (/genres|age_rating/.test(String(error?.message || ""))) genresColumnAvailable = false;
-          else durationColumnAvailable = false;
-          // Tenta de novo sem a coluna que falta, uma vez.
-          const retry = { ...patch };
-          delete retry.season_counts;
-          delete retry.episode_duration_minutes;
-          delete retry.genres;
-          delete retry.age_rating;
-          if (Object.keys(retry).length) {
-            try {
-              await restFetch(`/rest/v1/user_list_items?id=eq.${item.id}`, {
-                method: "PATCH", body: retry,
-              });
-              Object.assign(item, retry);
-            } catch { /* tenta numa próxima visita */ }
-          }
-          continue;
-        }
-        break; // rede etc.: tenta de novo numa próxima visita
-      }
+      const signature = `${item.id}:${JSON.stringify(patch)}`;
+      if (backfillTried.has(signature)) continue;
+      backfillTried.add(signature);
+      patches.push({ item, patch });
     }
+    let cursor = 0;
+    await Promise.all(Array.from(
+      { length: Math.min(4, patches.length) }, async () => {
+        while (cursor < patches.length) {
+          const { item, patch } = patches[cursor]; cursor += 1;
+          try {
+            await restFetch(`/rest/v1/user_list_items?id=eq.${item.id}`, {
+              method: "PATCH", body: patch,
+            });
+            Object.assign(item, patch);
+            if ("episode_duration_minutes" in patch) durationColumnAvailable = true;
+            if ("season_counts" in patch) seasonCountsColumnAvailable = true;
+            if ("genres" in patch || "age_rating" in patch) genresColumnAvailable = true;
+          } catch (error) {
+            if (isMissingColumnError(error)) {
+              if (/season_counts/.test(String(error?.message || ""))) seasonCountsColumnAvailable = false;
+              else if (/genres|age_rating/.test(String(error?.message || ""))) genresColumnAvailable = false;
+              else durationColumnAvailable = false;
+            }
+            // rede/coluna: cache segura; tenta numa próxima visita
+          }
+        }
+      }));
   }
 }
 
@@ -3863,7 +3870,7 @@ async function renderWatchTime(box) {
     box.append(title, note);
     return;
   }
-  await ensureItemDurations(all).catch(() => {});
+  // Sem aguardar enriquecimento: Estatísticas repinta ao fim dele.
   if (token !== watchTimeToken || currentView !== "stats" || !box.isConnected) return;
 
   const rows = all
@@ -3894,7 +3901,9 @@ async function renderWatchTime(box) {
 
   const list = document.createElement("ul");
   list.className = "watch-time__list";
-  rows.forEach(({ item, minutes }) => {
+  let shownRows = 0;
+  const appendRows = (count) => {
+  rows.slice(shownRows, shownRows + count).forEach(({ item, minutes }) => {
     const li = document.createElement("li");
     li.className = "watch-time__item";
     const left = document.createElement("span");
@@ -3917,7 +3926,22 @@ async function renderWatchTime(box) {
     li.append(left, value);
     list.appendChild(li);
   });
+  shownRows = Math.min(rows.length, shownRows + count);
+  };
+  appendRows(30);
   box.appendChild(list);
+  if (rows.length > shownRows) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "btn btn--ghost btn--small";
+    more.textContent = `Mostrar mais (${rows.length - shownRows} restantes)`;
+    more.addEventListener("click", () => {
+      appendRows(60);
+      if (shownRows >= rows.length) more.remove();
+      else more.textContent = `Mostrar mais (${rows.length - shownRows} restantes)`;
+    });
+    box.appendChild(more);
+  }
 }
 
 function openProfile() {
@@ -10364,6 +10388,27 @@ async function fetchPopularesUnseen(mediaType) {
 /* 202: duas cargas da mesma fileira ao mesmo tempo (abertura
    + atualização automática) anexavam os cards duas vezes.
    Só a carga mais recente de cada fileira pode desenhar. */
+/* Cache de fileiras/catálogo no aparelho: pinta na hora com a
+   última versão e atualiza em segundo plano (sem spinner). */
+const ROW_CACHE_KEY = "animstar.rows.v1";
+function loadRowCache() {
+  try { return JSON.parse(localStorage.getItem(ROW_CACHE_KEY) || "{}") || {}; }
+  catch { return {}; }
+}
+function saveRowCache(key, items) {
+  try {
+    const cache = loadRowCache();
+    cache[key] = { at: Date.now(), items: (items || []).slice(0, 30) };
+    const entries = Object.entries(cache)
+      .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 24);
+    localStorage.setItem(ROW_CACHE_KEY,
+      JSON.stringify(Object.fromEntries(entries)));
+  } catch { /* sem localStorage: só nesta visita */ }
+}
+function cachedRowItems(key) {
+  const row = loadRowCache()[key];
+  return Array.isArray(row?.items) && row.items.length ? row.items : null;
+}
 const loadSectionTokens = new Map();
 async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = activeMedia(), populares = false, titleId = null, recentFirst = false }) {
   const grid = document.getElementById(gridId);
@@ -10371,8 +10416,19 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
   const token = (loadSectionTokens.get(gridId) || 0) + 1;
   loadSectionTokens.set(gridId, token);
   const stale = () => loadSectionTokens.get(gridId) !== token;
-  grid.replaceChildren();
-  setLoading(state, mediaType);
+  const cacheKey = `home:${mediaType.id}:${gridId}`;
+  const cached = cachedRowItems(cacheKey);
+  const paintItems = (items) => {
+    state.replaceChildren();
+    if (!items.length) { setEmpty(state, emptyMessage); return; }
+    const fragment = document.createDocumentFragment();
+    dedupeCatalogEntries(items, mediaType)
+      .forEach((item) => fragment.appendChild(createCard(item, mediaType)));
+    grid.replaceChildren(fragment);
+    if (typeof refreshRowArrows === "function") refreshRowArrows(grid);
+  };
+  if (cached) paintItems(cached);
+  else { grid.replaceChildren(); setLoading(state, mediaType); }
   try {
     let items = null;
     if (populares && currentUser()) {
@@ -10396,20 +10452,12 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
         (entry) => entryReleaseDate(entry, mediaType),
         localDateKey(new Date())).slice(0, PAGE_LIMIT);
     }
-    state.replaceChildren();
-    if (!items.length) {
-      setEmpty(state, emptyMessage);
-      return;
-    }
-    const fragment = document.createDocumentFragment();
-    dedupeCatalogEntries(items, mediaType)
-      .forEach((item) => fragment.appendChild(createCard(item, mediaType)));
     if (stale()) return;
-    grid.replaceChildren(fragment);
+    saveRowCache(cacheKey, items);
+    paintItems(items);
     applyPendingScroll();
-    if (typeof refreshRowArrows === "function") refreshRowArrows(grid);
   } catch (error) {
-    if (stale()) return;
+    if (stale() || cached) return;
     console.error(`ANIMSTAR: falha ao carregar ${mediaType.label.toLowerCase()}`, error);
     setError(state, () => loadSection({ gridId, stateId, params, emptyMessage, mediaType, populares, titleId, recentFirst }), mediaType);
   }
@@ -11799,6 +11847,16 @@ async function loadCatalogPage() {
   const token = catalogState.token;
   catalogState.loading = true;
   updateCatalogHead();
+  const catalogCacheKey = `catalog:${catalogState.mediaType.id}:${catalogState.genreId}:${catalogState.sort}`;
+  if (!catalogState.entries.length && catalogState.offset === 0 && catalogState.page === 1) {
+    const cached = cachedRowItems(catalogCacheKey);
+    if (cached) {
+      catalogState.entries = [...cached];
+      catalogState.fromCache = true;
+      renderCatalogEntries(grid, catalogState.entries, catalogState.mediaType, catalogState.sort);
+      updateCatalogHead();
+    }
+  }
   if (!catalogState.entries.length) setLoading(state, catalogState.mediaType);
   try {
     let entries;
@@ -11808,20 +11866,29 @@ async function loadCatalogPage() {
       // volta HTTP 400 e o Catálogo quebrava). Buffer igual ao
       // da TMDB: busca de 20 em 20 e entrega exatos 23/clique.
       catalogState.buffer = catalogState.buffer || [];
+      const animeParams = (offset) => ({
+          sort: kitsuSortBy(catalogState.sort),
+          "page[limit]": "20",
+          "page[offset]": String(offset),
+          "fields[anime]":
+            "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
+          ...(catalogState.genreId !== "all"
+            ? { "filter[categories]": String(catalogState.genreId) } : {}),
+        });
+      if (!catalogState.buffer.length && catalogState.offset === 0) {
+        // 23 cards = 2 páginas Kitsu: em paralelo, não em fila.
+        const pages = await Promise.all([
+          fetchAnimePage(animeParams(0)), fetchAnimePage(animeParams(20))]);
+        if (token !== catalogState.token) return;
+        total = pages[0].total;
+        catalogState.total = total;
+        catalogState.offset = pages.reduce((n, pg) => n + pg.items.length, 0);
+        pages.forEach((pg) => catalogState.buffer.push(...pg.items));
+      }
       while (catalogState.buffer.length < CATALOG_PAGE_SIZE
           && (catalogState.total === null
             || catalogState.offset < catalogState.total)) {
-        const params = {
-          sort: kitsuSortBy(catalogState.sort),
-          "page[limit]": "20",
-          "page[offset]": String(catalogState.offset),
-          "fields[anime]":
-            "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
-        };
-        if (catalogState.genreId !== "all") {
-          params["filter[categories]"] = String(catalogState.genreId);
-        }
-        const page = await fetchAnimePage(params);
+        const page = await fetchAnimePage(animeParams(catalogState.offset));
         if (token !== catalogState.token) return;
         total = page.total;
         catalogState.total = total;
@@ -11862,9 +11929,16 @@ async function loadCatalogPage() {
       total = catalogState.total;
     }
     if (token !== catalogState.token || currentView !== "catalog") return;
+    if (catalogState.fromCache) {
+      catalogState.entries = [];
+      catalogState.fromCache = false;
+    }
     catalogState.entries.push(...dedupeCatalogEntries(entries,
       catalogState.mediaType,
       new Set(catalogState.entries.map((e) => `${catalogState.mediaType.source}:${e.id}`))));
+    if (catalogState.entries.length <= CATALOG_PAGE_SIZE) {
+      saveRowCache(catalogCacheKey, catalogState.entries);
+    }
     catalogState.total = total;
     state.replaceChildren();
     if (!catalogState.entries.length) {
@@ -11877,7 +11951,7 @@ async function loadCatalogPage() {
     if (token !== catalogState.token) return;
     if (!catalogState.entries.length) {
       setError(state, () => loadCatalogPage(), catalogState.mediaType);
-    } else {
+    } else if (!catalogState.fromCache) {
       showToast("Não consegui carregar mais títulos agora. Verifique sua internet e tente de novo.");
     }
   } finally {
@@ -11912,8 +11986,9 @@ function showCatalogView(mediaTypeId, genreId, sort = "popularidade", { scroll =
   });
   updateHelpButton();
   updateDrawerActive();
-  if (same && !scroll) {
+  if (same) {
     updateCatalogHead();
+    if (scroll) section.scrollIntoView({ behavior: "smooth" });
     return;
   }
   catalogState = {
@@ -17088,7 +17163,7 @@ function formatDateKeyShort(key) {
 }
 
 let statsToken = 0;
-async function renderStats() {
+async function renderStats({ afterEnrich = false } = {}) {
   const content = document.getElementById("estatisticas-conteudo");
   const state = document.getElementById("estatisticas-state");
   if (!content || !currentUser()) return;
@@ -17107,12 +17182,14 @@ async function renderStats() {
     return;
   }
   const all = [...myItems.values()];
-  await ensureItemDurations(all).catch(() => {});
+  // Pinta já com o que se sabe; duração/gênero que falta busca
+  // em segundo plano e repinta uma vez (aguardar aqui, com
+  // lista grande, segurava a tela por muitos segundos).
   let activities = [];
   let tableMissing = false;
   let activityError = false;
   try {
-    const rows = await fetchActivities(true);
+    const rows = await fetchActivities();
     if (rows === null) tableMissing = true;
     else activities = rows;
   } catch {
@@ -17352,6 +17429,12 @@ async function renderStats() {
     const panel = document.createElement("div");
     panel.className = "stats-folder-panel";
     panel.hidden = true;
+    // Cards da pasta só nascem ao expandir (523 escondidos
+    // travavam a abertura das Estatísticas).
+    let panelBuilt = false;
+    const buildPanel = () => {
+    if (panelBuilt) return;
+    panelBuilt = true;
     if (!folderItems.length) {
       const empty = document.createElement("p");
       empty.className = "profile-box__note";
@@ -17409,7 +17492,9 @@ async function renderStats() {
       });
       panel.appendChild(openList);
     }
+    };
     button.addEventListener("click", () => {
+      buildPanel();
       panel.hidden = !panel.hidden;
       button.setAttribute("aria-expanded", String(!panel.hidden));
       count.textContent = `${folderItems.length} ${folderItems.length === 1 ? "título" : "títulos"} ${panel.hidden ? "▾" : "▴"}`;
@@ -17452,6 +17537,15 @@ async function renderStats() {
   content.appendChild(watchBox);
   renderWatchTime(watchBox);
   applyPendingScroll();
+  if (!afterEnrich) {
+    ensureItemDurations(all)
+      .then(() => {
+        if (currentView === "stats" && token === statsToken) {
+          renderStats({ afterEnrich: true });
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 
@@ -25593,9 +25687,6 @@ function init() {
   setTimeout(() => startPresence(), 4000);
 
   // Restaura a sessão salva (se houver) e carrega a lista do usuário.
-  // Splash nova sai rápido, sem segurar a entrada.
-  setTimeout(() => document.getElementById("splash")?.classList.add("is-done"), 450);
-  setTimeout(() => document.getElementById("splash")?.remove(), 950);
   restoreSession().catch((error) =>
     console.error("ANIMSTAR: falha ao restaurar sessão", error)
   );

@@ -3223,18 +3223,6 @@ body.is-logged-in #inicio .media-tabs{margin:.8rem 0 .2rem;width:100%}
 }
 /* 218: dia sem episódio na semana */
 .calendar-empty { margin: 0.1rem 0 0.7rem; color: var(--muted, #9aa7d8); }
-/* 224: splash nova casada com manifest (fundo #070b1f) */
-.splash {
-  position: fixed; inset: 0; z-index: 999; pointer-events: none;
-  display: flex; flex-direction: column; align-items: center;
-  justify-content: center; gap: 0.8rem; background: #070b1f;
-  transition: opacity .4s ease;
-}
-.splash img { border-radius: 28px; }
-.splash__name { font-size: 1.7rem; font-weight: 900; letter-spacing: .04em; color: #fff; margin: 0; }
-.splash__name em { color: #fbbf24; font-style: normal; }
-.splash.is-done { opacity: 0; }
-@media (prefers-reduced-motion: reduce) { .splash { transition: none; } }
 /* Reportar erro em destaque (Sizau 2026-12-31: quase não via) */
 .detail__report-data {
   display: flex; align-items: center; justify-content: center;
