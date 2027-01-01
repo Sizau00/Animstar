@@ -12,18 +12,18 @@
  * uma versão nova do site, troque o número em CACHE_NAME. */
 "use strict";
 
-const CACHE_NAME = "animstar-3.9.4-logo3";
+const CACHE_NAME = "animstar-3.9.4-logo4";
 const SHELL = [
   "./",
   "index.html",
-  "styles.css?v=3.9.4",
-  "app.js?v=3.9.4",
-  "manifest.webmanifest?v=logo3",
-  "icons/icon-192.png?v=logo3",
-  "icons/icon-512.png?v=logo3",
-  "icons/icon-maskable-512.png?v=logo3",
-  "icons/apple-touch-icon.png?v=logo3",
-  "icons/logo-transparente.png?v=logo3",
+  "styles.css?v=3.9.4-logo4",
+  "app.js?v=3.9.4-logo4",
+  "manifest.webmanifest?v=logo4",
+  "icon-192-logo4.png",
+  "icon-512-logo4.png",
+  "icon-maskable-512-logo4.png",
+  "apple-touch-icon-logo4.png",
+  "logo-transparente-logo4.png",
   "fundo/psyduck-pixel.webp",
   "fundo/kenny-pixel.webp",
   "fundo/deadpool-pixel.webp",
@@ -34,8 +34,9 @@ self.addEventListener("install", (event) => {
     caches.open(CACHE_NAME)
       // cache:"reload" — busca os arquivos novos na rede,
       // não o HTTP cache velho.
-      .then((cache) => cache.addAll(
-        SHELL.map((url) => new Request(url, { cache: "reload" }))))
+      // Um arquivo faltando não pode derrubar a casca inteira.
+      .then((cache) => Promise.allSettled(SHELL.map((url) =>
+        cache.add(new Request(url, { cache: "reload" })))))
       .then(() => self.skipWaiting())
       .catch(() => self.skipWaiting())
   );
