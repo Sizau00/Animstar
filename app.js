@@ -97,16 +97,19 @@ const statusLabelWithIcon = (status) =>
    ============================================================ */
 const TITLE_MODE_KEY = "animstar.titleMode.v1";
 const TITLE_VARIANTS_KEY = "animstar.titleVariants.v1";
+let titleModeMemory = null;
 function titleMode() {
+  if (titleModeMemory) return titleModeMemory;
   try {
-    return localStorage.getItem(TITLE_MODE_KEY) === "original"
+    titleModeMemory = localStorage.getItem(TITLE_MODE_KEY) === "original"
       ? "original" : "translated";
-  } catch { return "translated"; }
+  } catch { titleModeMemory = "translated"; }
+  return titleModeMemory;
 }
 function setTitleMode(mode) {
+  titleModeMemory = mode === "original" ? "original" : "translated";
   try {
-    localStorage.setItem(TITLE_MODE_KEY,
-      mode === "original" ? "original" : "translated");
+    localStorage.setItem(TITLE_MODE_KEY, titleModeMemory);
   } catch { /* preferência só nesta visita */ }
 }
 // TITLE_PURE_START
@@ -119,10 +122,17 @@ function pickDisplayTitle(variants, mode) {
     : (translated || original);
 }
 // TITLE_PURE_END
+let titleVariantsMemory = null;
 function loadTitleVariants() {
+  // Perf (523 itens): sem memo, cada displayTitleForItem fazia
+  // JSON.parse do cache inteiro (até 600 títulos) — milhares
+  // de parses por abertura da Minha lista.
+  if (titleVariantsMemory) return titleVariantsMemory;
   try {
-    return JSON.parse(localStorage.getItem(TITLE_VARIANTS_KEY) || "{}") || {};
-  } catch { return {}; }
+    titleVariantsMemory =
+      JSON.parse(localStorage.getItem(TITLE_VARIANTS_KEY) || "{}") || {};
+  } catch { titleVariantsMemory = {}; }
+  return titleVariantsMemory;
 }
 function rememberTitleVariants(source, externalId, variants) {
   if (!variants?.original && !variants?.translated) return;
@@ -140,8 +150,9 @@ function rememberTitleVariants(source, externalId, variants) {
     };
     const entries = Object.entries(all)
       .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 600);
+    titleVariantsMemory = Object.fromEntries(entries);
     localStorage.setItem(TITLE_VARIANTS_KEY,
-      JSON.stringify(Object.fromEntries(entries)));
+      JSON.stringify(titleVariantsMemory));
   } catch { /* cache de títulos é enfeite */ }
 }
 function titleVariantsFor(source, externalId) {
@@ -1187,16 +1198,22 @@ function isMiniSeasonSnapshot(snapshot) {
 
 const SEASON_LABEL_CACHE_KEY = "animstar.seasonLabels.v2";
 const seasonLabelMemory = new Map();
+let seasonLabelCacheMemory = null;
 function loadSeasonLabelCache() {
-  try { return JSON.parse(localStorage.getItem(SEASON_LABEL_CACHE_KEY) || "{}") || {}; }
-  catch { return {}; }
+  if (seasonLabelCacheMemory) return seasonLabelCacheMemory;
+  try {
+    seasonLabelCacheMemory =
+      JSON.parse(localStorage.getItem(SEASON_LABEL_CACHE_KEY) || "{}") || {};
+  } catch { seasonLabelCacheMemory = {}; }
+  return seasonLabelCacheMemory;
 }
 function saveSeasonLabelCache(cache) {
   try {
     const entries = Object.entries(cache)
       .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 400);
+    seasonLabelCacheMemory = Object.fromEntries(entries);
     localStorage.setItem(SEASON_LABEL_CACHE_KEY,
-      JSON.stringify(Object.fromEntries(entries)));
+      JSON.stringify(seasonLabelCacheMemory));
   } catch { /* cache só nesta visita */ }
 }
 async function fetchAnimeTitleAttrs(externalId) {
@@ -1412,7 +1429,8 @@ async function fetchMalAnime(kitsuId) {
   const key = String(kitsuId);
   const cached = loadMalCache()[key];
   if (cached && Date.now() - (cached.at || 0) < 24 * 60 * 60 * 1000
-      && (!cached.data || cached.data.durationFieldPresent)) {
+      && (!cached.data || (cached.data.durationFieldPresent
+      && cached.data.genresFieldPresent))) {
     return cached.data || null;
   }
   if (malInFlight.has(key)) return malInFlight.get(key);
@@ -1442,7 +1460,7 @@ async function fetchMalAnime(kitsuId) {
       if (!response) {
         response = await fetch(
           `${MAL_CONFIG.api}/anime/${encodeURIComponent(malId)}`
-          + "?fields=mean,broadcast,status,start_date,num_episodes,title,main_picture,average_episode_duration",
+          + "?fields=mean,broadcast,status,start_date,num_episodes,title,main_picture,average_episode_duration,genres,num_scoring_users",
           { headers: { "X-MAL-CLIENT-ID": MAL_CONFIG.clientId } });
       }
       if (!response.ok) throw new Error(`MAL respondeu ${response.status}`);
@@ -1450,6 +1468,7 @@ async function fetchMalAnime(kitsuId) {
       const result = {
         malId: String(malId),
         mean: Number(data.mean) > 0 ? Number(data.mean) : null,
+        voteCount: Number(data.num_scoring_users) > 0 ? Number(data.num_scoring_users) : null,
         broadcast: malBroadcastToBrasilia(data.broadcast),
         status: data.status || null,
         startDate: data.start_date || null,
@@ -1463,6 +1482,12 @@ async function fetchMalAnime(kitsuId) {
         // null e o site usa a Kitsu, sem erro na tela.
         durationMinutes: malDurationMinutes(data.average_episode_duration),
         durationFieldPresent: "average_episode_duration" in data,
+        genres: Array.isArray(data.genres)
+          ? data.genres.map((g) => typeof g === "string" ? g : g?.name)
+              .filter(Boolean)
+              .map((name) => (typeof GENRE_PT !== "undefined" && GENRE_PT[name]) || name)
+          : null,
+        genresFieldPresent: "genres" in data,
       };
       loadMalCache()[key] = { at: Date.now(), data: result };
       saveMalCache();
@@ -1513,8 +1538,8 @@ function lazyMalRating(ratingEl, sourceEl, kitsuId) {
     const label = malMeanLabel(mal?.mean);
     if (!label || !ratingEl.isConnected) return;
     ratingEl.textContent = `★ ${label}`;
-    ratingEl.setAttribute("aria-label", `Nota ${label} de 10 no MyAnimeList`);
-    if (sourceEl) sourceEl.textContent = "MAL";
+    ratingEl.setAttribute("aria-label", `Nota ${label} de 10`);
+    if (sourceEl) sourceEl.textContent = "";
   };
   if (malRatingObserver) {
     ratingEl._malRatingJob = job;
@@ -1536,6 +1561,86 @@ function formatDate(startDate) {
     timeZone: "UTC",
   }).format(date);
 }
+
+/* Data placeholder de ano (2026-12-31, caso Alya Season 2):
+   fonte que só sabe o ano grava 01/01 ou 31/12 daquele ano
+   (Kitsu/MAL/TMDB). Com status de ainda-não-lançado, esse dia
+   NÃO é estreia exata: não mostrar dia, não virar "Estreia
+   hoje", não entrar no calendário com data nem na roleta.
+   Lançamento real em 01/01 ou 31/12 já lançado (status
+   current/finished/released/ended/returning) continua exato.
+   Sem status, só tratamos como placeholder se a data ainda
+   está no futuro (mostrar só o ano nunca inventa dia). */
+// PLACEHOLDER_DATE_PURE_START
+function isYearPlaceholderDate(date, status, todayKey) {
+  const d = String(date || "").slice(0, 10);
+  if (!/^\d{4}-(01-01|12-31)$/.test(d)) return false;
+  const st = String(status || "").trim().toLowerCase();
+  if (["current", "finished", "ended", "returning series",
+    "released", "currently_airing", "finished_airing"].includes(st)) {
+    return false;
+  }
+  if (["upcoming", "tba", "unreleased", "announced", "planned",
+    "in production", "post production", "not_yet_aired"].includes(st)) {
+    return true;
+  }
+  return Boolean(todayKey && d > todayKey);
+}
+function exactReleaseDate(date, status, todayKey) {
+  const d = String(date || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return null;
+  return isYearPlaceholderDate(d, status, todayKey) ? null : d;
+}
+function releaseDateLabel(date, status, todayKey) {
+  const d = String(date || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return null;
+  if (isYearPlaceholderDate(d, status, todayKey)) {
+    // Placeholder futuro: o ano é o dado; vencido/hoje com
+    // status upcoming é dado velho (ex.: adiado) — "Em breve",
+    // sem afirmar ano que já passou nem dia que não existe.
+    return todayKey && d > todayKey ? d.slice(0, 4) : "Em breve";
+  }
+  const parsed = new Date(`${d}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Intl.DateTimeFormat("pt-BR", {
+    day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
+  }).format(parsed);
+}
+// PLACEHOLDER_DATE_PURE_END
+/* Cascata de fontes (pedido dele 2026-12-31): anime data e
+   duração MAL > Kitsu > TMDB. Placeholder não é data exata:
+   se a fonte prioritária só tem placeholder e a próxima tem
+   dia exato, vale o dia exato; sem exato em nenhuma, vale o
+   ano futuro do placeholder; sem nada, "Em breve"/null —
+   nunca chute. */
+// CASCADE_PURE_START
+function pickReleaseCascade(candidates, todayKey) {
+  const list = (candidates || []).filter((c) => c && c.date);
+  for (const c of list) {
+    const exact = exactReleaseDate(c.date, c.status, todayKey);
+    if (exact) return { label: releaseDateLabel(exact, c.status, todayKey),
+      date: exact, source: c.source, exact: true };
+  }
+  for (const c of list) {
+    const label = releaseDateLabel(c.date, c.status, todayKey);
+    if (label && label.length === 4) {
+      return { label, date: null, source: c.source, exact: false };
+    }
+  }
+  if (list.length) return { label: "Em breve", date: null,
+    source: list[0].source, exact: false };
+  return { label: null, date: null, source: null, exact: false };
+}
+function pickDurationCascade(candidates) {
+  for (const c of candidates || []) {
+    const minutes = Number(c?.minutes);
+    if (Number.isFinite(minutes) && minutes > 0) {
+      return { minutes: Math.round(minutes), source: c.source };
+    }
+  }
+  return { minutes: null, source: null };
+}
+// CASCADE_PURE_END
 
 /* ============================================================
    v12 — Classificação indicativa, gêneros, avaliações,
@@ -2071,6 +2176,11 @@ function saveMetaCache() {
 
 /* Gêneros/classificação de um item: banco (SQL v6) → cache. */
 function itemGenres(item) {
+  // Cascata gêneros anime: MAL > salvo/Kitsu > cache.
+  if (item?.media_type === "anime" && item?.source === "kitsu") {
+    const malGenres = loadMalCache()[String(item.external_id)]?.data?.genres;
+    if (Array.isArray(malGenres) && malGenres.length) return malGenres;
+  }
   if (Array.isArray(item?.genres) && item.genres.length) return item.genres;
   return metaCache.get(durationCacheKey(item.source, item.external_id))?.genres || null;
 }
@@ -2464,14 +2574,20 @@ async function ensureItemDurations(items) {
   }
 
   const missingTmdb = missing.filter((item) => item.source === "tmdb");
-  for (const item of missingTmdb) {
-    try {
-      const detail = await fetchTmdbDetail(MEDIA_TYPES[item.media_type], item.external_id);
-      applyTmdbMetaToItem(item, detail);
-    } catch {
-      durationCache.set(durationCacheKey(item.source, item.external_id), null);
-    }
-  }
+  let tmdbCursor = 0;
+  await Promise.all(Array.from(
+    { length: Math.min(4, missingTmdb.length) }, async () => {
+      while (tmdbCursor < missingTmdb.length) {
+        const item = missingTmdb[tmdbCursor]; tmdbCursor += 1;
+        try {
+          const detail = await fetchTmdbDetail(
+            MEDIA_TYPES[item.media_type], item.external_id);
+          applyTmdbMetaToItem(item, detail);
+        } catch {
+          durationCache.set(durationCacheKey(item.source, item.external_id), null);
+        }
+      }
+    }));
   if (missing.length) { saveDurationCache(); saveSeasonCountsCache(); }
 
   /* 3.9.2 item 196: duração do MAL p/ todo anime da lista
@@ -2484,11 +2600,13 @@ async function ensureItemDurations(items) {
     item.source === "kitsu" && item.media_type === "anime"
     && (episodesWatched(item) > 0 || item.status === "want"
       || item.status === "completed")
-    && !malDurationForItem(item)
+    && (!malDurationForItem(item) || !itemGenres(item)
+      || !loadMalCache()[String(item.external_id)]?.data?.genres?.length)
     && !malDurationTried.has(String(item.external_id)))
     .sort((a, b) =>
-      (itemDurationMinutes(a) ? 1 : 0) - (itemDurationMinutes(b) ? 1 : 0))
-    .slice(0, 24);
+      ((itemDurationMinutes(a) && itemGenres(a)) ? 1 : 0)
+      - ((itemDurationMinutes(b) && itemGenres(b)) ? 1 : 0))
+    .slice(0, 48);
   malCandidates.forEach((item) =>
     malDurationTried.add(String(item.external_id)));
   let malCursor = 0;
@@ -2497,7 +2615,11 @@ async function ensureItemDurations(items) {
       while (malCursor < malCandidates.length) {
         const item = malCandidates[malCursor];
         malCursor += 1;
-        await fetchMalAnime(item.external_id).catch(() => null);
+        const mal = await fetchMalAnime(item.external_id).catch(() => null);
+        if (mal?.genres?.length) {
+          rememberItemMeta(item.source, item.external_id,
+            { genres: mal.genres });
+        }
       }
     }));
 
@@ -2522,7 +2644,10 @@ async function ensureItemDurations(items) {
         if (!item.total_seasons && item._metaTotalSeasons) patch.total_seasons = item._metaTotalSeasons;
       }
       if (genresColumnAvailable !== false) {
-        if (!item.genres && itemGenres(item)) patch.genres = itemGenres(item);
+        if (itemGenres(item)
+            && JSON.stringify(item.genres || []) !== JSON.stringify(itemGenres(item))) {
+          patch.genres = itemGenres(item);
+        }
         if (!item.age_rating && itemAgeRating(item)) patch.age_rating = itemAgeRating(item).label;
       }
       if (!Object.keys(patch).length) continue;
@@ -3141,7 +3266,7 @@ function createAvatar(sizeClass = "") {
 // Estreia hoje POR ABA: { anime: [], series: [], movie: [] }
 let homeTodayTitles = (() => {
   try {
-    const saved = JSON.parse(localStorage.getItem("animstar.homeToday.v2") || "null");
+    const saved = JSON.parse(localStorage.getItem("animstar.homeToday.v3") || "null");
     return saved?.date === localDateKey(new Date()) && saved.titles
       ? saved.titles : null;
   } catch { return null; }
@@ -3384,10 +3509,6 @@ function buildRatingAveragesBox(normalized) {
     row.appendChild(button);
   });
   box.appendChild(row);
-  const note = document.createElement("p");
-  note.className = "profile-box__note";
-  note.textContent = "Médias separadas por tipo — toque numa média para abrir o quadro com a distribuição das notas de 1 a 10.";
-  box.appendChild(note);
   return box;
 }
 
@@ -3450,14 +3571,12 @@ function buildTopGenresBox(normalized, { limit = 3, expandable = false } = {}) {
     });
     box.appendChild(toggle);
   }
-  const note = document.createElement("p");
-  note.className = "profile-box__note";
-  note.textContent =
-    "Como conta: cada título que você já começou ou terminou soma 1 para cada gênero dele (gêneros da Kitsu/TMDB)."
-    + (unknownTitles
-      ? ` ${unknownTitles} ${unknownTitles === 1 ? "título ficou" : "títulos ficaram"} de fora por a fonte não informar os gêneros.`
-      : "");
-  box.appendChild(note);
+  if (unknownTitles) {
+    const note = document.createElement("p");
+    note.className = "profile-box__note";
+    note.textContent = `${unknownTitles} fora`;
+    box.appendChild(note);
+  }
   return box;
 }
 
@@ -3505,10 +3624,7 @@ function buildRecentBox(normalized) {
     row.appendChild(button);
   });
   box.appendChild(row);
-  const note = document.createElement("p");
-  note.className = "profile-box__note";
-  note.textContent = "Pela última atividade registrada; título antigo sem registro usa a data de término ou a última atualização.";
-  box.appendChild(note);
+
   return box;
 }
 
@@ -3771,11 +3887,9 @@ async function renderWatchTime(box) {
   const note = document.createElement("p");
   note.className = "watch-time__note";
   note.textContent =
-    `Estimativa: ${totalEpisodes.toLocaleString("pt-BR")} ` +
-    `${totalEpisodes === 1 ? "episódio visto" : "episódios vistos"} de animes e séries` +
-    (totalMovies ? ` + ${totalMovies} ${totalMovies === 1 ? "filme assistido" : "filmes assistidos"}` : "") +
-    `, pela duração média de cada título.` +
-    (unknown ? ` ${unknown} ${unknown === 1 ? "título ficou" : "títulos ficaram"} de fora por a fonte não informar a duração.` : "");
+    `${totalEpisodes.toLocaleString("pt-BR")} episódios` +
+    (totalMovies ? ` · ${totalMovies} filmes` : "") +
+    (unknown ? ` · ${unknown} fora` : "");
   box.append(title, total, note);
 
   const list = document.createElement("ul");
@@ -5013,8 +5127,12 @@ function openMyList(item = null) {
     });
     syncDroppedFilterVisibility();
   }
+  // Perf: entrar na lista recomeça do primeiro lote (senão,
+  // depois de rolar/mostrar mais, cada volta recriava centenas
+  // de cards) e renderiza UMA vez — navigateTo já desenha a
+  // tela; o render extra daqui duplicava todo o trabalho.
+  if (!pendingListHighlightKey) resetListBatch();
   navigateTo({ name: "list" });
-  if (currentView === "list") renderMyList();
 }
 
 async function showMyListView({ scroll = true } = {}) {
@@ -5471,12 +5589,12 @@ function duplicateSignals(a, b) {
     || (title.similar && (epsEqual || (durationClose && genresStrong)));
   return { confident, possible, reasons, hashDist };
 }
-function findDuplicatePairs(descriptors, dismissed = new Set()) {
+function findDuplicatePairs(descriptors, dismissed = new Set(), candidates = null) {
   const pairs = [];
   const list = descriptors || [];
-  const candidates = typeof dupCandidatePairs === "function"
+  candidates = candidates || (typeof dupCandidatePairs === "function"
     ? dupCandidatePairs(list)
-    : list.flatMap((a, i) => list.slice(i + 1).map((b) => [a, b]));
+    : list.flatMap((a, i) => list.slice(i + 1).map((b) => [a, b])));
   candidates.forEach(([a, b]) => {
     const pairKey = [a.key, b.key].sort().join("||");
     if (dismissed.has(pairKey)) return;
@@ -5788,16 +5906,21 @@ function dupCandidatePairs(descriptors) {
   return pairs;
 }
 /* Só busca hash das capas dos pares candidatos, com teto. */
-async function enrichDuplicateCoverHashes(descriptors) {
+async function enrichDuplicateCoverHashes(descriptors, candidates = null) {
   const wanted = new Set();
-  dupCandidatePairs(descriptors).forEach(([a, b]) => {
+  (candidates || dupCandidatePairs(descriptors)).forEach(([a, b]) => {
     if (a.poster) wanted.add(a.poster);
     if (b.poster) wanted.add(b.poster);
   });
   const urls = [...wanted].slice(0, 160);
   const hashes = new Map();
-  await Promise.all(urls.map(async (url) => {
-    hashes.set(url, await coverHashForUrl(url));
+  // Perf: 160 capas de uma vez travavam a rolagem; 4 por vez.
+  let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(4, urls.length) }, async () => {
+    while (cursor < urls.length) {
+      const url = urls[cursor]; cursor += 1;
+      hashes.set(url, await coverHashForUrl(url));
+    }
   }));
   descriptors.forEach((d) => {
     if (d.poster && hashes.has(d.poster)) d.coverHash = hashes.get(d.poster);
@@ -5809,9 +5932,9 @@ async function enrichDuplicateCoverHashes(descriptors) {
    2019 x 2019 avisa; KonoSuba 2019 x Shrek 2001 não). Item
    da lista nem sempre tem ano guardado: busca o ano só dos
    candidatos a filme duplicado sem ano, com teto. */
-async function enrichDuplicateYears(descriptors) {
+async function enrichDuplicateYears(descriptors, candidates = null) {
   const wanted = new Map();
-  dupCandidatePairs(descriptors).forEach(([a, b]) => {
+  (candidates || dupCandidatePairs(descriptors)).forEach(([a, b]) => {
     const featureLike = (d) => Number(d.duration) >= 40
       && (!d.totalEpisodes || d.totalEpisodes === 1);
     if (!featureLike(a) || !featureLike(b)) return;
@@ -5851,9 +5974,10 @@ async function detectDuplicatePairs(items) {
     return dupDetectCache.pairs;
   }
   const descriptors = items.map(dupDescriptorForItem);
-  await enrichDuplicateYears(descriptors);
-  await enrichDuplicateCoverHashes(descriptors);
-  const pairs = findDuplicatePairs(descriptors, dupDismissedPairs());
+  const candidates = dupCandidatePairs(descriptors);
+  await enrichDuplicateYears(descriptors, candidates);
+  await enrichDuplicateCoverHashes(descriptors, candidates);
+  const pairs = findDuplicatePairs(descriptors, dupDismissedPairs(), candidates);
   dupDetectCache = { signature, pairs };
   return pairs;
 }
@@ -5894,6 +6018,21 @@ async function findCrossDuplicateForSnapshot(snapshot, mediaType, extraTitle = n
 }
 
 let duplicatesRenderToken = 0;
+let duplicatesIdleScheduled = false;
+function scheduleDuplicatesBox(allItems) {
+  // Perf: o detector (descritores de 523 itens + hash de até
+  // 160 capas) não pode competir com a abertura da lista;
+  // roda no tempo ocioso, uma vez, depois da primeira pintura.
+  if (duplicatesIdleScheduled) return;
+  duplicatesIdleScheduled = true;
+  const run = () => {
+    duplicatesIdleScheduled = false;
+    if (currentView === "list") renderDuplicatesBox(allItems);
+  };
+  if (typeof requestIdleCallback !== "undefined") {
+    requestIdleCallback(run, { timeout: 4000 });
+  } else setTimeout(run, 1200);
+}
 async function renderDuplicatesBox(allItems) {
   const box = document.getElementById("duplicados-box");
   if (!box) return;
@@ -6220,7 +6359,7 @@ function renderMyList() {
       + (visible.length !== all.length ? ` · ${visible.length} com os filtros` : "")
     : "";
   renderWantTime(all);
-  renderDuplicatesBox(all);
+  scheduleDuplicatesBox(all);
   grid.replaceChildren();
   state.replaceChildren();
   if (moreBox) { moreBox.replaceChildren(); moreBox.hidden = true; }
@@ -7428,6 +7567,43 @@ function matchAnimeOnTmdb(results, titles, year) {
 
 const animeWatchCache = new Map(); // kitsu id → watchProviders|null
 
+const animeTmdbMetaCache = new Map();
+/* TMDB é a última fonte do anime (MAL > Kitsu > TMDB) p/ data
+   e duração, só com casamento confiável (título exato +
+   animação + ano próximo, único). Data de série na TMDB é da
+   série inteira: p/ temporada >1 não serve como estreia da
+   temporada, então só filme/começo de cadeia usa a data. */
+async function fetchAnimeTmdbMeta(snapshot, attrs) {
+  const cacheKey = String(snapshot.externalId);
+  if (animeTmdbMetaCache.has(cacheKey)) return animeTmdbMetaCache.get(cacheKey);
+  let result = null;
+  try {
+    const isMovie = attrs?.subtype === "movie";
+    const titles = [attrs?.canonicalTitle, attrs?.titles?.en, snapshot.title];
+    const year = Number(String(attrs?.startDate || "").slice(0, 4)) || null;
+    const query = titles.find(Boolean);
+    if (query) {
+      const search = await tmdbFetch(`search/${isMovie ? "movie" : "tv"}`, {
+        query, include_adult: "false",
+      });
+      const match = matchAnimeOnTmdb(search.results, titles, year);
+      if (match) {
+        const detail = await fetchTmdbDetail(
+          isMovie ? MEDIA_TYPES.movie : MEDIA_TYPES.series, match.id);
+        const seasonNumber = Number(snapshot.seasonNumber) || null;
+        result = {
+          date: (isMovie || !seasonNumber || seasonNumber === 1)
+            ? (detail.releaseDate || detail.firstAirDate || null) : null,
+          status: detail.rawStatus || null,
+          minutes: detail.episodeDurationMinutes || detail.runtime || null,
+        };
+      }
+    }
+  } catch { result = null; }
+  animeTmdbMetaCache.set(cacheKey, result);
+  return result;
+}
+
 async function fetchAnimeWatchProviders(snapshot, attrs) {
   const cacheKey = String(snapshot.externalId);
   if (animeWatchCache.has(cacheKey)) return animeWatchCache.get(cacheKey);
@@ -7509,7 +7685,7 @@ function buildWatchSection(watchProviders, { honestEmpty = false } = {}) {
 
   const note = document.createElement("p");
   note.className = "detail__source-note";
-  note.textContent = "Disponibilidade no Brasil via TMDB (dados JustWatch) — pode mudar a qualquer momento.";
+  note.remove();
   section.appendChild(note);
   return section;
 }
@@ -7629,6 +7805,7 @@ async function fetchTmdbDetail(mediaType, externalId) {
     cast,
     tagline: (data.tagline || "").trim() || null,
     trailer,
+    rawStatus: data.status || null,
     watchProviders: normalizeWatchProviders(data["watch/providers"]?.results?.BR),
   };
 
@@ -8367,7 +8544,7 @@ function renderDetailListArea() {
   summary.textContent =
     `${statusLabelWithIcon(saved.status)}` +
     (progress ? ` · ${progress}` : "") +
-    (watchMinutes ? ` · ⏱ ${formatWatchTime(watchMinutes)} assistidos (estimativa)` : "") +
+    (watchMinutes ? ` · ⏱ ${formatWatchTime(watchMinutes)} assistidos` : "") +
     (saved.rating !== null && saved.rating !== undefined
       ? ` · sua nota ★ ${Number(saved.rating).toLocaleString("pt-BR")}`
       : "");
@@ -8951,7 +9128,7 @@ function renderTmdbDetail(detail, failed = false) {
         + (detail.voteCount ? ` (${detail.voteCount.toLocaleString("pt-BR")} votos)` : "")
       : null;
     if (mediaType.id === "series") {
-      const start = formatDate(detail.firstAirDate);
+      const start = releaseDateLabel(detail.firstAirDate, detail.rawStatus, localDateKey(new Date()));
       const year = detail.firstAirDate ? detail.firstAirDate.slice(0, 4) : null;
       facts.append(
         detailFact("Estreia", start),
@@ -8962,9 +9139,9 @@ function renderTmdbDetail(detail, failed = false) {
             : null),
         detailFact("Duração média do episódio",
           detail.episodeDurationMinutes
-            ? `~${detail.episodeDurationMinutes} min${detail.durationIsEstimate ? " (estimativa pela 1ª temporada)" : ""}`
+            ? `~${detail.episodeDurationMinutes} min`
             : null),
-        detailFact("Nota na TMDB", ratingText),
+        detailFact("Nota", ratingText),
         detailFact("Classificação indicativa", detail.ageRating?.full || null),
         detailFact("Criação", detail.creators.join(", ") || null),
         detailFact("Onde passa / passou", detail.networks.join(", ") || null),
@@ -8974,7 +9151,7 @@ function renderTmdbDetail(detail, failed = false) {
         facts.appendChild(detailFact("Último episódio", formatDate(detail.lastAirDate)));
       }
     } else {
-      const release = formatDate(detail.releaseDate);
+      const release = releaseDateLabel(detail.releaseDate, detail.rawStatus, localDateKey(new Date()));
       const year = detail.releaseDate ? detail.releaseDate.slice(0, 4) : null;
       const money = (value) => value
         ? value.toLocaleString("pt-BR", { style: "currency", currency: "USD", maximumFractionDigits: 0 })
@@ -8983,7 +9160,7 @@ function renderTmdbDetail(detail, failed = false) {
         detailFact("Lançamento", release),
         detailFact("Status", detail.statusLabel),
         detailFact("Duração", detail.runtime ? formatWatchTime(detail.runtime) : null),
-        detailFact("Nota na TMDB", ratingText),
+        detailFact("Nota", ratingText),
         detailFact("Classificação indicativa", detail.ageRating?.full || null),
         detailFact("Direção", detail.directors.join(", ") || null),
         detailFact("Produtoras", detail.companies.join(", ") || null),
@@ -8998,12 +9175,6 @@ function renderTmdbDetail(detail, failed = false) {
       { text: detail.overview, language: detail.overviewLanguage },
       snapshot, mediaType, "TMDB"
     );
-    if (detail.overview && detail.overviewLanguage === "en") {
-      const note = document.createElement("p");
-      note.className = "detail__source-note";
-      note.textContent = "A TMDB ainda não tem a sinopse em português deste título — por isso ela veio em inglês e foi traduzida automaticamente.";
-      info.appendChild(note);
-    }
 
     const watchSection = buildWatchSection(detail.watchProviders, { honestEmpty: true });
     if (watchSection) info.appendChild(watchSection);
@@ -9198,30 +9369,65 @@ function renderDetail(detail, failed = false) {
 
   if (detail) {
     const year = attrs.startDate ? attrs.startDate.slice(0, 4) : null;
-    const start = formatDate(attrs.startDate);
-    const end = formatDate(attrs.endDate);
+    const start = releaseDateLabel(attrs.startDate, attrs.status,
+      localDateKey(new Date()));
+    const end = isYearPlaceholderDate(attrs.endDate, attrs.status,
+      localDateKey(new Date())) ? null : formatDate(attrs.endDate);
     const rating = formatRating(attrs.averageRating);
     const facts = document.createElement("dl");
     facts.className = "detail__facts";
+    const launchFact = detailFact("Lançamento", start);
+    const episodesFact = detailFact("Episódios",
+      attrs.episodeCount
+        ? `${attrs.episodeCount}${attrs.episodeLength ? ` · ${attrs.episodeLength} min cada` : ""}`
+        : "Total ainda não informado");
     facts.append(
-      detailFact("Lançamento", start),
+      launchFact,
       detailFact("Status de exibição", AIRING_STATUS_PT[attrs.status] || attrs.status || null),
-      detailFact("Episódios",
-        attrs.episodeCount
-          ? `${attrs.episodeCount}${attrs.episodeLength ? ` · ${attrs.episodeLength} min cada` : ""}`
-          : "Total ainda não informado"),
+      episodesFact,
       (() => {
         // v27 item 102: nota do anime é a do MyAnimeList;
         // sem a chave do MAL, mostra a da Kitsu indicada.
         const fact = detailFact(
-          MAL_CONFIG.clientId ? "Nota no MyAnimeList" : "Nota na Kitsu",
+          "Nota",
           rating ? `★ ${rating} de 10` : null);
         if (MAL_CONFIG.clientId) {
           const dd = fact.querySelector("dd");
           const dt = fact.querySelector("dt");
-          fetchMalAnime(snapshot.externalId).then((mal) => {
-            if (mal?.durationMinutes) {
-              snapshot.episodeDurationMinutes = mal.durationMinutes;
+          fetchMalAnime(snapshot.externalId).then(async (mal) => {
+            const todayCascade = localDateKey(new Date());
+            let tmdbMeta = null;
+            const needTmdb = (!mal?.startDate && !attrs.startDate)
+              || (!mal?.durationMinutes && !attrs.episodeLength);
+            if (needTmdb) {
+              tmdbMeta = await fetchAnimeTmdbMeta(snapshot, attrs)
+                .catch(() => null);
+            }
+            const pickedDate = pickReleaseCascade([
+              { source: "MAL", date: mal?.startDate, status: mal?.status },
+              { source: "Kitsu", date: attrs.startDate, status: attrs.status },
+              { source: "TMDB", date: tmdbMeta?.date, status: tmdbMeta?.status },
+            ], todayCascade);
+            const pickedDuration = pickDurationCascade([
+              { source: "MAL", minutes: mal?.durationMinutes },
+              { source: "Kitsu", minutes: attrs.episodeLength },
+              { source: "TMDB", minutes: tmdbMeta?.minutes },
+            ]);
+            if (pickedDuration.minutes) {
+              snapshot.episodeDurationMinutes = pickedDuration.minutes;
+            }
+            if (pickedDate.date) snapshot.releaseDate = pickedDate.date;
+            const launchDd = launchFact.querySelector("dd");
+            if (launchDd?.isConnected && pickedDate.label) {
+              launchDd.textContent = pickedDate.label;
+              launchDd.classList.remove("detail__unknown");
+            }
+            const episodesDd = episodesFact.querySelector("dd");
+            if (episodesDd?.isConnected && attrs.episodeCount
+                && pickedDuration.minutes) {
+              episodesDd.textContent =
+                `${attrs.episodeCount} · ${pickedDuration.minutes} min cada`;
+              episodesDd.classList.remove("detail__unknown");
             }
             const label = malMeanLabel(mal?.mean);
             if (!dd.isConnected) return;
@@ -9229,7 +9435,7 @@ function renderDetail(detail, failed = false) {
               dd.textContent = `★ ${label} de 10`;
               dd.classList.remove("detail__unknown");
             } else {
-              dt.textContent = "Nota na Kitsu";
+              dt.textContent = "Nota";
             }
           }).catch(() => {});
         }
@@ -10021,13 +10227,12 @@ function createCard(entry, mediaType = activeMedia(), { showFormat = false } = {
     ratingEl.textContent = `★ ${rating}`;
     // Fonte indicada na tela (v27 item 102): anime = MAL
     // (reserva Kitsu enquanto a chave não liga), série/filme = TMDB.
-    ratingSourceEl.textContent = isTmdb ? "TMDB" : "Kitsu";
-    ratingEl.setAttribute("aria-label",
-      `Nota ${rating} de 10 (${ratingSourceEl.textContent})`);
+    ratingSourceEl.textContent = "";
+    ratingEl.setAttribute("aria-label", `Nota ${rating} de 10`);
   } else {
     ratingEl.classList.add("card__rating--none");
     ratingEl.textContent = "sem nota ainda";
-    ratingSourceEl.textContent = isTmdb ? "TMDB" : "Kitsu";
+    ratingSourceEl.textContent = "";
   }
   ratingEl.classList.add("card__rating-chip");
   posterButton.querySelector(".card__poster-wrap")?.appendChild(ratingEl);
@@ -10041,10 +10246,11 @@ function createCard(entry, mediaType = activeMedia(), { showFormat = false } = {
   const rawDate = isTmdb
     ? (entry.first_air_date || entry.release_date)
     : attrs.startDate;
-  const date = formatDate(rawDate);
+  const todayCard = localDateKey(new Date());
+  const date = releaseDateLabel(rawDate, snapshot.status, todayCard);
   if (date) {
     const dateEl = document.createElement("span");
-    const isFuture = rawDate && rawDate > localDateKey(new Date());
+    const isFuture = rawDate && rawDate > todayCard;
     dateEl.textContent = isFuture ? `Estreia: ${date}` : date;
     if (isFuture) dateEl.className = "card__release";
     meta.appendChild(dateEl);
@@ -10314,26 +10520,30 @@ function starConfetti(host) {
   setTimeout(() => box.remove(), 2400);
 }
 
-/* 210/211 + correção 2026-12-31: roleta MANUAL. Nada gira
-   sozinho ao abrir: a pessoa arrasta (mouse ou dedo) ou usa a
-   roda do mouse, a faixa segue com inércia, clica ao passar
-   cada capa e para onde cair — o título no centro ao parar
-   é o resultado. Setas + Enter funcionam no teclado.
-   Resolve o índice sorteado em items, ou -1 se cancelarem. */
+/* 210/211 + correção 2026-12-31 (16:53): a pessoa dá o
+   empurrão inicial (arrastar/flick com mouse ou dedo, roda do
+   mouse, setas ou Enter) e aí a roleta roda AUTOMATICAMENTE
+   como antes: acelera do gesto, desacelera com cliques e cai
+   num título ALEATÓRIO do pool (já filtrado p/ só lançados
+   comprovados). Não gira sozinha ao abrir e não exige
+   arrastar até escolher. A força do flick influencia
+   velocidade/duração, nunca o vencedor (sorteado uniforme
+   no momento do empurrão). */
 let rouletteSpinCancel = null;
 function manualRouletteStrip(content, items) {
   return new Promise((resolve) => {
     if (items.length < 2) { resolve(items.length ? 0 : -1); return; }
-    // Pool embaralhado repetido: dá pra arrastar pros dois lados.
+    // Pool embaralhado repetido: faixa longa pros dois lados.
     const shuffled = items.map((item, idx) => ({ ...item, idx }))
       .sort(() => Math.random() - 0.5);
-    const cycles = Math.max(8, Math.ceil(72 / shuffled.length));
+    const cycles = Math.max(4, Math.ceil(168 / shuffled.length));
     const sequence = Array.from({ length: cycles }, () => shuffled).flat();
     const wrap = document.createElement("div");
     wrap.className = "roulette-spin";
     wrap.tabIndex = 0;
     wrap.setAttribute("role", "slider");
-    wrap.setAttribute("aria-label", "Roleta: arraste para girar e solte para parar");
+    wrap.setAttribute("aria-label",
+      "Roleta: arraste e solte para girar, ou aperte Enter");
     const marker = document.createElement("div");
     marker.className = "roulette-spin__marker";
     marker.textContent = "▼";
@@ -10365,16 +10575,16 @@ function manualRouletteStrip(content, items) {
     const step = 104; // largura da capa + respiro (ver CSS)
     const viewport = wrap.clientWidth || 320;
     const centerX = (index) => (viewport - 96) / 2 - index * step;
-    let pos = Math.floor(sequence.length / 2);
-    let x = centerX(pos);
-    let velocity = 0; // px/ms
+    const currentIndex = () =>
+      Math.round(((viewport - 96) / 2 - x) / step);
+    let x = centerX(Math.floor(sequence.length / 2));
+    let velocity = 0; // px/ms do gesto
     let dragging = false;
-    let interacted = false;
-    let raf = 0; let done = false; let lastIndex = pos;
-    let settleTimer = 0;
+    let spinning = false;
+    let raf = 0; let done = false; let lastIndex = currentIndex();
     const apply = () => {
       track.style.transform = `translateX(${x}px)`;
-      const index = Math.round(((viewport - 96) / 2 - x) / step);
+      const index = currentIndex();
       if (index !== lastIndex) { lastIndex = index; playRouletteClick(); }
     };
     apply();
@@ -10382,7 +10592,6 @@ function manualRouletteStrip(content, items) {
       if (done) return;
       done = true;
       cancelAnimationFrame(raf);
-      clearTimeout(settleTimer);
       if (rouletteSpinCancel === cancel) rouletteSpinCancel = null;
       resolve(landedIndex);
     };
@@ -10391,86 +10600,131 @@ function manualRouletteStrip(content, items) {
     const clampX = () => {
       const min = centerX(sequence.length - 2);
       const max = centerX(1);
-      if (x < min) { x = min; velocity = 0; }
-      if (x > max) { x = max; velocity = 0; }
+      if (x < min) x = min;
+      if (x > max) x = max;
     };
-    const snapAndFinish = () => {
-      const index = Math.min(sequence.length - 2, Math.max(1,
-        Math.round(((viewport - 96) / 2 - x) / step)));
-      const target = centerX(index);
-      const from = x; const started = performance.now();
+
+    /* Empurrão dado: sorteia o vencedor (uniforme) e anima a
+       faixa até uma ocorrência dele, desacelerando. direction:
+       -1 = faixa anda p/ esquerda (índice sobe), +1 = direita.
+       strength: força do flick (px/ms aprox.), só muda
+       distância/duração. */
+    const launchSpin = (direction, strength) => {
+      if (done || spinning) return;
+      spinning = true;
+      ensureAudio();
+      const winnerIdx = Math.floor(Math.random() * items.length);
+      const fromIndex = currentIndex();
+      const force = Math.min(1, Math.abs(strength || 0) / 1.6);
+      const travel = Math.round(30 + force * 18 + Math.random() * 6);
+      const desired = direction < 0
+        ? fromIndex + travel : fromIndex - travel;
+      // Ocorrência do vencedor mais perto do destino desejado,
+      // sempre no sentido do empurrão e longe da largada.
+      let target = -1; let best = Infinity;
+      sequence.forEach((item, index) => {
+        if (item.idx !== winnerIdx) return;
+        const dist = direction < 0 ? index - fromIndex : fromIndex - index;
+        if (dist < 18) return;
+        const score = Math.abs(index - desired);
+        if (score < best) { best = score; target = index; }
+      });
+      if (target < 0) { // faixa curta demais no sentido: usa a última
+        target = direction < 0 ? sequence.length - 2 : 1;
+      }
+      const targetX = centerX(target);
+      if (prefersReducedMotion()) {
+        x = targetX; apply();
+        track.children[target]?.classList.add("is-chosen");
+        playRouletteLand();
+        setTimeout(() => finish(sequence[target].idx), 250);
+        return;
+      }
+      const duration = 2900 + force * 1300; // ~2,9s a 4,2s
+      const fromX = x;
+      const started = performance.now();
       const anim = (now) => {
         if (done) return;
-        const t = Math.min(1, (now - started) / 220);
-        x = from + (target - from) * (1 - Math.pow(1 - t, 3));
+        const t = Math.min(1, (now - started) / duration);
+        // Desacelera suave até parar no vencedor (como antes).
+        const eased = 1 - Math.pow(1 - t, 2.6);
+        x = fromX + (targetX - fromX) * eased;
         apply();
         if (t < 1) raf = requestAnimationFrame(anim);
         else {
-          track.children[index]?.classList.add("is-chosen");
+          track.children[target]?.classList.add("is-chosen");
           playRouletteLand();
-          setTimeout(() => finish(sequence[index].idx), 350);
+          setTimeout(() => finish(sequence[target].idx), 350);
         }
       };
+      cancelAnimationFrame(raf);
       raf = requestAnimationFrame(anim);
     };
-    const inertia = () => {
-      let last = performance.now();
-      const frame = (now) => {
-        if (done || dragging) return;
-        const dt = Math.min(50, now - last); last = now;
-        x += velocity * dt;
-        velocity *= Math.pow(0.94, dt / 16.7); // atrito
-        clampX(); apply();
-        if (Math.abs(velocity) > 0.02) raf = requestAnimationFrame(frame);
-        else if (interacted) snapAndFinish();
-      };
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(frame);
-    };
+
     let lastPointerX = 0; let lastPointerT = 0;
+    let startPointerX = 0; let dragDistance = 0;
     wrap.addEventListener("pointerdown", (event) => {
-      dragging = true; interacted = true;
-      velocity = 0;
-      cancelAnimationFrame(raf); clearTimeout(settleTimer);
-      lastPointerX = event.clientX; lastPointerT = performance.now();
+      if (spinning || done) return;
+      dragging = true;
+      velocity = 0; dragDistance = 0;
+      cancelAnimationFrame(raf);
+      startPointerX = lastPointerX = event.clientX;
+      lastPointerT = performance.now();
       wrap.setPointerCapture?.(event.pointerId);
       ensureAudio();
       event.preventDefault();
     });
     wrap.addEventListener("pointermove", (event) => {
-      if (!dragging) return;
+      if (!dragging || spinning) return;
       const now = performance.now();
       const dx = event.clientX - lastPointerX;
       const dt = Math.max(1, now - lastPointerT);
       x += dx; clampX(); apply();
-      velocity = 0.7 * velocity + 0.3 * (dx / dt);
+      dragDistance = event.clientX - startPointerX;
+      velocity = 0.65 * velocity + 0.35 * (dx / dt);
       lastPointerX = event.clientX; lastPointerT = now;
     });
     const release = () => {
       if (!dragging) return;
       dragging = false;
-      // Soltou parado: para onde está. Soltou com força: inércia.
-      if (Math.abs(velocity) > 0.05 && !prefersReducedMotion()) inertia();
-      else snapAndFinish();
+      if (spinning || done) return;
+      // Gesto parado há um tempo não é flick: força mínima,
+      // mas arrastou = empurrou, a roleta roda sozinha.
+      const stale = performance.now() - lastPointerT > 140;
+      const flick = stale ? 0 : velocity;
+      if (Math.abs(dragDistance) < 10 && Math.abs(flick) < 0.08) {
+        // Toque sem arrastar: volta pro centro e espera o gesto.
+        const index = Math.min(sequence.length - 2,
+          Math.max(1, currentIndex()));
+        x = centerX(index); apply();
+        return;
+      }
+      const direction = (flick || dragDistance) < 0 ? -1 : 1;
+      const strength = Math.max(Math.abs(flick),
+        Math.min(1.2, Math.abs(dragDistance) / 260));
+      launchSpin(direction, strength);
     };
     wrap.addEventListener("pointerup", release);
     wrap.addEventListener("pointercancel", release);
     wrap.addEventListener("wheel", (event) => {
       event.preventDefault();
-      interacted = true; ensureAudio();
-      velocity -= (event.deltaY + event.deltaX) * 0.004;
-      clearTimeout(settleTimer);
-      inertia();
+      if (spinning || done) return;
+      const delta = event.deltaY + event.deltaX;
+      if (!delta) return;
+      launchSpin(delta > 0 ? -1 : 1,
+        Math.min(1.6, Math.abs(delta) / 220));
     }, { passive: false });
     wrap.addEventListener("keydown", (event) => {
-      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-        event.preventDefault(); interacted = true; ensureAudio();
-        x += event.key === "ArrowLeft" ? step : -step;
-        clampX(); apply();
-        clearTimeout(settleTimer);
-        settleTimer = setTimeout(snapAndFinish, 900);
-      } else if (event.key === "Enter" && interacted) {
-        event.preventDefault(); snapAndFinish();
+      if (spinning || done) return;
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        launchSpin(-1, 0.9);
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        launchSpin(-1, 0.9);
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        launchSpin(1, 0.9);
       }
     });
   });
@@ -10617,7 +10871,7 @@ function renderSurpriseResult(candidate, mediaType, affinity) {
     metaParts.push(`★ ${Number(snapshot.vote).toLocaleString("pt-BR",
       { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`);
   }
-  const date = formatDate(snapshot.releaseDate);
+  const date = releaseDateLabel(snapshot.releaseDate, snapshot.status, localDateKey(new Date()));
   if (date) metaParts.push(date);
   if (snapshot.totalEpisodes) metaParts.push(`${snapshot.totalEpisodes} ep.`);
   meta.textContent = metaParts.join(" · ") || mediaType.label;
@@ -10726,9 +10980,9 @@ async function drawSurprise() {
     const withoutLast = available.filter((candidate) => candidate.key !== lastSurpriseKey);
     const stripPool = (withoutLast.length ? withoutLast : available).slice(0, 24);
     if (!stripPool.length) throw new Error("sorteio sem candidatos");
-    // Roleta manual: quem gira é a pessoa, arrastando.
+    // Empurrão manual, giro automático até o aleatório.
     document.getElementById("surprise-title").textContent =
-      "Arraste a roleta 🎲";
+      "Arraste para girar 🎲";
     const landedIdx = await manualRouletteStrip(
       document.getElementById("surprise-content"),
       stripPool.map((candidate) => ({
@@ -10764,12 +11018,19 @@ let rouletteTimer = null;
 // ROULETTE_RELEASED_PURE_START
 function isProvenReleased217(meta, todayKey) {
   if (!meta || !todayKey) return false;
-  const date = String(meta.date || "").slice(0, 10);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date <= todayKey;
   const last = String(meta.lastEpisodeDate || "").slice(0, 10);
   if (/^\d{4}-\d{2}-\d{2}$/.test(last) && last <= todayKey) return true;
   if ((Number(meta.watchedEpisodes) || 0) > 0) return true;
   const status = String(meta.status || "").trim().toLowerCase();
+  // Placeholder de ano / status upcoming não prova lançamento,
+  // mesmo se o dia gravado (31/12) já chegou — caso Alya S2.
+  if (isYearPlaceholderDate(meta.date, status, todayKey)) return false;
+  if (["upcoming", "tba", "unreleased", "announced", "planned",
+    "in production", "post production", "not_yet_aired"].includes(status)) {
+    return false;
+  }
+  const date = String(meta.date || "").slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date <= todayKey;
   return ["current", "finished", "ended", "returning series",
     "released"].includes(status);
 }
@@ -10779,7 +11040,13 @@ async function ensureReleaseDates217(items) {
   const cache = loadReleaseDateCache();
   const metaOf = (item) => {
     const cached = cache[`${item.source}:${item.external_id}`] || {};
+    const malCached = item.media_type === "anime"
+      ? loadMalCache()[String(item.external_id)]?.data : null;
     return { ...cached,
+      // Cascata anime: MAL manda na data/status quando já
+      // conhecido; Kitsu é a reserva (placeholder nunca prova).
+      ...(malCached?.startDate ? { date: malCached.startDate,
+        status: malCached.status || cached.status } : {}),
       watchedEpisodes: typeof episodesWatched === "function"
         ? episodesWatched(item) : (Number(item.current_episode) || 0) };
   };
@@ -10848,7 +11115,7 @@ async function openRoulette() {
     content.appendChild(note);
     return;
   }
-  title.textContent = "Arraste a roleta 🎲";
+  title.textContent = "Arraste para girar 🎲";
   content.replaceChildren();
   const stage = document.createElement("p");
   stage.className = "roulette-stage"; stage.setAttribute("aria-live", "polite");
@@ -10882,7 +11149,7 @@ async function openRoulette() {
     actions.append(open, again);
     content.appendChild(actions);
   };
-  // 211: mesma roleta manual do Me surpreenda.
+  // 211: mesma roleta do Me surpreenda (empurrão + giro automático).
   if (want.length === 1) { finish(); return; }
   const token = ++surpriseToken;
   manualRouletteStrip(content, want.map((item) => ({
@@ -12072,8 +12339,11 @@ function titleSuggestionButton(entry, mediaType) {
   name.textContent = snapshot.title;
   const meta = document.createElement("span");
   meta.className = "search-suggestion__meta";
-  const year = snapshot.releaseDate ? String(snapshot.releaseDate).slice(0, 4) : null;
-  meta.textContent = [mediaType.singular, year].filter(Boolean).join(" · ");
+  const year = snapshot.releaseDate
+    ? releaseDateLabel(snapshot.releaseDate, snapshot.status,
+        localDateKey(new Date())) : null;
+  meta.textContent = [mediaType.singular,
+    year && year.length === 4 ? year : null].filter(Boolean).join(" · ");
   texts.append(name, meta);
   const tag = document.createElement("span");
   tag.className = "search-suggestion__tag";
@@ -12300,7 +12570,7 @@ function renderPerson(person) {
     bioTitle.textContent = "Biografia";
     const note = document.createElement("p");
     note.className = "detail__synopsis";
-    note.textContent = "A TMDB ainda não tem biografia desta pessoa.";
+    note.textContent = "Sem biografia.";
     info.append(bioTitle, note);
   }
   layout.appendChild(info);
@@ -12360,12 +12630,12 @@ function renderPerson(person) {
   else {
     const note = document.createElement("p");
     note.className = "detail__synopsis";
-    note.textContent = "A TMDB não lista filmes nem séries desta pessoa.";
+    note.textContent = "Sem títulos listados.";
     content.appendChild(note);
   }
   const source = document.createElement("p");
   source.className = "detail__source-note";
-  source.textContent = "Dados da pessoa e dos títulos: TMDB.";
+  source.remove();
   content.appendChild(source);
   refreshCardButtons();
   applyPendingScroll();
@@ -14034,8 +14304,8 @@ function buildAchievementsBox(stats, { own = false } = {}) {
   const levelNote = document.createElement("p");
   levelNote.className = "achievements__level-note";
   levelNote.textContent = nextLevel
-    ? `${formatWatchTime(s.minutes)} assistidos (estimativa). Faltam cerca de ${Math.ceil(result.hoursToNext).toLocaleString("pt-BR")}h para virar ${nextLevel.name}.`
-    : `${formatWatchTime(s.minutes)} assistidos (estimativa). Nível máximo alcançado! 👑`;
+    ? `${formatWatchTime(s.minutes)} assistidos. Faltam cerca de ${Math.ceil(result.hoursToNext).toLocaleString("pt-BR")}h para virar ${nextLevel.name}.`
+    : `${formatWatchTime(s.minutes)} assistidos. Nível máximo alcançado! 👑`;
   headText.append(levelName, levelNote);
   head.append(icon, headText);
   box.appendChild(head);
@@ -15750,7 +16020,7 @@ const HELP_CONTENT = {
       ["🕐 Buscas recentes e 📲 instalar o app",
         "Suas 4 buscas mais recentes ficam embaixo da caixa de busca, num toque para repetir — guardadas só neste aparelho, com botão para limpar. Busca nova empurra a mais antiga para fora, e repetir uma busca traz ela de volta para o começo. No celular, o cartão “ANIMSTAR na tela inicial” instala o aplicativo (no iPhone: Compartilhar → Adicionar à Tela de Início); o × esconde o convite por 30 dias."],
       ["🎲 Me surpreenda",
-        "O botão abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. O sorteio respeita a ordem das temporadas: 1ª temporada para quem ainda não assistiu, 2ª só depois de concluir a 1ª, e assim por diante — nunca pula temporada. Visitante sorteia por popularidade e nota, só começo de história. A roleta é manual: arraste as capas, ela gira com barulhinho de cliques e para onde cair; o botão 🔊/🔇 na janelinha liga e desliga o som (vale também para o sininho de conquista)."],
+        "O botão abaixo da busca sorteia um título da aba aberta. Se você estiver logado, o sorteio pesa para os gêneros que você mais assiste e avalia bem — e nunca joga um título que já está na sua lista. O sorteio respeita a ordem das temporadas: 1ª temporada para quem ainda não assistiu, 2ª só depois de concluir a 1ª, e assim por diante — nunca pula temporada. Visitante sorteia por popularidade e nota, só começo de história. Você arrasta as capas para dar o empurrão e a roleta roda sozinha com barulhinho de cliques até cair num título aleatório; o botão 🔊/🔇 na janelinha liga e desliga o som (vale também para o sininho de conquista)."],
       ["🏆 Ranking ANIMSTAR",
         "Na página inicial fica o top 5 em tempo assistido — mas só entra quem ligou “Aparecer no ranking” no próprio perfil. Ninguém aparece sem escolher. Se você ligou, embaixo do top 5 aparece a sua colocação, mesmo fora dos cinco primeiros. Toque numa pessoa para abrir o perfil dela."],
       ["🎮 Jogos e ⭐ Calçada da Fama",
@@ -15760,7 +16030,7 @@ const HELP_CONTENT = {
       ["🔔 Notificações",
         "O sininho no topo avisa dentro do app: novo seguidor, amizade formada, resposta e curtida nos seus comentários, desafio de Crossover, episódio novo de título da sua lista, indicação de amigo (você decide se coloca no Quero ver), subida de nível e medalha nova. Toque numa notificação para ir direto ao lugar."],
       ["🎲 Roleta do Quero ver",
-        "Não sabe o que assistir? A roleta é manual: você arrasta as capas do “Quero ver” (ou usa a roda do mouse), ela gira com cliques e para onde cair. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
+        "Não sabe o que assistir? Você arrasta as capas do “Quero ver” (ou usa a roda do mouse) para dar o empurrão e a roleta roda sozinha com cliques até cair num título aleatório. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
       ["⏳ Tempo do Quero ver",
         "No topo da Minha lista, o selinho dourado soma quanto tempo de maratona te espera no Quero ver: episódios × duração de cada título — anime pela duração do MyAnimeList (Kitsu só quando o MAL não informa), filme pela duração dele. Título sem duração ou sem total de episódios na fonte fica fora da conta e aparece como “+N sem duração conhecida” — nada é inventado."],
       ["Voltar do celular",
@@ -15814,7 +16084,7 @@ const HELP_CONTENT = {
       ["Datas de início e fim",
         "Em “+ mais informações” dá para informar quando você começou e terminou cada título. Isso ajuda as Estatísticas a colocarem o tempo nos períodos certos, principalmente quando você marca muitos episódios de uma vez."],
       ["🎲 Roleta do Quero ver",
-        "Não sabe o que assistir? A roleta é manual: você arrasta as capas do “Quero ver” (ou usa a roda do mouse), ela gira com cliques e para onde cair. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
+        "Não sabe o que assistir? Você arrasta as capas do “Quero ver” (ou usa a roda do mouse) para dar o empurrão e a roleta roda sozinha com cliques até cair num título aleatório. É diferente do “Me surpreenda” da página inicial, que sorteia do catálogo inteiro."],
       ["Voltar do celular",
         "O botão voltar do aparelho volta para a tela anterior dentro do ANIMSTAR. Na página inicial, ele sai do site normalmente."],
     ],
@@ -21153,7 +21423,7 @@ function buildCrossoverTitleStep(state) {
     results.replaceChildren();
     const loading = document.createElement("p");
     loading.className = "comments__note";
-    loading.textContent = "Buscando na TMDB…";
+    loading.textContent = "Buscando…";
     results.appendChild(loading);
     try {
       // 215: mesma relevância (exato primeiro, erro de
@@ -22911,23 +23181,38 @@ async function calendarInfoFor(item) {
       const mal = await fetchMalAnime(item.external_id);
       const airing = attrs.status === "current"
         || mal?.status === "currently_airing";
+      // Placeholder de ano (31/12 ou 01/01 + upcoming) não é
+      // estreia exata: fora de hoje/semana e sem data nas futuras.
+      const kitsuExact = exactReleaseDate(attrs.startDate, attrs.status, today);
+      const malExact = exactReleaseDate(mal?.startDate, mal?.status, today);
+      const placeholderYear = [attrs.startDate, mal?.startDate]
+        .filter((d, i) => isYearPlaceholderDate(d,
+          i === 0 ? attrs.status : mal?.status, today) && d > today)
+        .map((d) => d.slice(0, 4)).sort()[0] || null;
       if (airing && mal?.broadcast) {
         return { kind: "weekly", weekday: mal.broadcast.weekday,
           time: mal.broadcast.time,
-          premiere: attrs.startDate === today || mal?.startDate === today,
-          date: (attrs.startDate === today || mal?.startDate === today)
+          premiere: kitsuExact === today || malExact === today,
+          date: (kitsuExact === today || malExact === today)
             ? today : null,
           label: `Episódio novo · ${mal.broadcast.label} (horário de Brasília)` };
       }
-      if (attrs.startDate === today || mal?.startDate === today) {
+      if (kitsuExact === today || malExact === today) {
         return { kind: "weekly", weekday: weekdayIndexOfDateKey(today),
           time: null, date: today, premiere: true, label: "Estreia hoje" };
       }
-      if (attrs.startDate && attrs.startDate > today) {
-        return { kind: "later", date: attrs.startDate, label: "Estreia" };
+      if (malExact && malExact > today) {
+        return { kind: "later", date: malExact, label: "Estreia (MyAnimeList)" };
       }
-      if (mal?.startDate && mal.startDate > today) {
-        return { kind: "later", date: mal.startDate, label: "Estreia (MyAnimeList)" };
+      if (kitsuExact && kitsuExact > today) {
+        return { kind: "later", date: kitsuExact, label: "Estreia" };
+      }
+      if (placeholderYear || isYearPlaceholderDate(attrs.startDate, attrs.status, today)
+          || isYearPlaceholderDate(mal?.startDate, mal?.status, today)) {
+        return { kind: "later", date: null,
+          label: placeholderYear
+            ? `Estreia em ${placeholderYear} — sem dia anunciado`
+            : "Volta depois — sem data anunciada" };
       }
       if (airing) {
         return { kind: "airing", date: null,
@@ -22965,13 +23250,20 @@ async function calendarInfoFor(item) {
         return { kind: "airing", date: null,
           label: `Em exibição — próximo episódio ${formatDate(next.air_date)}` };
       }
-      if (data.first_air_date === today) {
+      const firstExact = exactReleaseDate(data.first_air_date, data.status, today);
+      if (firstExact === today) {
         return { kind: "weekly", weekday: weekdayIndexOfDateKey(today),
           time: null, date: today, premiere: true, label: "Estreia hoje" };
       }
-      if (data.first_air_date && data.first_air_date > today) {
-        return { kind: "later", date: data.first_air_date,
+      if (firstExact && firstExact > today) {
+        return { kind: "later", date: firstExact,
           label: "Estreia da série" };
+      }
+      if (isYearPlaceholderDate(data.first_air_date, data.status, today)) {
+        return { kind: "later", date: null,
+          label: data.first_air_date > today
+            ? `Estreia em ${data.first_air_date.slice(0, 4)} — sem dia anunciado`
+            : "Volta depois — sem data anunciada" };
       }
       if (["Returning Series", "In Production", "Planned"]
           .includes(data.status)) {
@@ -22981,16 +23273,23 @@ async function calendarInfoFor(item) {
       return null;
     }
     const data = await tmdbFetch(`movie/${item.external_id}`);
-    if (data.release_date && data.release_date >= today
-        && data.release_date <= addDaysToDateKey(today, 6)) {
+    const movieExact = exactReleaseDate(data.release_date, data.status, today);
+    if (movieExact && movieExact >= today
+        && movieExact <= addDaysToDateKey(today, 6)) {
       return { kind: "weekly",
-        weekday: weekdayIndexOfDateKey(data.release_date), time: null,
-        date: data.release_date, premiere: data.release_date === today,
+        weekday: weekdayIndexOfDateKey(movieExact), time: null,
+        date: movieExact, premiere: movieExact === today,
         label: "Estreia do filme" };
     }
-    if (data.release_date && data.release_date > today) {
-      return { kind: "later", date: data.release_date,
+    if (movieExact && movieExact > today) {
+      return { kind: "later", date: movieExact,
         label: "Estreia do filme" };
+    }
+    if (isYearPlaceholderDate(data.release_date, data.status, today)) {
+      return { kind: "later", date: null,
+        label: data.release_date > today
+          ? `Estreia em ${data.release_date.slice(0, 4)} — sem dia anunciado`
+          : "Volta depois — sem data anunciada" };
     }
     return null;
   } catch {
@@ -23088,7 +23387,7 @@ async function checkPremieresToday() {
     .forEach(({ item }) => {
       (homeTodayTitles[item.media_type] ||= []).push(item.title_snapshot);
     });
-  try { localStorage.setItem("animstar.homeToday.v2",
+  try { localStorage.setItem("animstar.homeToday.v3",
     JSON.stringify({ date: today, titles: homeTodayTitles })); } catch { /* ok */ }
   renderHomeStrip();
 }
@@ -23220,12 +23519,6 @@ async function showCalendarView({ scroll = true } = {}) {
     box.append(groupTitle("🔭 Estreias que vêm aí"),
       renderRows(later, (info) => info.date ? formatDate(info.date) : "sem data"));
   }
-  const sourceNote = document.createElement("p");
-  sourceNote.className = "comments__note";
-  sourceNote.textContent = MAL_CONFIG.clientId
-    ? "Dia e horário dos animes: MyAnimeList (convertido para Brasília). Séries e filmes: TMDB."
-    : "Séries e filmes: TMDB. O dia/horário dos animes liga com a chave gratuita do MyAnimeList (o dono do site configura uma vez).";
-  box.appendChild(sourceNote);
   if (failed) {
     const note = document.createElement("p");
     note.className = "comments__note";
