@@ -3332,13 +3332,30 @@ body.is-logged-in .surprise-btn { margin-top: 0.45rem; }
 .catalog-season-tab { flex: 1.25; white-space: nowrap; flex-wrap: nowrap; font-size: 0.9rem; }
 
 /* Logo nova (identidade visual 2027): header, menu, instalar, login, entrada */
-.logo__img{width:2rem;height:2rem;border-radius:.55rem;flex:none}
+.logo__img{width:2.2rem;height:2.2rem;flex:none;object-fit:contain}
 .drawer__head .logo__img{width:2.2rem;height:2.2rem}
-.install-card__img{width:2.6rem;height:2.6rem;border-radius:.7rem;object-fit:cover}
-.eyebrow-logo{width:1.15rem;height:1.15rem;border-radius:.3rem;vertical-align:-.25rem}
+.install-card__img{width:2.8rem;height:2.8rem;object-fit:contain}
+.eyebrow-logo{width:1.3rem;height:1.3rem;object-fit:contain;vertical-align:-.35rem}
 .app-splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.8rem;background:#070b1f;pointer-events:none;animation:app-splash-out .45s ease .55s forwards}
 .app-splash img{width:min(38vw,11rem);height:auto;border-radius:1.4rem}
 .app-splash strong{font-size:1.6rem;letter-spacing:.14em;color:#fff}
 .app-splash em{font-style:normal;color:#fbbf24}
 @keyframes app-splash-out{to{opacity:0;visibility:hidden}}
 @media (prefers-reduced-motion:reduce){.app-splash{animation-duration:.01s;animation-delay:.05s}}
+
+/* Correção 2027-01-01: chip Temporadas cabendo no celular +
+   toque sem quadrado transparente (tap highlight/foco). */
+html,body,button,a,input,select,textarea,label,[role="button"]{
+  -webkit-tap-highlight-color:transparent;
+}
+:focus-visible{border-radius:inherit}
+button:focus-visible,a:focus-visible,[role="button"]:focus-visible{
+  outline:2px solid var(--cyan);outline-offset:2px;
+}
+.catalog-type-tabs{width:100%;box-sizing:border-box}
+.catalog-type-tabs .media-tab{white-space:nowrap;flex-wrap:nowrap;min-width:0}
+@media(max-width:560px){
+  .catalog-type-tabs{gap:.25rem;padding:.25rem}
+  .catalog-type-tabs .media-tab{font-size:.82rem;padding:.55rem .12rem}
+  .catalog-type-tabs .catalog-season-tab{flex:1.35;font-size:.82rem}
+}

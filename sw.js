@@ -12,17 +12,18 @@
  * uma versão nova do site, troque o número em CACHE_NAME. */
 "use strict";
 
-const CACHE_NAME = "animstar-3.9.4";
+const CACHE_NAME = "animstar-3.9.4-logo3";
 const SHELL = [
   "./",
   "index.html",
   "styles.css?v=3.9.4",
   "app.js?v=3.9.4",
-  "manifest.webmanifest",
-  "icons/icon-192.png",
-  "icons/icon-512.png",
-  "icons/icon-maskable-512.png",
-  "icons/apple-touch-icon.png",
+  "manifest.webmanifest?v=logo3",
+  "icons/icon-192.png?v=logo3",
+  "icons/icon-512.png?v=logo3",
+  "icons/icon-maskable-512.png?v=logo3",
+  "icons/apple-touch-icon.png?v=logo3",
+  "icons/logo-transparente.png?v=logo3",
   "fundo/psyduck-pixel.webp",
   "fundo/kenny-pixel.webp",
   "fundo/deadpool-pixel.webp",

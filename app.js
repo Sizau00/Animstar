@@ -486,10 +486,10 @@ const MEDIA_TYPES = {
           // Busca 20 (teto da Kitsu) já por estreia mais nova
           // e ordena no aparelho (futuro não passa na frente).
           recentFirst: true,
-          // Só lançado: -startDate sem filtro traz futuro longe
-          // da estação na frente e expulsa o lançado recente.
+          // Início de temporada: quase tudo ainda é "upcoming".
+          // loadSection busca lançados recentes + estreias
+          // confirmadas próximas (fetchSeasonNovidades).
           params: { ...seasonParams(current), sort: "-startDate",
-            "filter[status]": "current,finished",
             "page[limit]": "20" },
           emptyMessage: "Ainda não há animes cadastrados para esta temporada.",
         },
@@ -723,6 +723,30 @@ async function fetchAnimePage(params) {
 async function fetchAnime(params) {
   const { items } = await fetchAnimePage(params);
   return items;
+}
+
+/* Novidades da temporada (correção 2027-01-01): filtrar só
+   current/finished esvaziava a fileira no começo da estação,
+   quando as estreias famosas ainda são "upcoming" (sobrava 1
+   card "Em breve"). Busca os dois lados em paralelo: lançados
+   mais novos (-startDate) e estreias confirmadas mais próximas
+   (startDate crescente). Placeholder/sem data exata na estação
+   fica fora em loadSection — nada de "Em breve" aqui. */
+async function fetchSeasonNovidades(season) {
+  const base = { ...seasonParams(season), "page[limit]": "20" };
+  const [released, upcoming] = await Promise.all([
+    fetchAnime({ ...base, sort: "-startDate",
+      "filter[status]": "current,finished" }).catch(() => []),
+    fetchAnime({ ...base, sort: "startDate",
+      "filter[status]": "upcoming" }).catch(() => []),
+  ]);
+  const seen = new Set();
+  return [...released, ...upcoming].filter((entry) => {
+    const id = String(entry?.id || "");
+    if (!id || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
 }
 
 /* ---------- Chamadas à TMDB (séries e filmes) ----------
@@ -10603,7 +10627,7 @@ async function fetchPopularesUnseen(mediaType) {
    Só a carga mais recente de cada fileira pode desenhar. */
 /* Cache de fileiras/catálogo no aparelho: pinta na hora com a
    última versão e atualiza em segundo plano (sem spinner). */
-const ROW_CACHE_KEY = "animstar.rows.v2"; // v2: cards antigos sem status fora
+const ROW_CACHE_KEY = "animstar.rows.v3"; // v3: novidades sem cache de 1 card
 function loadRowCache() {
   try { return JSON.parse(localStorage.getItem(ROW_CACHE_KEY) || "{}") || {}; }
   catch { return {}; }
@@ -10658,10 +10682,20 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
         }
       }
     }
-    if (!items) items = await mediaType.fetchItems(params);
+    if (!items) {
+      items = recentFirst && season && mediaType.id === "anime"
+        ? await fetchSeasonNovidades(season)
+        : await mediaType.fetchItems(params);
+    }
     if (stale()) return;
     if (season && mediaType.id === "anime") {
-      items = await filterSeasonConfirmed(items, season);
+      // Novidades: só data exata confirmada na estação
+      // (placeholder/"Em breve" fora). Outras fileiras de
+      // temporada aceitam também season/year confirmado.
+      items = recentFirst
+        ? items.filter((e) => seasonConfirmedByDate(
+            e, season, localDateKey(new Date())))
+        : await filterSeasonConfirmed(items, season);
       if (stale()) return;
     }
     // 214: fileira de novidades ordenada por lançamento
@@ -25262,7 +25296,7 @@ async function collectProfileCardData() {
   const [avatarImg, favImages, logoImg] = await Promise.all([
     loadCardImage(myProfile?.avatar_url),
     Promise.all(favs.map(resolveFavoritePoster)),
-    loadCardImage("icons/icon-512.png"),
+    loadCardImage("icons/logo-transparente.png?v=logo3"),
   ]);
   return { items, stats, level, hours, medals, favs, favImages, avatarImg, logoImg,
     name: profileDisplayName(), username: myProfile?.username || "animstar" };
