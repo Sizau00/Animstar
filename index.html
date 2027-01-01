@@ -112,10 +112,10 @@
     </form>
     <div class="search-suggestions" id="drawer-search-suggestions" role="listbox"
          aria-label="Títulos e pessoas sugeridos" hidden></div>
-    <p class="drawer__search-hint" id="drawer-search-hint">Buscar em tudo: animes, séries, filmes e pessoas</p>
+    
     <nav class="drawer__nav" aria-label="Navegação principal">
       <p class="drawer__section">Descobrir</p>
-      <button type="button" class="drawer__item" data-drawer-route="season"><span aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></span> Temporada</button>
+      <button type="button" class="drawer__item" data-drawer-route="season"><span aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></span> Temporadas</button>
       <button type="button" class="drawer__item" data-drawer-route="genres"><span aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></span> Gêneros</button>
       <button type="button" class="drawer__item" data-drawer-route="hall"><span aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-trophy"/></svg></span> Calçada da Fama</button>
       <p class="drawer__section">Minha constelação</p>
@@ -135,10 +135,7 @@
       <p class="hero__eyebrow" id="hero-eyebrow">Sua constelação de animes</p>
       <h1 class="hero__title">ANIM<em>STAR</em></h1>
       <h1 class="home-greeting" id="home-greeting" hidden></h1>
-      <p class="hero__subtitle" id="hero-subtitle">
-        Descubra as novidades de cada temporada, acompanhe os próximos
-        lançamentos e monte sua lista entre as estrelas.
-      </p>
+      <p class="hero__subtitle" id="hero-subtitle" hidden></p>
 
       <form class="search" id="search-form" role="search" autocomplete="off">
         <label class="visually-hidden" for="search-input" id="search-label">Buscar anime, série, filme ou pessoa</label>
@@ -178,7 +175,7 @@
         <span class="install-card__icon" aria-hidden="true">⭐</span>
         <span class="install-card__texts">
           <strong>ANIMSTAR na tela inicial</strong>
-          <small id="install-card-hint">Instale o aplicativo: abre em tela cheia, igual a um app.</small>
+          <small id="install-card-hint" hidden></small>
         </span>
         <button type="button" class="btn btn--cyan btn--small install-card__btn" id="install-card-btn">📲 Instalar</button>
         <button type="button" class="install-card__dismiss" id="install-card-dismiss"
@@ -417,7 +414,7 @@
 
         <div class="profile-box" id="config-titulos">
           <h3 class="profile-box__title">🌐 Título dos cards</h3>
-          <p class="profile-box__note">Como os títulos aparecem nos cards e nas páginas: traduzido (ex.: Attack on Titan) ou original (ex.: Shingeki no Kyojin).</p>
+          
           <label class="field"><span>Mostrar título</span>
             <select id="config-titulo-modo" class="list-select">
               <option value="translated">Traduzido</option>
@@ -427,7 +424,7 @@
         </div>
         <div class="profile-box" id="config-senha">
           <h3 class="profile-box__title">🔑 Trocar senha</h3>
-          <p class="profile-box__note">Confirme a senha atual e escolha a nova. Você continua logado neste aparelho.</p>
+          
           <label class="field"><span>Senha atual</span>
             <input id="senha-atual" type="password" autocomplete="current-password" placeholder="Sua senha de hoje"></label>
           <label class="field"><span>Nova senha</span>
@@ -506,7 +503,7 @@
         <p class="section__season">sua constelação de pessoas ✦</p>
       </div>
       <div id="amigos-convite" hidden>
-        <p class="comments__note">Entre na sua conta para adicionar amigos, ver quem está online agora e visitar o perfil das pessoas.</p>
+        <p class="comments__note">Entre na sua conta.</p>
         <button type="button" class="btn btn--amber" id="amigos-entrar">Entrar / criar conta grátis</button>
       </div>
       <div id="amigos-app" hidden>
@@ -630,7 +627,7 @@
 
       <div class="season-nav season-nav--filters" id="temporada-anime-filtros" aria-label="Filtrar e ordenar a temporada">
         <fieldset class="season-nav__field season-formats">
-          <legend>Formatos (pode marcar vários)</legend>
+          <legend>Formatos</legend>
           <div class="format-chips" id="temporada-formatos" role="group" aria-label="Filtrar por formatos, vários ao mesmo tempo">
             <button type="button" class="format-chip" data-format="TV" aria-pressed="false">TV</button>
             <button type="button" class="format-chip" data-format="movie" aria-pressed="false">Filme</button>
@@ -639,7 +636,7 @@
             <button type="button" class="format-chip" data-format="special" aria-pressed="false">Especial</button>
             <button type="button" class="format-chip" data-format="music" aria-pressed="false">Música</button>
           </div>
-          <span class="field__hint">Nenhum marcado = todos os formatos.</span>
+          
         </fieldset>
         <label class="season-nav__field">
           <span>Gênero</span>
@@ -688,6 +685,7 @@
         <button type="button" class="media-tab" data-catalog-type="anime">Animes</button>
         <button type="button" class="media-tab" data-catalog-type="series">Séries</button>
         <button type="button" class="media-tab" data-catalog-type="movie">Filmes</button>
+        <button type="button" class="media-tab catalog-season-tab" id="catalogo-temporadas">🌙 Temporadas</button>
       </div>
       <div class="season-nav season-nav--filters" aria-label="Filtrar e ordenar o catálogo">
         <label class="season-nav__field">
@@ -716,22 +714,22 @@
       <button type="button" class="btn btn--ghost detail__back" id="jogos-voltar">← Voltar</button>
       <div class="section__head">
         <h2 class="section__title" id="jogos-title">🎮 Jogos</h2>
-        <p class="section__season">escolha o jogo do dia</p>
+        
       </div>
       <div class="games-streak" id="jogos-streak" hidden></div>
       <div class="games-grid">
         <button type="button" class="game-card" id="jogos-crossover">
           <span class="game-card__icon" aria-hidden="true">🎬</span>
           <span class="game-card__title">Crossover</span>
-          <span class="game-card__text">Ligue dois atores por filmes e séries em comum, na menor corrente que conseguir. Tem par novo todo dia e modo infinito.</span>
-          <span class="game-card__note">⭐ Vale pontos e Calçada da Fama</span>
+          
+          
           <span class="game-card__status" id="jogos-crossover-status"></span>
         </button>
         <button type="button" class="game-card" id="jogos-cruzadinha">
           <span class="game-card__icon" aria-hidden="true">🧩</span>
           <span class="game-card__title">Palavras Cruzadas</span>
-          <span class="game-card__text">Uma grade nova todo dia para cada tema: Anime, Série e Filme. Dá para jogar as três no mesmo dia.</span>
-          <span class="game-card__note">✨ Só pela diversão, sem pontos</span>
+          
+          
           <span class="game-card__status" id="jogos-cruzadinha-status"></span>
         </button>
       </div>
@@ -922,9 +920,7 @@
         <p class="auth-message" id="auth-message" role="alert" hidden></p>
         <button type="submit" class="btn btn--amber auth-submit" id="auth-submit">Entrar</button>
       </form>
-      <p class="modal__hint" id="auth-hint">
-        Ainda não tem conta? Toque em “Criar conta” — é grátis e rapidinho.
-      </p>
+      <p class="modal__hint" id="auth-hint" hidden></p>
     </div>
   </div>
 
@@ -943,9 +939,9 @@
         <button type="button" class="status-option" data-add-status="watching">▶ Assistindo</button>
         <button type="button" class="status-option" data-add-status="want">☆ Quero ver</button>
         <button type="button" class="status-option" data-add-status="completed-now">✓ Assisti agora
-          <small>Terminou hoje — o tempo conta no “Hoje” das Estatísticas.</small></button>
+          </button>
         <button type="button" class="status-option" data-add-status="completed-past">✓ Já assisti faz tempo
-          <small>Não conta como hoje. Dá para informar as datas, se lembrar.</small></button>
+          </button>
         <button type="button" class="status-option" data-add-status="dropped">✕ Dropado</button>
       </div>
       <!-- v28 item 114: datas opcionais na MESMA tela. Preencha
@@ -953,7 +949,7 @@
            segunda tela nem confirmação duplicada. -->
       <div class="completion-dates" id="completion-dates">
         <p class="completion-dates__title">Se já assistiu faz tempo, quando foi? <span>(opcional)</span></p>
-        <p class="completion-dates__hint">Preencha as datas se lembrar, ou deixe em branco. Depois toque em “Já assisti faz tempo” aqui em cima.</p>
+        
         <div class="completion-dates__row">
           <label class="field">
             <span>Comecei em</span>
@@ -1026,7 +1022,7 @@
         </select>
         <button type="button" class="btn btn--cyan btn--small" id="favorites-catalog-btn">Buscar no catálogo</button>
       </div>
-      <p class="profile-box__note" id="favorites-note">Toque num título da sua lista para colocar na vaga. Para um título que ainda não está na lista, busque no catálogo.</p>
+      <p class="profile-box__note" id="favorites-note" hidden></p>
       <div id="favorites-content" aria-live="polite"></div>
     </div>
   </div>

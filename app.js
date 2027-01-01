@@ -354,7 +354,7 @@ async function enrichListReleaseDates(items) {
     try {
       const response = await fetch(
         `${KITSU_API}?filter[id]=${ids.join(",")}&page[limit]=20`
-        + "&fields[anime]=startDate,canonicalTitle,titles,subtype,episodeCount",
+        + "&fields[anime]=startDate,endDate,status,canonicalTitle,titles,subtype,episodeCount",
         { headers: { Accept: "application/vnd.api+json" } });
       if (!response.ok) continue;
       const json = await response.json();
@@ -486,7 +486,10 @@ const MEDIA_TYPES = {
           // Busca 20 (teto da Kitsu) já por estreia mais nova
           // e ordena no aparelho (futuro não passa na frente).
           recentFirst: true,
+          // Só lançado: -startDate sem filtro traz futuro longe
+          // da estação na frente e expulsa o lançado recente.
           params: { ...seasonParams(current), sort: "-startDate",
+            "filter[status]": "current,finished",
             "page[limit]": "20" },
           emptyMessage: "Ainda não há animes cadastrados para esta temporada.",
         },
@@ -644,7 +647,7 @@ function syncMediaTypeUI() {
   const eyebrow = document.getElementById("hero-eyebrow");
   if (eyebrow) eyebrow.textContent = type.eyebrow;
   const subtitle = document.getElementById("hero-subtitle");
-  if (subtitle) subtitle.textContent = type.subtitle;
+  if (subtitle) { subtitle.textContent = ""; subtitle.hidden = true; }
   // Fundo animado acompanha a aba aberta (v17, item 43; imagens
   // do Sizau na v19). Só as imagens da aba aberta são carregadas.
   document.body.dataset.mediaType = type.id;
@@ -1094,20 +1097,24 @@ async function fetchRankedCatalogSearch(mediaType, query,
    futuros por estreia mais próxima. */
 // RECENT_PURE_START
 function sortRecentFirst(entries, dateOf, todayKey) {
-  const rank = (date) => (!date ? 1 : date <= todayKey ? 0 : 2);
+  const rank = (date) => (!date ? 2 : date <= todayKey ? 0 : 1);
   return [...(entries || [])].sort((a, b) => {
     const da = dateOf(a) || ""; const db = dateOf(b) || "";
     if (rank(da) !== rank(db)) return rank(da) - rank(db);
     if (rank(da) === 0) return db.localeCompare(da);
-    if (rank(da) === 2) return da.localeCompare(db);
+    if (rank(da) === 1) return da.localeCompare(db);
     return 0;
   });
 }
 // RECENT_PURE_END
 function entryReleaseDate(entry, mediaType) {
-  return mediaType.source === "tmdb"
-    ? (entry.first_air_date || entry.release_date || null)
-    : (entry.attributes?.startDate || null);
+  if (mediaType.source === "tmdb") {
+    return entry.first_air_date || entry.release_date || null;
+  }
+  const attrs = entry.attributes || {};
+  return exactReleaseDate(attrs.startDate, attrs.status,
+    localDateKey(new Date()),
+    { episodeCount: attrs.episodeCount, endDate: attrs.endDate });
 }
 
 /* ---------- Formatação ---------- */
@@ -1460,7 +1467,7 @@ async function fetchMalAnime(kitsuId) {
       if (!response) {
         response = await fetch(
           `${MAL_CONFIG.api}/anime/${encodeURIComponent(malId)}`
-          + "?fields=mean,broadcast,status,start_date,num_episodes,title,main_picture,average_episode_duration,genres,num_scoring_users",
+          + "?fields=mean,broadcast,status,start_date,start_season,num_episodes,title,main_picture,average_episode_duration,genres,num_scoring_users",
           { headers: { "X-MAL-CLIENT-ID": MAL_CONFIG.clientId } });
       }
       if (!response.ok) throw new Error(`MAL respondeu ${response.status}`);
@@ -1472,6 +1479,10 @@ async function fetchMalAnime(kitsuId) {
         broadcast: malBroadcastToBrasilia(data.broadcast),
         status: data.status || null,
         startDate: data.start_date || null,
+        startSeason: data.start_season
+          ? { year: Number(data.start_season.year) || null,
+              season: String(data.start_season.season || "").toLowerCase() }
+          : null,
         numEpisodes: data.num_episodes || null,
         // v28 item 115: capa oficial do MAL como reserva quando
         // a Kitsu não tem capa utilizável. Só para exibir; a URL
@@ -1619,6 +1630,14 @@ function isYearPlaceholderDate(date, status, todayKey, proof) {
   // "current" pode ser só o relógio da fonte virando o status
   // quando o placeholder vence — sem prova, continua placeholder.
   if (AIRING_STATUSES.includes(st)) return true;
+  if (!st && todayKey) {
+    // Card sem status (busca/cache antigo/TMDB lista): 01/01 ou
+    // 31/12 recente/futuro sem prova não é dia exato (Alya no
+    // card da temporada). Antigo (>1 ano) mantém a data.
+    const recent = new Date(`${todayKey}T00:00:00Z`);
+    recent.setUTCDate(recent.getUTCDate() - 366);
+    return d >= recent.toISOString().slice(0, 10);
+  }
   return Boolean(todayKey && d > todayKey);
 }
 function exactReleaseDate(date, status, todayKey, proof) {
@@ -1686,6 +1705,51 @@ function pickDurationCascade(candidates) {
   return { minutes: null, source: null };
 }
 // CASCADE_PURE_END
+/* Temporada só com confirmação (ele 2027-01-01, Alya S2):
+   placeholder/sem data não entra em Inverno/Primavera/etc.
+   Vale data exata dentro da estação ou season/year do MAL;
+   continua achável na busca/catálogo geral como Em breve. */
+function dateInSeason(date, season) {
+  const d = String(date || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !season) return false;
+  const year = Number(d.slice(0, 4));
+  const month = Number(d.slice(5, 7));
+  return year === Number(season.year)
+    && Math.floor((month - 1) / 3) === Number(season.index);
+}
+function seasonConfirmedByDate(entry, season, todayKey) {
+  const attrs = entry?.attributes || {};
+  const exact = exactReleaseDate(attrs.startDate, attrs.status, todayKey,
+    { episodeCount: attrs.episodeCount, endDate: attrs.endDate });
+  return Boolean(exact && dateInSeason(exact, season));
+}
+async function filterSeasonConfirmed(entries, season) {
+  const today = localDateKey(new Date());
+  const kept = [];
+  const pending = [];
+  (entries || []).forEach((entry) => {
+    if (seasonConfirmedByDate(entry, season, today)) kept.push(entry);
+    else pending.push(entry);
+  });
+  // Sem data exata na estação: só o MAL confirmando
+  // season/year (ou data exata dele na estação) libera.
+  for (let i = 0; i < pending.length; i += 4) {
+    const batch = pending.slice(i, i + 4);
+    const results = await Promise.all(batch.map(async (entry) => {
+      const mal = await fetchMalAnime(entry.id).catch(() => null);
+      if (!mal) return null;
+      const malSeason = mal.startSeason;
+      if (malSeason?.year === Number(season.year)
+          && malSeason?.season === season.key) return entry;
+      const malExact = exactReleaseDate(mal.startDate, mal.status, today,
+        { broadcast: mal.broadcast, episodeCount: mal.numEpisodes });
+      return malExact && dateInSeason(malExact, season) ? entry : null;
+    }));
+    results.forEach((entry) => { if (entry) kept.push(entry); });
+  }
+  const order = new Map((entries || []).map((e, i) => [String(e.id), i]));
+  return kept.sort((a, b) => order.get(String(a.id)) - order.get(String(b.id)));
+}
 
 /* ============================================================
    v12 — Classificação indicativa, gêneros, avaliações,
@@ -1878,10 +1942,19 @@ function sortCatalogEntries(entries, sort) {
       return list.sort(byTitle);
     case "nota":
       return list.sort((a, b) => num(b.vote) - num(a.vote) || byTitle(a, b));
-    case "estreia-recente":
-      return list.sort((a, b) =>
-        String(b.releaseDate || "").localeCompare(String(a.releaseDate || ""))
-        || byTitle(a, b));
+    case "estreia-recente": {
+      // Lançado mais novo primeiro; futuro depois (mais perto
+      // primeiro); sem data no fim. Futuro nunca na frente.
+      const today = localDateKey(new Date());
+      const rank = (d) => (!d ? 2 : d <= today ? 0 : 1);
+      return list.sort((a, b) => {
+        const da = a.releaseDate || ""; const db = b.releaseDate || "";
+        if (rank(da) !== rank(db)) return rank(da) - rank(db);
+        if (rank(da) === 0) return db.localeCompare(da) || byTitle(a, b);
+        if (rank(da) === 1) return da.localeCompare(db) || byTitle(a, b);
+        return byTitle(a, b);
+      });
+    }
     case "estreia-antiga":
       return list.sort((a, b) => {
         if (!a.releaseDate && !b.releaseDate) return byTitle(a, b);
@@ -2558,6 +2631,7 @@ function isMissingTableError(error) {
 const itemMetaTried = new Set();
 const malDurationTried = new Set(); // 3.9.2 item 196
 const backfillTried = new Set();
+const tmdbAnimeFallbackTried = new Set();
 let ensureDurationsRunning = null;
 function ensureItemDurations(items) {
   // Chamadas simultâneas (lista/perfil/estatísticas) dividem o
@@ -2598,14 +2672,21 @@ async function ensureItemDurationsInner(items) {
     try {
       const { items: entries, included } = await fetchAnimePage({
         "filter[id]": ids,
-        include: "genres",
-        "fields[anime]": "canonicalTitle,episodeLength,episodeCount,ageRating,ageRatingGuide",
+        include: "genres,categories",
+        // genres/categories PRECISAM estar no fields[anime]:
+        // sem isso a Kitsu manda o included mas corta o
+        // relationships dos itens e nao da p/ mapear (262 fora).
+        "fields[anime]": "canonicalTitle,episodeLength,episodeCount,ageRating,ageRatingGuide,genres,categories",
         "fields[genres]": "name",
+        "fields[categories]": "title",
         "page[limit]": "20",
       });
       const genreNames = new Map((included || [])
         .filter((entry) => entry.type === "genres")
         .map((entry) => [String(entry.id), entry.attributes?.name]));
+      const categoryNames = new Map((included || [])
+        .filter((entry) => entry.type === "categories")
+        .map((entry) => [String(entry.id), entry.attributes?.title]));
       const found = new Map(entries.map((entry) => [String(entry.id), entry]));
       chunk.forEach((item) => {
         const entry = found.get(String(item.external_id));
@@ -2613,10 +2694,17 @@ async function ensureItemDurationsInner(items) {
         const minutes = Number(attrs?.episodeLength);
         durationCache.set(durationCacheKey(item.source, item.external_id),
           Number.isFinite(minutes) && minutes > 0 ? minutes : null);
-        const genres = (entry?.relationships?.genres?.data || [])
+        let genres = (entry?.relationships?.genres?.data || [])
           .map((rel) => genreNames.get(String(rel.id)))
           .filter(Boolean)
           .map((name) => GENRE_PT[name] || name);
+        if (!genres.length) {
+          // Reserva: categorias que sao genero conhecido.
+          genres = [...new Set((entry?.relationships?.categories?.data || [])
+            .map((rel) => categoryNames.get(String(rel.id)))
+            .filter((name) => name && GENRE_PT[name])
+            .map((name) => GENRE_PT[name]))];
+        }
         rememberItemMeta(item.source, item.external_id, {
           genres: genres.length ? genres : null,
           age: classifyAnimeAge(attrs.ageRating, attrs.ageRatingGuide),
@@ -2677,6 +2765,52 @@ async function ensureItemDurationsInner(items) {
         }
       }
     }));
+
+  /* Cascata final anime: ainda sem duração ou gênero depois
+     de MAL e Kitsu, tenta TMDB por título exato (tv e filme).
+     Sem casamento exato, nada é inventado. */
+  const tmdbFallback = list.filter((item) =>
+    item.source === "kitsu" && item.media_type === "anime"
+    && (episodesWatched(item) > 0 || item.status === "completed")
+    && (!itemDurationMinutes(item) || !itemGenres(item))
+    && !tmdbAnimeFallbackTried.has(String(item.external_id))).slice(0, 24);
+  tmdbFallback.forEach((item) =>
+    tmdbAnimeFallbackTried.add(String(item.external_id)));
+  let fbCursor = 0;
+  await Promise.all(Array.from(
+    { length: Math.min(3, tmdbFallback.length) }, async () => {
+      while (fbCursor < tmdbFallback.length) {
+        const item = tmdbFallback[fbCursor]; fbCursor += 1;
+        try {
+          const wanted = normalizeSearchText(item.title || "");
+          if (!wanted) continue;
+          let found = null;
+          for (const path of ["search/tv", "search/movie"]) {
+            const data = await tmdbFetch(path, {
+              query: item.title, include_adult: "false",
+            }).catch(() => null);
+            const hit = (data?.results || []).find((row) =>
+              normalizeSearchText(row.name || row.title || "") === wanted
+              || normalizeSearchText(row.original_name || row.original_title || "") === wanted);
+            if (hit) {
+              found = { type: path === "search/tv" ? MEDIA_TYPES.series : MEDIA_TYPES.movie, id: hit.id };
+              break;
+            }
+          }
+          if (!found) continue;
+          const detail = await fetchTmdbDetail(found.type, found.id);
+          if (!itemDurationMinutes(item) && detail.episodeDurationMinutes) {
+            durationCache.set(durationCacheKey(item.source, item.external_id),
+              detail.episodeDurationMinutes);
+          }
+          if (!itemGenres(item) && detail.genres?.length) {
+            rememberItemMeta(item.source, item.external_id,
+              { genres: detail.genres });
+          }
+        } catch { /* sem dado: fica fora, sem inventar */ }
+      }
+    }));
+  if (tmdbFallback.length) saveDurationCache();
 
   // Backfill silencioso no banco (só colunas que já existem):
   // 4 PATCHs por vez e cada assinatura uma vez por visita —
@@ -3579,8 +3713,8 @@ function buildTopGenresBox(normalized, { limit = 3, expandable = false } = {}) {
     const note = document.createElement("p");
     note.className = "profile-box__note";
     note.textContent = watchedTitles
-      ? "Ainda não consegui os gêneros dos títulos que você assistiu — abra a página deles ou tente de novo em instantes."
-      : "Assista a algum anime, série ou filme e seus gêneros favoritos aparecem aqui.";
+      ? "Sem gêneros ainda."
+      : "Nada assistido ainda.";
     box.appendChild(note);
     return box;
   }
@@ -3644,7 +3778,7 @@ function buildRecentBox(normalized) {
   if (!recent.length) {
     const note = document.createElement("p");
     note.className = "profile-box__note";
-    note.textContent = "Marque episódios ou um filme como visto e os últimos aparecem aqui, com as capas.";
+    note.textContent = "Nada por aqui ainda.";
     box.appendChild(note);
     return box;
   }
@@ -3776,7 +3910,7 @@ function openRatingsBoard(focusType = null) {
     } else {
       const note = document.createElement("p");
       note.className = "profile-box__note";
-      note.textContent = `Dê nota de 1 a 10 para ${type.label.toLowerCase()} na Minha lista e a distribuição aparece aqui.`;
+      note.textContent = "Sem notas ainda.";
       section.appendChild(note);
     }
     content.appendChild(section);
@@ -3911,7 +4045,7 @@ async function renderWatchTime(box) {
     title.textContent = "⏱ Tempo assistido";
     const note = document.createElement("p");
     note.className = "watch-time__note";
-    note.textContent = "Marque episódios ou filmes como vistos na sua lista e o tempo total aparece aqui.";
+    note.textContent = "Nada por aqui ainda.";
     box.append(title, note);
     return;
   }
@@ -4288,9 +4422,7 @@ function setAuthMode(mode) {
   document.getElementById("auth-password").autocomplete = isLogin
     ? "current-password"
     : "new-password";
-  document.getElementById("auth-hint").textContent = isLogin
-    ? "Ainda não tem conta? Toque em “Criar conta” — é grátis e rapidinho."
-    : "Com a conta, sua lista fica guardada e você acessa de qualquer aparelho.";
+  document.getElementById("auth-hint").hidden = true;
   const loginTab = document.getElementById("auth-tab-login");
   const signupTab = document.getElementById("auth-tab-signup");
   loginTab.classList.toggle("is-active", isLogin);
@@ -6130,8 +6262,7 @@ async function renderDuplicatesBox(allItems) {
     : `🔎 ${pairs.length} possíveis duplicados na sua lista`;
   const note = document.createElement("p");
   note.className = "duplicados__note";
-  note.textContent = "A mesma obra pode estar duas vezes, vinda de catálogos "
-    + "diferentes. Juntar mantém o melhor dos dois — nada é apagado sem você confirmar.";
+  note.hidden = true;
   box.append(title, note);
   pairs.forEach((pair) => box.appendChild(createDuplicatePairCard(pair)));
 }
@@ -6837,7 +6968,7 @@ function createListControls(item) {
     total.textContent = item.total_episodes ? `/ ${item.total_episodes}` : "/ ?";
     total.title = item.total_episodes
       ? `Total de episódios: ${item.total_episodes}`
-      : "Total de episódios ainda não informado pela fonte (anime em andamento ou sem total fechado)";
+      : "Total de episódios ainda não informado";
     const plus = document.createElement("button");
     plus.type = "button";
     plus.className = "ep-btn";
@@ -6932,9 +7063,7 @@ function createListControls(item) {
   );
   const dateHint = document.createElement("p");
   dateHint.className = "date-hint";
-  dateHint.textContent = item.media_type === "movie"
-    ? "Assistiu em outra data? Informe quando começou/terminou para o tempo do filme cair no período certo das Estatísticas."
-    : "Marcou muitos episódios de uma vez? Informe as datas para o tempo cair nos períodos certos das Estatísticas.";
+  dateHint.hidden = true;
   dateRow.appendChild(dateHint);
   controls.appendChild(dateRow);
 
@@ -7048,7 +7177,7 @@ function createSeriesProgressControls(item) {
   total.textContent = cap ? `/ ${cap}` : "/ ?";
   total.title = cap
     ? `A temporada ${season} tem ${cap} episódios`
-    : "Total da temporada ainda não informado pela TMDB";
+    : "Total da temporada ainda não informado";
 
   function commit(nextSeason, nextEpisode) {
     const normalized = normalizeSeriesProgress(nextSeason, nextEpisode, counts, totalSeasons);
@@ -7473,7 +7602,7 @@ async function fetchAnimeDetail(externalId) {
   const params = new URLSearchParams({
     include: "genres,animeProductions.producer,animeStaff.person",
     "fields[anime]":
-      "canonicalTitle,titles,abbreviatedTitles,synopsis,startDate,endDate,status,episodeCount,episodeLength,averageRating,ageRating,ageRatingGuide,subtype,posterImage,coverImage,youtubeVideoId",
+      "canonicalTitle,titles,abbreviatedTitles,synopsis,startDate,endDate,status,episodeCount,episodeLength,averageRating,ageRating,ageRatingGuide,subtype,posterImage,coverImage,youtubeVideoId,genres,animeProductions,animeStaff",
     "fields[genres]": "name",
     "fields[animeProductions]": "role,producer",
     "fields[producers]": "name",
@@ -7712,7 +7841,7 @@ function buildWatchSection(watchProviders, { honestEmpty = false } = {}) {
     if (!honestEmpty) return null;
     const note = document.createElement("p");
     note.className = "detail__source-note";
-    note.textContent = "Não temos informação confiável de onde este título está disponível no Brasil agora.";
+    note.textContent = "Não informado.";
     section.appendChild(note);
     return section;
   }
@@ -8945,14 +9074,14 @@ function buildSynopsisSection(info, synopsis, snapshot, mediaType, sourceName = 
   note.className = "detail__source-note";
 
   if (!original) {
-    body.textContent = `${label} não informada pela ${sourceName}.`;
+    body.textContent = `${label} não informada.`;
     info.append(head, body);
     return;
   }
   if (originalLanguage === SYNOPSIS_TARGET_LANGUAGE
       || looksPortuguese(original)) {
     body.textContent = original;
-    note.textContent = `${label} em português, como publicada na ${sourceName}.`;
+    note.hidden = true;
     info.append(head, body, note);
     return;
   }
@@ -9011,20 +9140,19 @@ function buildSynopsisSection(info, synopsis, snapshot, mediaType, sourceName = 
       body.textContent = translated;
       toggle.textContent = "Ver original (inglês)";
       toggle.hidden = false;
-      note.textContent = "Tradução automática (MyMemory) do texto em inglês "
-        + `da ${sourceName}. Nomes e termos podem variar um pouco.`;
+      note.textContent = "Tradução automática.";
     } else if (mode === "en") {
       body.classList.remove("detail__synopsis--loading");
       body.textContent = original;
       toggle.textContent = "Ver tradução (português)";
       toggle.hidden = !translated;
-      note.textContent = `${label} original em inglês, como publicada na ${sourceName}.`;
+      note.textContent = "Original em inglês.";
     } else if (mode === "error") {
       body.classList.remove("detail__synopsis--loading");
       body.textContent = original;
       toggle.hidden = true;
       note.textContent = note.dataset.message
-        || `Não consegui traduzir agora. ${label} original em inglês, da ${sourceName}.`;
+        || "Não consegui traduzir agora.";
     }
   };
 
@@ -9631,7 +9759,7 @@ async function loadAnimeSimilar(snapshot, genres) {
       "page[limit]": "20",
       "filter[categories]": slug,
       "fields[anime]":
-        "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
+        "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,endDate,status,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
     });
     if (detailState !== token || currentView !== "detail") return;
     const area = document.getElementById("detalhes-parecidos");
@@ -10156,7 +10284,7 @@ async function renderComments() {
     if (!likes.available) {
       const note = document.createElement("p");
       note.className = "comments__note";
-      note.textContent = "✦ Likes e respostas ligam depois da atualização do banco (SQL v9).";
+      note.textContent = "Indisponível por enquanto.";
       listWrap.appendChild(note);
     }
     const repliesByParent = new Map();
@@ -10355,7 +10483,8 @@ function createCard(entry, mediaType = activeMedia(), { showFormat = false } = {
     : attrs.startDate;
   const todayCard = localDateKey(new Date());
   const date = releaseDateLabel(rawDate, snapshot.status, todayCard,
-    { episodeCount: snapshot.totalEpisodes });
+    { episodeCount: snapshot.totalEpisodes,
+      endDate: attrs.endDate || null });
   if (date) {
     const dateEl = document.createElement("span");
     const isFuture = rawDate && rawDate > todayCard;
@@ -10474,7 +10603,7 @@ async function fetchPopularesUnseen(mediaType) {
    Só a carga mais recente de cada fileira pode desenhar. */
 /* Cache de fileiras/catálogo no aparelho: pinta na hora com a
    última versão e atualiza em segundo plano (sem spinner). */
-const ROW_CACHE_KEY = "animstar.rows.v1";
+const ROW_CACHE_KEY = "animstar.rows.v2"; // v2: cards antigos sem status fora
 function loadRowCache() {
   try { return JSON.parse(localStorage.getItem(ROW_CACHE_KEY) || "{}") || {}; }
   catch { return {}; }
@@ -10494,7 +10623,7 @@ function cachedRowItems(key) {
   return Array.isArray(row?.items) && row.items.length ? row.items : null;
 }
 const loadSectionTokens = new Map();
-async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = activeMedia(), populares = false, titleId = null, recentFirst = false }) {
+async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = activeMedia(), populares = false, titleId = null, recentFirst = false, season = null }) {
   const grid = document.getElementById(gridId);
   const state = document.getElementById(stateId);
   const token = (loadSectionTokens.get(gridId) || 0) + 1;
@@ -10511,7 +10640,9 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
     grid.replaceChildren(fragment);
     if (typeof refreshRowArrows === "function") refreshRowArrows(grid);
   };
-  if (cached) paintItems(cached);
+  if (cached) paintItems(season
+    ? cached.filter((e) => seasonConfirmedByDate(e, season, localDateKey(new Date())))
+    : cached);
   else { grid.replaceChildren(); setLoading(state, mediaType); }
   try {
     let items = null;
@@ -10529,6 +10660,10 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
     }
     if (!items) items = await mediaType.fetchItems(params);
     if (stale()) return;
+    if (season && mediaType.id === "anime") {
+      items = await filterSeasonConfirmed(items, season);
+      if (stale()) return;
+    }
     // 214: fileira de novidades ordenada por lançamento
     // recente (só ela; em alta/populares seguem como são).
     if (recentFirst) {
@@ -10543,7 +10678,7 @@ async function loadSection({ gridId, stateId, params, emptyMessage, mediaType = 
   } catch (error) {
     if (stale() || cached) return;
     console.error(`ANIMSTAR: falha ao carregar ${mediaType.label.toLowerCase()}`, error);
-    setError(state, () => loadSection({ gridId, stateId, params, emptyMessage, mediaType, populares, titleId, recentFirst }), mediaType);
+    setError(state, () => loadSection({ gridId, stateId, params, emptyMessage, mediaType, populares, titleId, recentFirst, season }), mediaType);
   }
 }
 
@@ -11369,7 +11504,7 @@ function seasonArchiveParams(offset) {
     "page[limit]": String(SEASON_PAGE_SIZE),
     "page[offset]": String(offset),
     "fields[anime]":
-      "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
+      "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,endDate,status,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
   };
   const formats = normalizeSeasonFormats(seasonArchive.format);
   if (formats.length) params["filter[subtype]"] = formats.join(",");
@@ -11462,9 +11597,10 @@ function updateSeasonArchiveHead() {
   document.getElementById("temporada-completa-title").textContent =
     `${seasonLabel(season)} — todos os animes`;
   const count = document.getElementById("temporada-completa-count");
-  count.textContent = total === null
-    ? ""
-    : `${total.toLocaleString("pt-BR")} ${total === 1 ? "anime" : "animes"} · mostrando ${shown.toLocaleString("pt-BR")}`;
+  // Total da fonte inclui placeholder sem confirmação: só
+  // o mostrado (confirmado) é número honesto na tela.
+  count.textContent = shown
+    ? `${shown.toLocaleString("pt-BR")} ${shown === 1 ? "anime" : "animes"}` : "";
   document.getElementById("temporada-estacao").value = season.key;
   fillYearSelect(document.getElementById("temporada-ano"),
     { futureYears: 8, value: season.year });
@@ -11481,11 +11617,9 @@ function updateSeasonArchiveHead() {
   // Ordenando por nome, a temporada inteira já vem de uma vez.
   // Fora da seção de animes, o botão nem aparece.
   more.hidden = seasonViewType !== "anime"
-    || seasonArchive.sort === "nome" || !(total !== null && shown < total);
+    || seasonArchive.sort === "nome" || !(total !== null && seasonArchive.offset < total);
   more.disabled = seasonArchive.loading;
-  more.textContent = seasonArchive.loading
-    ? "Carregando…"
-    : `Carregar mais animes (${shown.toLocaleString("pt-BR")} de ${(total || 0).toLocaleString("pt-BR")})`;
+  more.textContent = seasonArchive.loading ? "Carregando…" : "Carregar mais animes";
 }
 
 async function loadSeasonArchivePage() {
@@ -11497,23 +11631,38 @@ async function loadSeasonArchivePage() {
   if (seasonArchive.shown === 0) setLoading(state, MEDIA_TYPES.anime);
   try {
     let entries;
-    if (seasonArchive.sort === "nome") {
-      // Busca a temporada inteira (páginas de 20) e ordena A–Z aqui.
-      entries = [];
-      let offset = 0;
-      let total = null;
-      do {
-        const page = await fetchAnimePage(seasonArchiveParams(offset));
-        total = page.total;
-        entries.push(...page.items);
-        offset += page.items.length;
-        if (!page.items.length) break;
-      } while (offset < total && offset < 1000);
-      seasonArchive.total = total;
-      entries.sort((a, b) =>
-        String(a.attributes?.canonicalTitle || "")
-          .localeCompare(String(b.attributes?.canonicalTitle || ""), "pt-BR")
-      );
+    let alreadyConfirmed = false;
+    if (["nome", "estreia-recente", "estreia-antiga"]
+        .includes(seasonArchive.sort)) {
+      // Busca a temporada inteira (páginas de 20) e ordena aqui:
+      // A–Z, ou data com lançado/futuro/sem-data na posição certa
+      // (a fonte, por -startDate, joga futuro longe na frente).
+      if (!seasonArchive.allEntries) {
+        const all = [];
+        let offset = 0;
+        let total = null;
+        do {
+          const page = await fetchAnimePage(seasonArchiveParams(offset));
+          total = page.total;
+          all.push(...page.items);
+          offset += page.items.length;
+          if (!page.items.length) break;
+        } while (offset < total && offset < 1000);
+        if (token !== seasonArchive.token) return;
+        const confirmed = await filterSeasonConfirmed(all, seasonArchive.season);
+        const normalized = confirmed.map((entry) => ({
+          entry,
+          title: entry.attributes?.canonicalTitle || "",
+          releaseDate: entryReleaseDate(entry, MEDIA_TYPES.anime),
+        }));
+        seasonArchive.allEntries = sortCatalogEntries(
+          normalized, seasonArchive.sort).map((row) => row.entry);
+        seasonArchive.total = seasonArchive.allEntries.length;
+      }
+      entries = seasonArchive.allEntries
+        .slice(seasonArchive.shown, seasonArchive.shown + 40);
+      seasonArchive.offset = seasonArchive.shown + entries.length;
+      alreadyConfirmed = true;
     } else {
       const page = await fetchAnimePage(seasonArchiveParams(seasonArchive.offset));
       entries = page.items;
@@ -11522,10 +11671,15 @@ async function loadSeasonArchivePage() {
     }
     if (token !== seasonArchive.token || currentView !== "season"
         || seasonViewType !== "anime") return;
+    if (!alreadyConfirmed) {
+      entries = await filterSeasonConfirmed(entries, seasonArchive.season);
+    }
+    if (token !== seasonArchive.token || currentView !== "season"
+        || seasonViewType !== "anime") return;
     state.replaceChildren();
     if (!entries.length && seasonArchive.shown === 0) {
       setEmpty(state,
-        `Nenhum anime cadastrado em ${seasonLabel(seasonArchive.season).toLowerCase()} com esses filtros na Kitsu.`);
+        `Nenhum anime confirmado em ${seasonLabel(seasonArchive.season).toLowerCase()} com esses filtros.`);
     }
     const shownKeys = new Set([...grid.children]
       .map((card) => card.dataset.cardKey).filter(Boolean));
@@ -11930,7 +12084,13 @@ function renderCatalogEntries(grid, entries, mediaType, sort) {
   const normalized = dedupeCatalogEntries(entries, mediaType).map((entry) => {
     const snapshot = entrySnapshot(entry, mediaType);
     return { entry, title: snapshot.title, popularity: snapshot.popularity,
-      vote: snapshot.vote, releaseDate: snapshot.releaseDate };
+      vote: snapshot.vote,
+      releaseDate: mediaType.id === "anime"
+        ? exactReleaseDate(snapshot.releaseDate, snapshot.status,
+            localDateKey(new Date()),
+            { episodeCount: snapshot.totalEpisodes,
+              endDate: entry.attributes?.endDate })
+        : snapshot.releaseDate };
   });
   const ordered = sortCatalogEntries(normalized, sort);
   grid.replaceChildren();
@@ -11992,12 +12152,16 @@ async function loadCatalogPage() {
       // volta HTTP 400 e o Catálogo quebrava). Buffer igual ao
       // da TMDB: busca de 20 em 20 e entrega exatos 23/clique.
       catalogState.buffer = catalogState.buffer || [];
+      const recentSort = catalogState.sort === "estreia-recente";
       const animeParams = (offset) => ({
-          sort: kitsuSortBy(catalogState.sort),
+          sort: recentSort && catalogState.phase === 2
+            ? "startDate" : kitsuSortBy(catalogState.sort),
+          ...(recentSort ? { "filter[status]": catalogState.phase === 2
+            ? "upcoming,unreleased,tba" : "current,finished" } : {}),
           "page[limit]": "20",
           "page[offset]": String(offset),
           "fields[anime]":
-            "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
+            "canonicalTitle,titles,abbreviatedTitles,subtype,episodeCount,episodeLength,averageRating,startDate,endDate,status,posterImage,coverImage,userCount,ageRating,ageRatingGuide",
           ...(catalogState.genreId !== "all"
             ? { "filter[categories]": String(catalogState.genreId) } : {}),
         });
@@ -12022,11 +12186,43 @@ async function loadCatalogPage() {
         catalogState.buffer.push(...page.items);
         if (!page.items.length) break;
       }
+      // Estreia recente: esgotou lançado, futuros vêm depois
+      // (mais perto primeiro), nunca na frente.
+      if (recentSort && catalogState.phase !== 2
+          && catalogState.buffer.length < CATALOG_PAGE_SIZE
+          && catalogState.total !== null
+          && catalogState.offset >= catalogState.total) {
+        catalogState.phase = 2;
+        catalogState.releasedTotal = catalogState.total;
+        catalogState.offset = 0;
+        catalogState.total = null;
+        while (catalogState.buffer.length < CATALOG_PAGE_SIZE
+            && (catalogState.total === null
+              || catalogState.offset < catalogState.total)) {
+          const page = await fetchAnimePage(animeParams(catalogState.offset));
+          if (token !== catalogState.token) return;
+          catalogState.total = page.total;
+          catalogState.offset += page.items.length;
+          catalogState.buffer.push(...page.items);
+          if (!page.items.length) break;
+        }
+        total = (catalogState.releasedTotal || 0) + (catalogState.total || 0);
+        catalogState.total = total;
+        catalogState.offset = catalogState.releasedTotal + catalogState.offset;
+      }
       entries = catalogState.buffer.splice(0, CATALOG_PAGE_SIZE);
       total = catalogState.total;
     } else {
+      const recentSort = catalogState.sort === "estreia-recente";
+      const dateField = catalogState.mediaType.id === "movie"
+        ? "primary_release_date" : "first_air_date";
       const extra = {
-        sort_by: tmdbSortBy(catalogState.mediaType.id, catalogState.sort),
+        sort_by: recentSort && catalogState.phase === 2
+          ? `${dateField}.asc`
+          : tmdbSortBy(catalogState.mediaType.id, catalogState.sort),
+        ...(recentSort ? (catalogState.phase === 2
+          ? { [`${dateField}.gte`]: addDaysToKey(localDateKey(new Date()), 1) }
+          : { [`${dateField}.lte`]: localDateKey(new Date()) }) : {}),
       };
       if (catalogState.genreId !== "all") {
         extra.with_genres = String(catalogState.genreId);
@@ -12050,6 +12246,34 @@ async function loadCatalogPage() {
         catalogState.totalPages = Math.min(Number(data.total_pages) || 1, 500);
         catalogState.page += 1;
         if (!data.results?.length) break;
+      }
+      if (recentSort && catalogState.phase !== 2
+          && catalogState.buffer.length < CATALOG_PAGE_SIZE
+          && catalogState.totalPages
+          && catalogState.page > catalogState.totalPages) {
+        catalogState.phase = 2;
+        catalogState.page = 1;
+        catalogState.totalPages = null;
+        const extra2 = {
+          sort_by: `${dateField}.asc`,
+          [`${dateField}.gte`]: addDaysToKey(localDateKey(new Date()), 1),
+          ...(catalogState.genreId !== "all"
+            ? { with_genres: String(catalogState.genreId) } : {}),
+        };
+        while (catalogState.buffer.length < CATALOG_PAGE_SIZE
+            && (!catalogState.totalPages
+              || catalogState.page <= catalogState.totalPages)) {
+          const data = await tmdbFetch(
+            `discover/${catalogState.mediaType.tmdbPath}`,
+            { ...extra2, include_adult: "false",
+              page: String(catalogState.page) });
+          if (token !== catalogState.token) return;
+          catalogState.buffer.push(...filterJapaneseAnimation(
+            Array.isArray(data.results) ? data.results : []));
+          catalogState.totalPages = Math.min(Number(data.total_pages) || 1, 500);
+          catalogState.page += 1;
+          if (!data.results?.length) break;
+        }
       }
       entries = catalogState.buffer.splice(0, CATALOG_PAGE_SIZE);
       total = catalogState.total;
@@ -12159,6 +12383,13 @@ function setupCatalog() {
       const query = document.getElementById("catalogo-busca-input").value.trim();
       if (query) navigateTo({ name: "search", query, mediaType: "all" });
     });
+  document.getElementById("catalogo-temporadas")
+    ?.addEventListener("click", () => {
+      const current = currentSeason();
+      navigateTo({ name: "season", seasonKey: current.key,
+        seasonYear: current.year, format: "", sort: "popularidade",
+        genre: "all" });
+    });
   document.querySelectorAll("[data-catalog-link]").forEach((button) => {
     button.addEventListener("click", () =>
       navigateTo({ name: "catalog", mediaType: button.dataset.catalogLink,
@@ -12226,7 +12457,7 @@ function updateReleasesHead() {
   document.getElementById("temporada-completa-title").textContent =
     mediaType.id === "movie" ? "Filmes — lançamentos" : "Séries — lançamentos";
   document.getElementById("temporada-completa-count").textContent =
-    mediaType.id === "movie" ? "janela de estreia no Brasil (TMDB)" : "por data de estreia (TMDB)";
+    mediaType.id === "movie" ? "Estreia no Brasil" : "Por data de estreia";
   document.getElementById("lancamentos-recentes-title").textContent =
     mediaType.id === "movie" ? "Nos cinemas / lançamentos recentes" : "Estreando agora / recentes";
   document.getElementById("lancamentos-proximos-title").textContent =
@@ -12395,9 +12626,14 @@ function normalizePersonCredits(combined) {
     .forEach((raw) => add(raw, "cast"));
   (Array.isArray(combined?.crew) ? combined.crew : [])
     .forEach((raw) => add(raw, "crew"));
-  return [...byKey.values()].sort((a, b) =>
-    String(b.date || "").localeCompare(String(a.date || ""))
-    || b.popularity - a.popularity);
+  const today = new Date().toISOString().slice(0, 10);
+  const rank = (d) => (!d ? 2 : d <= today ? 0 : 1);
+  return [...byKey.values()].sort((a, b) => {
+    if (rank(a.date) !== rank(b.date)) return rank(a.date) - rank(b.date);
+    if (rank(a.date) === 0) return b.date.localeCompare(a.date) || b.popularity - a.popularity;
+    if (rank(a.date) === 1) return a.date.localeCompare(b.date) || b.popularity - a.popularity;
+    return b.popularity - a.popularity;
+  });
 }
 // PERSON_PURE_END
 
@@ -12753,7 +12989,7 @@ function renderPerson(person) {
     detailFact("Local de nascimento", person.placeOfBirth),
     detailFact("Também conhecido(a) como",
       person.alsoKnownAs?.join(", ") || null),
-    detailFact("Filmes e séries na TMDB",
+    detailFact("Filmes e séries",
       person.credits.length ? String(person.credits.length) : null),
   );
   info.appendChild(facts);
@@ -17391,7 +17627,7 @@ async function renderStats({ afterEnrich = false } = {}) {
   if (tableMissing) {
     const note = document.createElement("p");
     note.className = "profile-box__note";
-    note.textContent = "O gráfico liga depois da atualização do banco (SQL v3).";
+    note.textContent = "Falta o SQL v3.";
     monthBox.appendChild(note);
   } else {
     const days = stats.monthByDay || [];
@@ -17423,9 +17659,8 @@ async function renderStats({ afterEnrich = false } = {}) {
     monthBox.appendChild(chart);
     const note = document.createElement("p");
     note.className = "profile-box__note";
-    note.textContent = maxMinutes
-      ? `Cada barra é um dia de ${monthName}. Tempo sem data registrada não entra no gráfico.`
-      : `Nenhum tempo registrado em ${monthName} ainda. Marque episódios ou um filme e as barras aparecem.`;
+    note.textContent = maxMinutes ? "" : `Nada em ${monthName}.`;
+    note.hidden = Boolean(maxMinutes);
     monthBox.appendChild(note);
   }
   content.appendChild(monthBox);
@@ -17499,26 +17734,17 @@ async function renderStats({ afterEnrich = false } = {}) {
 
   const notes = [];
   if (tableMissing) {
-    notes.push(
-      "✦ Quase lá! As estatísticas por período estão prontas no site, mas falta rodar a atualização do banco (arquivo supabase-schema-v3.sql) no Supabase. Enquanto isso, o Total geral já aparece calculado da sua lista."
-    );
+    notes.push("Períodos: falta o SQL v3.");
   } else if (activityError) {
-    notes.push(
-      "Não consegui carregar o registro de atividade agora (internet?). O Total geral abaixo veio da sua lista; tente abrir as Estatísticas de novo em instantes."
-    );
+    notes.push("Registro de atividade indisponível agora.");
   } else if (stats.undated >= 0.5) {
-    notes.push(
-      `Sem data registrada: ${formatWatchTime(stats.undated)} — esse tempo entra só no Total geral. ` +
-      "Para distribuir, informe “Comecei em” e “Terminei em” no título (em “+ mais informações”). Toque no “?” para entender."
-    );
+    notes.push(`Sem data: ${formatWatchTime(stats.undated)}`);
   }
   if (stats.unknownDurationItems > 0) {
-    notes.push(
-      `${stats.unknownDurationItems} ${stats.unknownDurationItems === 1 ? "título ficou" : "títulos ficaram"} fora da soma de tempo porque a fonte não informa a duração do episódio.`
-    );
+    notes.push(`${stats.unknownDurationItems} fora`);
   }
   if (!all.length) {
-    notes.push("Sua lista ainda está vazia — adicione um anime, série ou filme e marque o progresso para as estatísticas ganharem vida. ✦");
+    notes.push("Lista vazia.");
   }
   notes.forEach((text) => {
     const note = document.createElement("p");
@@ -17536,10 +17762,6 @@ async function renderStats({ afterEnrich = false } = {}) {
   byStatusTitle.className = "stats-box__title";
   byStatusTitle.textContent = "Títulos por pasta";
   byStatusBox.appendChild(byStatusTitle);
-  const folderHint = document.createElement("p");
-  folderHint.className = "profile-box__note";
-  folderHint.textContent = "Toque numa pasta para ver os títulos dela.";
-  byStatusBox.appendChild(folderHint);
   Object.entries(STATUS_LABELS).forEach(([status, label]) => {
     const folderItems = sortListItemsAlphabetical(
       all.filter((item) => item.status === status && !(status === "dropped" && item.media_type === "movie")),
@@ -17565,7 +17787,7 @@ async function renderStats({ afterEnrich = false } = {}) {
     if (!folderItems.length) {
       const empty = document.createElement("p");
       empty.className = "profile-box__note";
-      empty.textContent = "Nenhum título nesta pasta ainda.";
+      empty.textContent = "Nada aqui.";
       panel.appendChild(empty);
     } else {
       const row = document.createElement("div");
@@ -17820,11 +18042,6 @@ async function loadRanking() {
     const myLine = buildMyRankingPosition(myPosition);
     if (myLine) content.appendChild(myLine);
     const note = document.createElement("p");
-    note.className = "profile-box__note";
-    note.textContent =
-      "Só aparece aqui quem ligou “Aparecer no ranking” no próprio perfil. "
-      + "O tempo é a estimativa das Estatísticas (episódios × duração média).";
-    content.appendChild(note);
     content.appendChild(buildRankingActions());
     appendWeeklyChampion(content);
   } catch {
@@ -18039,7 +18256,7 @@ function buildFavoritesBox(favorites, { own = false } = {}) {
   const note = document.createElement("p");
   note.className = "profile-box__note";
   note.textContent = own
-    ? "Suas 5 capas em destaque em escadinha: o nº 1 é o maior. Misture anime, série e filme; use as setinhas para ordenar. Quem vê segue a privacidade da sua lista."
+    ? "Suas 5 capas em destaque."
     : "As 5 capas favoritas desta pessoa em escadinha: o nº 1 é o maior, misturando anime, série e filme.";
   box.appendChild(note);
   return box;
@@ -18196,9 +18413,8 @@ function renderFavoriteCandidates(term, catalogCandidates = null) {
   let candidates;
   if (catalogCandidates) {
     candidates = catalogCandidates;
-    note.textContent = candidates.length
-      ? "Resultados do catálogo — toque para colocar na vaga."
-      : "Nada encontrado no catálogo com esse nome. Confira a escrita ou troque o tipo.";
+    note.hidden = !candidates.length;
+    note.textContent = candidates.length ? "" : "Nada encontrado.";
   } else {
     candidates = (clean
       ? rankSearchEntries(clean, [...myItems.values()],
@@ -18211,12 +18427,9 @@ function renderFavoriteCandidates(term, catalogCandidates = null) {
         mediaTypeId: item.media_type,
         snapshot: snapshotFromListItem(item),
       }));
-    note.textContent = myItems.size
-      ? "Da sua lista — toque para colocar na vaga. Para um título que ainda não está na lista, busque no catálogo."
-      : "Sua lista está vazia: busque um título no catálogo aqui em cima para estrear os favoritos.";
+    note.textContent = myItems.size ? "Da sua lista." : "Lista vazia.";
     if (clean && !candidates.length) {
-      note.textContent =
-        "Nada na sua lista com esse nome. Toque em “Buscar no catálogo” para procurar fora dela.";
+      note.textContent = "Nada na sua lista.";
     }
   }
   if (!candidates.length) return;
@@ -18493,7 +18706,7 @@ function renderDetailSeasons() {
   if (!item && currentUser() && !preSql) {
     const note = document.createElement("p");
     note.className = "detail__source-note";
-    note.textContent = "Marcar um episódio ou temporada adiciona a série à sua lista como Assistindo.";
+    note.textContent = "";
     box.appendChild(note);
   }
 
@@ -18573,7 +18786,7 @@ function renderDetailSeasons() {
             const note = document.createElement("li");
             note.className = "season-episodes__note";
             note.textContent =
-              "A TMDB ainda não listou os episódios desta temporada.";
+              "Sem episódios listados.";
             list.appendChild(note);
             return;
           }
@@ -20438,7 +20651,7 @@ async function fetchCrossoverPerson(personId) {
   }
   const raw = await tmdbFetch(`person/${personId}`);
   const person = normalizeCrossoverPerson(raw);
-  if (!person) throw new Error("Ator não encontrado na TMDB.");
+  if (!person) throw new Error("Pessoa não encontrada.");
   crossoverPersonCache.set(personId, person);
   return person;
 }
@@ -20450,7 +20663,7 @@ async function fetchCrossoverTitleByCode(code) {
   if (!id) throw new Error("Título do par diário inválido.");
   const raw = await tmdbFetch(`${mediaType}/${id}`);
   const title = normalizeCrossoverTitle({ ...raw, media_type: mediaType });
-  if (!title) throw new Error("Título não encontrado na TMDB.");
+  if (!title) throw new Error("Título não encontrado.");
   return title;
 }
 
@@ -22987,7 +23200,7 @@ async function showNotificationsView({ scroll = true } = {}) {
   if (notificationsAvailable === false) {
     const note = document.createElement("p");
     note.className = "comments__note";
-    note.textContent = "🔔 As notificações estão quase lá! Elas ligam depois da atualização do banco (SQL v14).";
+    note.textContent = "Indisponível por enquanto.";
     box.appendChild(note);
     return;
   }
@@ -23438,7 +23651,7 @@ async function calendarInfoFor(item) {
           time: null, date: today, premiere: true, label: "Estreia hoje" };
       }
       if (malExact && malExact > today) {
-        return { kind: "later", date: malExact, label: "Estreia (MyAnimeList)" };
+        return { kind: "later", date: malExact, label: "Estreia" };
       }
       if (kitsuExact && kitsuExact > today) {
         return { kind: "later", date: kitsuExact, label: "Estreia" };
@@ -23452,9 +23665,7 @@ async function calendarInfoFor(item) {
       }
       if (airing) {
         return { kind: "airing", date: null,
-          label: MAL_CONFIG.clientId
-            ? "Em exibição — o MyAnimeList não informa dia/horário deste"
-            : "Em exibição — dia e horário ligam com a chave do MyAnimeList" };
+          label: "Em exibição" };
       }
       if (attrs.status === "upcoming" || attrs.status === "tba"
           || mal?.status === "not_yet_aired") {
@@ -23646,9 +23857,9 @@ async function showCalendarView({ scroll = true } = {}) {
   loading.textContent = "Montando sua semana de episódios…";
   box.appendChild(loading);
   if (!myItemsLoaded) await loadMyItems().catch(() => {});
+  // Sem corte: lista grande não pode perder título do calendário.
   const wanted = [...myItems.values()]
-    .filter((item) => ["watching", "want", "dropped"].includes(item.status))
-    .slice(0, 80);
+    .filter((item) => ["watching", "want", "dropped"].includes(item.status));
   const results = [];
   for (let i = 0; i < wanted.length; i += 12) {
     results.push(...await Promise.all(wanted.slice(i, i + 12)
@@ -23662,11 +23873,17 @@ async function showCalendarView({ scroll = true } = {}) {
   const today = localDateKey(new Date());
   const todayWeekday = weekdayIndexOfDateKey(today);
   const monday = addDaysToDateKey(today, -todayWeekday);
-  const weekly = results.filter((r) => r.info?.kind === "weekly");
+  const seenCal = new Set();
+  const uniqueResults = results.filter((r) => {
+    const k = itemKey(r.item.media_type, r.item.source, r.item.external_id);
+    if (seenCal.has(k)) return false;
+    seenCal.add(k); return true;
+  });
+  const weekly = uniqueResults.filter((r) => r.info?.kind === "weekly");
   const weeklyKeys218 = new Set(weekly.map((r) =>
     itemKey(r.item.media_type, r.item.source, r.item.external_id)));
   const seenLater218 = new Set();
-  const later = results.filter((r) => r.info?.kind === "later")
+  const later = uniqueResults.filter((r) => r.info?.kind === "later")
     .filter((r) => { // 218: sem repetir título nem quem já está na semana
       const k = itemKey(r.item.media_type, r.item.source, r.item.external_id);
       if (weeklyKeys218.has(k) || seenLater218.has(k)) return false;
@@ -23674,8 +23891,8 @@ async function showCalendarView({ scroll = true } = {}) {
     })
     .sort((a, b) => String(a.info.date || "9999")
       .localeCompare(String(b.info.date || "9999")));
-  const airing = results.filter((r) => r.info?.kind === "airing");
-  const failed = results.filter((r) => r.info === undefined).length;
+  const airing = uniqueResults.filter((r) => r.info?.kind === "airing");
+  const failed = uniqueResults.filter((r) => r.info === undefined).length;
 
   const renderRows = (rows, whenText) => {
     const list = document.createElement("ul");
@@ -23714,15 +23931,12 @@ async function showCalendarView({ scroll = true } = {}) {
   if (!wanted.length) {
     const note = document.createElement("p");
     note.className = "comments__note";
-    note.textContent = "Sua lista está vazia por aqui. Adicione títulos em "
-      + "Assistindo, Quero ver ou Dropado e os episódios novos deles "
-      + "aparecem neste calendário. ✦";
+    note.textContent = "Nada por aqui. ✦";
     box.appendChild(note);
   } else if (!weekly.length && !later.length && !airing.length) {
     const note = document.createElement("p");
     note.className = "comments__note";
-    note.textContent = "Nada lançando episódio nesta semana entre os títulos "
-      + "da sua lista — e a gente não inventa data. ✦";
+    note.textContent = "Nada nesta semana. ✦";
     box.appendChild(note);
   }
 
@@ -23760,7 +23974,7 @@ async function showCalendarView({ scroll = true } = {}) {
   if (failed) {
     const note = document.createElement("p");
     note.className = "comments__note";
-    note.textContent = `${failed} título(s) não puderam ser consultados agora (internet/fonte). Abra o calendário de novo em instantes.`;
+    note.textContent = `${failed} fora agora.`;
     box.appendChild(note);
   }
 }
@@ -24144,8 +24358,7 @@ function renderWantTime(allItems) {
   }
   el.hidden = false;
   el.textContent = `⏳ ${formatWatchTime(minutes)} de maratona te esperando no Quero ver`
-    + (unknown ? ` (+${unknown} sem duração conhecida)` : "");
-  el.title = "Soma dos episódios/filmes do Quero ver pela duração de cada um. Título sem duração ou sem total de episódios na fonte fica fora da conta.";
+    + (unknown ? ` (+${unknown} fora)` : "");
 }
 
 /* ---------- 150: trocar senha + 151: título ---------- */
