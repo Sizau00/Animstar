@@ -194,7 +194,7 @@
       </div>
       <div class="search-filters" id="resultados-filtros" aria-label="Filtrar resultados da busca">
         <label class="season-nav__field"><span>Ano</span>
-          <input id="busca-filtro-ano" class="season-nav__year" type="number" inputmode="numeric" min="1900" max="2100" placeholder="ex.: 2024"></label>
+          <select id="busca-filtro-ano" class="list-select season-nav__year-select" aria-label="Filtrar por ano"></select></label>
         <label class="season-nav__field"><span>Nota mínima</span>
           <select id="busca-filtro-nota" class="list-select">
             <option value="0">Qualquer nota</option>
@@ -621,8 +621,8 @@
         </label>
         <label class="season-nav__field">
           <span>Ano</span>
-          <input id="temporada-ano" class="season-nav__year" type="number"
-                 inputmode="numeric" min="1900" max="2035" step="1">
+          <select id="temporada-ano" class="list-select season-nav__year-select"
+                  aria-label="Ano da temporada"></select>
         </label>
         <button type="button" class="btn btn--cyan btn--small" id="temporada-ir">Ir</button>
         <button type="button" class="btn btn--ghost btn--small" id="temporada-proxima">Próxima →</button>

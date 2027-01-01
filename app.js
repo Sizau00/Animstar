@@ -1562,43 +1562,80 @@ function formatDate(startDate) {
   }).format(date);
 }
 
-/* Data placeholder de ano (2026-12-31, caso Alya Season 2):
-   fonte que só sabe o ano grava 01/01 ou 31/12 daquele ano
-   (Kitsu/MAL/TMDB). Com status de ainda-não-lançado, esse dia
-   NÃO é estreia exata: não mostrar dia, não virar "Estreia
-   hoje", não entrar no calendário com data nem na roleta.
-   Lançamento real em 01/01 ou 31/12 já lançado (status
-   current/finished/released/ended/returning) continua exato.
-   Sem status, só tratamos como placeholder se a data ainda
-   está no futuro (mostrar só o ano nunca inventa dia). */
+/* Data placeholder de ano (caso Alya Season 2): fonte que
+   só sabe o ano grava 01/01 ou 31/12 daquele ano. Isso NÃO
+   é estreia exata sem prova forte de lançamento — mesmo se
+   o dia gravado já passou e a fonte virou o status para
+   "current"/"Em exibição" sozinha (foi o bug ao vivo em
+   01/01/2027: Kitsu 31/12/2026 + current, MAL not_yet_aired
+   adiado para 2027). Prova forte: episódio já exibido,
+   último episódio com data, progresso da pessoa, broadcast
+   do MAL com status currently/finished, ou data exata
+   (não-placeholder) de outra fonte na cascata. Status
+   terminal (finished/ended/released) mantém a data exata
+   como antes; "current" sozinho não prova nada. */
 // PLACEHOLDER_DATE_PURE_START
-function isYearPlaceholderDate(date, status, todayKey) {
+const UPCOMING_STATUSES = ["upcoming", "tba", "unreleased", "announced",
+  "planned", "in production", "post production", "not_yet_aired"];
+const AIRING_STATUSES = ["current", "currently_airing", "returning series"];
+const TERMINAL_STATUSES = ["finished", "ended", "released", "finished_airing"];
+function normStatus(status) {
+  return String(status || "").trim().toLowerCase();
+}
+function isYearPlaceholderPattern(date) {
+  return /^\d{4}-(01-01|12-31)$/.test(String(date || "").slice(0, 10));
+}
+function hasReleaseProof(proof, status, todayKey) {
+  if (!proof) return false;
+  if (proof === true) return true;
+  if ((Number(proof.airedEpisodes) || 0) > 0) return true;
+  if ((Number(proof.watchedEpisodes) || 0) > 0) return true;
+  const last = String(proof.lastEpisodeDate || "").slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(last)
+      && (!todayKey || last <= todayKey)) return true;
+  const st = normStatus(status);
+  // Data futura conhecida: contagem anunciada/broadcast
+  // agendado não prova que já lançou.
+  const proofDate = String(proof.date || "").slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(proofDate) && todayKey
+      && proofDate > todayKey) return false;
+  if (proof.broadcast
+      && ["currently_airing", "finished_airing", "current", "finished"]
+        .includes(st)) return true;
+  if ((Number(proof.episodeCount) || 0) > 0
+      && TERMINAL_STATUSES.includes(st)) return true;
+  const end = String(proof.endDate || "").slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(end) && !isYearPlaceholderPattern(end)
+      && (!todayKey || end <= todayKey)) return true;
+  return false;
+}
+function isYearPlaceholderDate(date, status, todayKey, proof) {
   const d = String(date || "").slice(0, 10);
-  if (!/^\d{4}-(01-01|12-31)$/.test(d)) return false;
-  const st = String(status || "").trim().toLowerCase();
-  if (["current", "finished", "ended", "returning series",
-    "released", "currently_airing", "finished_airing"].includes(st)) {
-    return false;
-  }
-  if (["upcoming", "tba", "unreleased", "announced", "planned",
-    "in production", "post production", "not_yet_aired"].includes(st)) {
-    return true;
-  }
+  if (!isYearPlaceholderPattern(d)) return false;
+  if (hasReleaseProof(proof, status, todayKey)) return false;
+  const st = normStatus(status);
+  if (UPCOMING_STATUSES.includes(st)) return true;
+  if (TERMINAL_STATUSES.includes(st)) return false;
+  // "current" pode ser só o relógio da fonte virando o status
+  // quando o placeholder vence — sem prova, continua placeholder.
+  if (AIRING_STATUSES.includes(st)) return true;
   return Boolean(todayKey && d > todayKey);
 }
-function exactReleaseDate(date, status, todayKey) {
+function exactReleaseDate(date, status, todayKey, proof) {
   const d = String(date || "").slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return null;
-  return isYearPlaceholderDate(d, status, todayKey) ? null : d;
+  return isYearPlaceholderDate(d, status, todayKey, proof) ? null : d;
 }
-function releaseDateLabel(date, status, todayKey) {
+function releaseDateLabel(date, status, todayKey, proof) {
   const d = String(date || "").slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return null;
-  if (isYearPlaceholderDate(d, status, todayKey)) {
-    // Placeholder futuro: o ano é o dado; vencido/hoje com
-    // status upcoming é dado velho (ex.: adiado) — "Em breve",
-    // sem afirmar ano que já passou nem dia que não existe.
-    return todayKey && d > todayKey ? d.slice(0, 4) : "Em breve";
+  if (isYearPlaceholderDate(d, status, todayKey, proof)) {
+    // Placeholder futuro: o ano é o dado; vencido/hoje sem
+    // prova é dado velho (ex.: adiado) — "Em breve", sem
+    // afirmar ano que já passou nem dia que não existe.
+    return todayKey && (d > todayKey
+      || (d === todayKey && d.endsWith("-01-01")))
+      ? d.slice(0, 4) : "Em breve";
   }
   const parsed = new Date(`${d}T00:00:00Z`);
   if (Number.isNaN(parsed.getTime())) return null;
@@ -1616,20 +1653,28 @@ function releaseDateLabel(date, status, todayKey) {
 // CASCADE_PURE_START
 function pickReleaseCascade(candidates, todayKey) {
   const list = (candidates || []).filter((c) => c && c.date);
+  // MAL (ou qualquer fonte) dizendo not_yet_aired veta o
+  // placeholder "current" da outra fonte; só prova forte ou
+  // data exata não-placeholder de outra fonte libera.
+  const upcomingVeto = (candidates || []).some((c) =>
+    UPCOMING_STATUSES.includes(normStatus(c?.status)));
   for (const c of list) {
-    const exact = exactReleaseDate(c.date, c.status, todayKey);
-    if (exact) return { label: releaseDateLabel(exact, c.status, todayKey),
-      date: exact, source: c.source, exact: true };
+    const exact = exactReleaseDate(c.date, c.status, todayKey, c);
+    if (exact) return { label: releaseDateLabel(exact, c.status, todayKey, c),
+      date: exact, source: c.source, exact: true, upcomingVeto };
   }
   for (const c of list) {
-    const label = releaseDateLabel(c.date, c.status, todayKey);
+    const label = releaseDateLabel(c.date, c.status, todayKey, c);
     if (label && label.length === 4) {
-      return { label, date: null, source: c.source, exact: false };
+      return { label, date: null, source: c.source, exact: false,
+        upcomingVeto, unprovenPlaceholder: true };
     }
   }
   if (list.length) return { label: "Em breve", date: null,
-    source: list[0].source, exact: false };
-  return { label: null, date: null, source: null, exact: false };
+    source: list[0].source, exact: false, upcomingVeto,
+    unprovenPlaceholder: list.some((c) => isYearPlaceholderPattern(c.date)) };
+  return { label: null, date: null, source: null, exact: false,
+    upcomingVeto };
 }
 function pickDurationCascade(candidates) {
   for (const c of candidates || []) {
@@ -3273,7 +3318,7 @@ function createAvatar(sizeClass = "") {
 // Estreia hoje POR ABA: { anime: [], series: [], movie: [] }
 let homeTodayTitles = (() => {
   try {
-    const saved = JSON.parse(localStorage.getItem("animstar.homeToday.v3") || "null");
+    const saved = JSON.parse(localStorage.getItem("animstar.homeToday.v4") || "null");
     return saved?.date === localDateKey(new Date()) && saved.titles
       ? saved.titles : null;
   } catch { return null; }
@@ -7619,6 +7664,7 @@ async function fetchAnimeTmdbMeta(snapshot, attrs) {
           date: (isMovie || !seasonNumber || seasonNumber === 1)
             ? (detail.releaseDate || detail.firstAirDate || null) : null,
           status: detail.rawStatus || null,
+          lastEpisodeDate: detail.lastAirDate || null,
           minutes: detail.episodeDurationMinutes || detail.runtime || null,
         };
       }
@@ -9152,7 +9198,9 @@ function renderTmdbDetail(detail, failed = false) {
         + (detail.voteCount ? ` (${detail.voteCount.toLocaleString("pt-BR")} votos)` : "")
       : null;
     if (mediaType.id === "series") {
-      const start = releaseDateLabel(detail.firstAirDate, detail.rawStatus, localDateKey(new Date()));
+      const start = releaseDateLabel(detail.firstAirDate, detail.rawStatus,
+        localDateKey(new Date()), { lastEpisodeDate: detail.lastAirDate,
+          episodeCount: detail.totalEpisodes });
       const year = detail.firstAirDate ? detail.firstAirDate.slice(0, 4) : null;
       facts.append(
         detailFact("Estreia", start),
@@ -9393,10 +9441,20 @@ function renderDetail(detail, failed = false) {
 
   if (detail) {
     const year = attrs.startDate ? attrs.startDate.slice(0, 4) : null;
+    const todayDetail = localDateKey(new Date());
+    const kitsuProof = { date: attrs.startDate,
+      episodeCount: attrs.episodeCount, endDate: attrs.endDate };
     const start = releaseDateLabel(attrs.startDate, attrs.status,
-      localDateKey(new Date()));
+      todayDetail, kitsuProof);
     const end = isYearPlaceholderDate(attrs.endDate, attrs.status,
-      localDateKey(new Date())) ? null : formatDate(attrs.endDate);
+      todayDetail, kitsuProof) ? null : formatDate(attrs.endDate);
+    // Placeholder sem prova não é "Em exibição", mesmo com
+    // status current da Kitsu e a data já vencida (Alya S2).
+    const unprovenPlaceholder = isYearPlaceholderDate(
+      attrs.startDate, attrs.status, todayDetail, kitsuProof);
+    const statusFact = detailFact("Status de exibição",
+      unprovenPlaceholder ? "Ainda vai estrear"
+        : AIRING_STATUS_PT[attrs.status] || attrs.status || null);
     const rating = formatRating(attrs.averageRating);
     const facts = document.createElement("dl");
     facts.className = "detail__facts";
@@ -9407,7 +9465,7 @@ function renderDetail(detail, failed = false) {
         : "Total ainda não informado");
     facts.append(
       launchFact,
-      detailFact("Status de exibição", AIRING_STATUS_PT[attrs.status] || attrs.status || null),
+      statusFact,
       episodesFact,
       (() => {
         // v27 item 102: nota do anime é a do MyAnimeList;
@@ -9421,16 +9479,25 @@ function renderDetail(detail, failed = false) {
           fetchMalAnime(snapshot.externalId).then(async (mal) => {
             const todayCascade = localDateKey(new Date());
             let tmdbMeta = null;
-            const needTmdb = (!mal?.startDate && !attrs.startDate)
+            const malCandidate = { source: "MAL", date: mal?.startDate,
+              status: mal?.status, broadcast: mal?.broadcast,
+              episodeCount: mal?.numEpisodes };
+            const kitsuCandidate = { source: "Kitsu",
+              date: attrs.startDate, status: attrs.status, ...kitsuProof };
+            // Sem data exata provada, a TMDB pode liberar com
+            // data exata de outra fonte.
+            const needTmdb = !pickReleaseCascade(
+                [malCandidate, kitsuCandidate], todayCascade).exact
               || (!mal?.durationMinutes && !attrs.episodeLength);
             if (needTmdb) {
               tmdbMeta = await fetchAnimeTmdbMeta(snapshot, attrs)
                 .catch(() => null);
             }
             const pickedDate = pickReleaseCascade([
-              { source: "MAL", date: mal?.startDate, status: mal?.status },
-              { source: "Kitsu", date: attrs.startDate, status: attrs.status },
-              { source: "TMDB", date: tmdbMeta?.date, status: tmdbMeta?.status },
+              malCandidate, kitsuCandidate,
+              { source: "TMDB", date: tmdbMeta?.date,
+                status: tmdbMeta?.status,
+                lastEpisodeDate: tmdbMeta?.lastEpisodeDate },
             ], todayCascade);
             const pickedDuration = pickDurationCascade([
               { source: "MAL", minutes: mal?.durationMinutes },
@@ -9445,6 +9512,22 @@ function renderDetail(detail, failed = false) {
             if (launchDd?.isConnected && pickedDate.label) {
               launchDd.textContent = pickedDate.label;
               launchDd.classList.remove("detail__unknown");
+            }
+            const statusDd = statusFact.querySelector("dd");
+            if (statusDd?.isConnected) {
+              const provenAiring = pickedDate.exact
+                && pickedDate.date <= todayCascade
+                && (mal?.status === "currently_airing"
+                  || attrs.status === "current");
+              statusDd.textContent = !pickedDate.exact
+                  || pickedDate.date > todayCascade
+                ? "Ainda vai estrear"
+                : mal?.status === "finished_airing"
+                    || attrs.status === "finished"
+                  ? "Finalizado"
+                  : provenAiring ? "Em exibição"
+                    : statusDd.textContent;
+              statusDd.classList.remove("detail__unknown");
             }
             const episodesDd = episodesFact.querySelector("dd");
             if (episodesDd?.isConnected && attrs.episodeCount
@@ -10271,7 +10354,8 @@ function createCard(entry, mediaType = activeMedia(), { showFormat = false } = {
     ? (entry.first_air_date || entry.release_date)
     : attrs.startDate;
   const todayCard = localDateKey(new Date());
-  const date = releaseDateLabel(rawDate, snapshot.status, todayCard);
+  const date = releaseDateLabel(rawDate, snapshot.status, todayCard,
+    { episodeCount: snapshot.totalEpisodes });
   if (date) {
     const dateEl = document.createElement("span");
     const isFuture = rawDate && rawDate > todayCard;
@@ -10919,7 +11003,8 @@ function renderSurpriseResult(candidate, mediaType, affinity) {
     metaParts.push(`★ ${Number(snapshot.vote).toLocaleString("pt-BR",
       { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`);
   }
-  const date = releaseDateLabel(snapshot.releaseDate, snapshot.status, localDateKey(new Date()));
+  const date = releaseDateLabel(snapshot.releaseDate, snapshot.status,
+    localDateKey(new Date()), { episodeCount: snapshot.totalEpisodes });
   if (date) metaParts.push(date);
   if (snapshot.totalEpisodes) metaParts.push(`${snapshot.totalEpisodes} ep.`);
   meta.textContent = metaParts.join(" · ") || mediaType.label;
@@ -11066,21 +11151,19 @@ let rouletteTimer = null;
 // ROULETTE_RELEASED_PURE_START
 function isProvenReleased217(meta, todayKey) {
   if (!meta || !todayKey) return false;
-  const last = String(meta.lastEpisodeDate || "").slice(0, 10);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(last) && last <= todayKey) return true;
-  if ((Number(meta.watchedEpisodes) || 0) > 0) return true;
-  const status = String(meta.status || "").trim().toLowerCase();
-  // Placeholder de ano / status upcoming não prova lançamento,
-  // mesmo se o dia gravado (31/12) já chegou — caso Alya S2.
-  if (isYearPlaceholderDate(meta.date, status, todayKey)) return false;
-  if (["upcoming", "tba", "unreleased", "announced", "planned",
-    "in production", "post production", "not_yet_aired"].includes(status)) {
-    return false;
+  if (hasReleaseProof(meta, meta.status, todayKey)) return true;
+  const status = normStatus(meta.status);
+  if (UPCOMING_STATUSES.includes(status)) return false;
+  // Placeholder de ano sem prova não entra nem com a data
+  // vencida e status "current" (Alya S2 em 01/01/2027).
+  if (isYearPlaceholderDate(meta.date, status, todayKey, meta)) {
+    // Terminal (finished/released) prova que lançou, mesmo
+    // que o dia exato seja placeholder de ano.
+    return TERMINAL_STATUSES.includes(status);
   }
   const date = String(meta.date || "").slice(0, 10);
   if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date <= todayKey;
-  return ["current", "finished", "ended", "returning series",
-    "released"].includes(status);
+  return [...AIRING_STATUSES, ...TERMINAL_STATUSES].includes(status);
 }
 // ROULETTE_RELEASED_PURE_END
 async function ensureReleaseDates217(items) {
@@ -11093,8 +11176,12 @@ async function ensureReleaseDates217(items) {
     return { ...cached,
       // Cascata anime: MAL manda na data/status quando já
       // conhecido; Kitsu é a reserva (placeholder nunca prova).
-      ...(malCached?.startDate ? { date: malCached.startDate,
-        status: malCached.status || cached.status } : {}),
+      ...(malCached ? { date: malCached.startDate || cached.date,
+        // MAL not_yet_aired veta o "current" placeholder da
+        // Kitsu mesmo sem start_date no MAL.
+        status: malCached.status || cached.status,
+        broadcast: malCached.broadcast || null,
+        episodeCount: malCached.numEpisodes || cached.episodeCount } : {}),
       watchedEpisodes: typeof episodesWatched === "function"
         ? episodesWatched(item) : (Number(item.current_episode) || 0) };
   };
@@ -11311,6 +11398,44 @@ function fillGenreSelect(select, mediaTypeId, value, { allLabel = null } = {}) {
   });
   select.value = value || (allLabel ? "all" : String(genresForType(mediaTypeId)[0].id));
 }
+
+/* Seletor de ano rolável (pedido dele 2027-01-01): lista
+   do ano atual/futuro até os antigos; no filtro, "Todos os
+   anos" primeiro. Select nativo = roda/lista no celular,
+   lista rolável no PC e digitar o ano pula pra ele. */
+function fillYearSelect(select, { allLabel = null, futureYears = 0,
+    minYear = 1900, value = null } = {}) {
+  if (!select) return;
+  const currentYear = new Date().getFullYear();
+  const top = currentYear + futureYears;
+  if (!select.children.length) {
+    const fragment = document.createDocumentFragment();
+    if (allLabel) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = allLabel;
+      fragment.appendChild(option);
+    }
+    for (let year = top; year >= minYear; year -= 1) {
+      const option = document.createElement("option");
+      option.value = String(year);
+      option.textContent = String(year);
+      fragment.appendChild(option);
+    }
+    select.appendChild(fragment);
+  }
+  const wanted = value === null || value === "" ? (allLabel ? "" : String(currentYear))
+    : String(value);
+  select.value = [...select.options].some((o) => o.value === wanted)
+    ? wanted : (allLabel ? "" : String(currentYear));
+}
+function setupYearSelects() {
+  fillYearSelect(document.getElementById("busca-filtro-ano"),
+    { allLabel: "Todos os anos", futureYears: 5 });
+  fillYearSelect(document.getElementById("temporada-ano"),
+    { futureYears: 8 });
+}
+
 function fillSortSelect(select, value) {
   if (!select) return;
   if (!select.children.length) {
@@ -11341,7 +11466,8 @@ function updateSeasonArchiveHead() {
     ? ""
     : `${total.toLocaleString("pt-BR")} ${total === 1 ? "anime" : "animes"} · mostrando ${shown.toLocaleString("pt-BR")}`;
   document.getElementById("temporada-estacao").value = season.key;
-  document.getElementById("temporada-ano").value = String(season.year);
+  fillYearSelect(document.getElementById("temporada-ano"),
+    { futureYears: 8, value: season.year });
   const activeFormats = normalizeSeasonFormats(seasonArchive.format);
   document.querySelectorAll("#temporada-formatos .format-chip").forEach((chip) => {
     const on = activeFormats.includes(chip.dataset.format);
@@ -11509,8 +11635,8 @@ function setupSeasonArchive() {
   function goToChosenSeason() {
     const key = document.getElementById("temporada-estacao").value;
     const year = Number(document.getElementById("temporada-ano").value);
-    if (!Number.isInteger(year) || year < 1900 || year > 2035) {
-      showToast("Digite um ano válido, entre 1900 e 2035.");
+    if (!Number.isInteger(year) || year < 1900 || year > new Date().getFullYear() + 8) {
+      showToast("Escolha um ano válido na lista.");
       return;
     }
     openSeasonArchive(seasonFromKeyYear(key, year), { keepFilters: true });
@@ -12859,7 +12985,7 @@ function resetSearchFilters() {
   const year = document.getElementById("busca-filtro-ano");
   const rating = document.getElementById("busca-filtro-nota");
   const mine = document.getElementById("busca-filtro-minha-lista");
-  if (year) year.value = "";
+  if (year) fillYearSelect(year, { allLabel: "Todos os anos", futureYears: 5, value: "" });
   if (rating) rating.value = "0";
   if (mine) mine.checked = false;
 }
@@ -12986,6 +13112,7 @@ function renderSearchHistory(rows = loadSearchHistory()) {
 }
 
 function setupSearch() {
+  setupYearSelects();
   const form = document.getElementById("search-form");
   const input = document.getElementById("search-input");
   const back = document.getElementById("resultados-voltar");
@@ -23269,20 +23396,35 @@ async function calendarInfoFor(item) {
     if (item.media_type === "anime") {
       const page = await fetchAnimePage({
         "filter[id]": String(item.external_id),
-        "fields[anime]": "canonicalTitle,startDate,status",
+        "fields[anime]": "canonicalTitle,startDate,endDate,status,episodeCount",
       });
       const attrs = page.items[0]?.attributes || {};
       const mal = await fetchMalAnime(item.external_id);
-      const airing = attrs.status === "current"
-        || mal?.status === "currently_airing";
-      // Placeholder de ano (31/12 ou 01/01 + upcoming) não é
-      // estreia exata: fora de hoje/semana e sem data nas futuras.
-      const kitsuExact = exactReleaseDate(attrs.startDate, attrs.status, today);
-      const malExact = exactReleaseDate(mal?.startDate, mal?.status, today);
-      const placeholderYear = [attrs.startDate, mal?.startDate]
-        .filter((d, i) => isYearPlaceholderDate(d,
-          i === 0 ? attrs.status : mal?.status, today) && d > today)
-        .map((d) => d.slice(0, 4)).sort()[0] || null;
+      const kitsuProof = { date: attrs.startDate,
+        episodeCount: attrs.episodeCount, endDate: attrs.endDate };
+      const malProof = { date: mal?.startDate, broadcast: mal?.broadcast,
+        episodeCount: mal?.numEpisodes };
+      const picked = pickReleaseCascade([
+        { source: "MAL", date: mal?.startDate, status: mal?.status,
+          ...malProof },
+        { source: "Kitsu", date: attrs.startDate, status: attrs.status,
+          ...kitsuProof },
+      ], today);
+      // "Em exibição" só com prova: MAL currently_airing com
+      // broadcast, ou data exata provada já passada. Kitsu
+      // current em cima de placeholder vencido não prova
+      // (Alya S2) e MAL not_yet_aired veta.
+      const airing = !picked.upcomingVeto && (
+        (mal?.status === "currently_airing" && mal?.broadcast)
+        || (picked.exact && picked.date <= today
+          && (attrs.status === "current"
+            || mal?.status === "currently_airing")));
+      const kitsuExact = picked.upcomingVeto && !picked.exact ? null
+        : exactReleaseDate(attrs.startDate, attrs.status, today, kitsuProof);
+      const malExact = exactReleaseDate(mal?.startDate, mal?.status,
+        today, malProof);
+      const placeholderYear = picked.label?.length === 4
+        ? picked.label : null;
       if (airing && mal?.broadcast) {
         return { kind: "weekly", weekday: mal.broadcast.weekday,
           time: mal.broadcast.time,
@@ -23301,8 +23443,8 @@ async function calendarInfoFor(item) {
       if (kitsuExact && kitsuExact > today) {
         return { kind: "later", date: kitsuExact, label: "Estreia" };
       }
-      if (placeholderYear || isYearPlaceholderDate(attrs.startDate, attrs.status, today)
-          || isYearPlaceholderDate(mal?.startDate, mal?.status, today)) {
+      if (placeholderYear || picked.unprovenPlaceholder
+          || picked.upcomingVeto) {
         return { kind: "later", date: null,
           label: placeholderYear
             ? `Estreia em ${placeholderYear} — sem dia anunciado`
@@ -23344,7 +23486,8 @@ async function calendarInfoFor(item) {
         return { kind: "airing", date: null,
           label: `Em exibição — próximo episódio ${formatDate(next.air_date)}` };
       }
-      const firstExact = exactReleaseDate(data.first_air_date, data.status, today);
+      const firstExact = exactReleaseDate(data.first_air_date, data.status, today,
+        { lastEpisodeDate: data.last_episode_to_air?.air_date });
       if (firstExact === today) {
         return { kind: "weekly", weekday: weekdayIndexOfDateKey(today),
           time: null, date: today, premiere: true, label: "Estreia hoje" };
@@ -23353,7 +23496,8 @@ async function calendarInfoFor(item) {
         return { kind: "later", date: firstExact,
           label: "Estreia da série" };
       }
-      if (isYearPlaceholderDate(data.first_air_date, data.status, today)) {
+      if (isYearPlaceholderDate(data.first_air_date, data.status, today,
+          { lastEpisodeDate: data.last_episode_to_air?.air_date })) {
         return { kind: "later", date: null,
           label: data.first_air_date > today
             ? `Estreia em ${data.first_air_date.slice(0, 4)} — sem dia anunciado`
@@ -23450,8 +23594,8 @@ async function checkPremieresToday() {
   premiereCheckDone = true;
   const today = localDateKey(new Date());
   try {
-    if (localStorage.getItem(`animstar.premiere-check.${today}`)) return;
-    localStorage.setItem(`animstar.premiere-check.${today}`, "1");
+    if (localStorage.getItem(`animstar.premiere-check.v2.${today}`)) return;
+    localStorage.setItem(`animstar.premiere-check.v2.${today}`, "1");
   } catch { /* sem trava: dedupe do banco segura */ }
   if (!myItemsLoaded) await loadMyItems().catch(() => {});
   const releaseCache = loadReleaseDateCache();
@@ -23481,7 +23625,7 @@ async function checkPremieresToday() {
     .forEach(({ item }) => {
       (homeTodayTitles[item.media_type] ||= []).push(item.title_snapshot);
     });
-  try { localStorage.setItem("animstar.homeToday.v3",
+  try { localStorage.setItem("animstar.homeToday.v4",
     JSON.stringify({ date: today, titles: homeTodayTitles })); } catch { /* ok */ }
   renderHomeStrip();
 }

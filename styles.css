@@ -797,6 +797,10 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 1rem 3rem; }
   border: 1px solid var(--border); border-radius: 10px; padding: 0.45rem 0.4rem;
 }
 .season-nav__year:focus { outline: none; border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.3); }
+.season-nav__year-select { min-width: 8.5rem; font-weight: 800; text-align: center; cursor: pointer; }
+@media (max-width: 560px) {
+  .season-nav__year-select { min-width: 7.5rem; min-height: 2.75rem; }
+}
 .card__format {
   font-size: 0.74rem; font-weight: 800; color: var(--violet-soft);
   border: 1px solid rgba(167, 139, 250, 0.5); border-radius: 999px;
